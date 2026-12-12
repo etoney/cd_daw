@@ -1,0 +1,69 @@
+name: Build Castle Danger DAW
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-latest]   # the Intel Mac builds universal (arm64 + x86_64)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          else
+            cmake -B build -DCMAKE_BUILD_TYPE=Release
+          fi
+      - name: Build the checks
+        run: cmake --build build --config Release --parallel --target DawTests
+      - name: Run the checks (and take pictures of the window)
+        shell: bash
+        run: |
+          t=$(find build -type f \( -name DawTests -o -name DawTests.exe \) -perm -u+x | head -1)
+          [ -n "$t" ] || t=$(find build -type f -name DawTests.exe | head -1)
+          "$t" "$PWD/shots"
+      - name: Build the app
+        run: cmake --build build --config Release --parallel --target CastleDangerDAW
+      - name: Check it's universal (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=$(find build -name "Castle Danger DAW.app" -maxdepth 5 | head -1)
+          archs=$(lipo -archs "$app/Contents/MacOS/Castle Danger DAW")
+          echo "$archs"
+          [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "::error::not universal"; exit 1; }
+          codesign --force --deep -s - "$app"
+          mkdir -p out && ditto -c -k --sequesterRsrc --keepParent "$app" "out/Castle Danger DAW-macOS.zip"
+      - name: Collect (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          exe=$(find build -name "Castle Danger DAW.exe" | head -1)
+          mkdir -p out/app && cp "$exe" out/app/ && cp LICENSE out/app/LICENSE.txt
+          (cd out && 7z a -tzip "Castle Danger DAW-Windows.zip" app > /dev/null)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ runner.os }}
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ runner.os }}
+          path: out/*.zip

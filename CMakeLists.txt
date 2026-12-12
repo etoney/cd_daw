@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.22)
+project(CD_DAW VERSION 0.1.0)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "" FORCE)   # Tracktion Engine needs macOS 12
+endif()
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# Tracktion Engine (GPLv3) and the JUCE commit it is pinned to.
+# -DJUCE_LOCAL_DIR=... / -DTE_LOCAL_DIR=... build against local checkouts instead.
+set(TE_COMMIT   a0d03c5d7f2c6c24c7c25f6e8ead39e7cccf2d99)
+set(JUCE_COMMIT 7ff644f65d7daa1428c34b9738ebb5c449dc9172)
+include(FetchContent)
+if(JUCE_LOCAL_DIR)
+    add_subdirectory(${JUCE_LOCAL_DIR} JUCE)
+else()
+    FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG ${JUCE_COMMIT} GIT_SHALLOW FALSE)
+    FetchContent_MakeAvailable(JUCE)
+endif()
+if(TE_LOCAL_DIR)
+    set(TE_DIR ${TE_LOCAL_DIR})
+else()
+    FetchContent_Declare(tracktion GIT_REPOSITORY https://github.com/Tracktion/tracktion_engine.git GIT_TAG ${TE_COMMIT}
+                         GIT_SUBMODULES "" SOURCE_SUBDIR do-not-configure)
+    FetchContent_MakeAvailable(tracktion)
+    set(TE_DIR ${tracktion_SOURCE_DIR})
+endif()
+add_subdirectory(${TE_DIR}/modules tracktion)
+
+set(DAW_DEFS
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_LADSPA=0
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_STRICT_REFCOUNTEDPOINTER=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
+    "CD_DAW_VERSION=\"${PROJECT_VERSION}\"")
+set(DAW_LIBS
+    tracktion::tracktion_core tracktion::tracktion_engine tracktion::tracktion_graph
+    juce::juce_audio_devices juce::juce_audio_processors juce::juce_audio_utils
+    juce::juce_recommended_config_flags)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND DAW_LIBS atomic)
+    find_path(ALSA_HEADER alsa/asoundlib.h)
+    if(NOT ALSA_HEADER)   # a build box with no ALSA headers: no audio devices (the checks render offline)
+        list(APPEND DAW_DEFS JUCE_ALSA=0 JUCE_JACK=0)
+    endif()
+endif()
+
+# the app
+juce_add_gui_app(CastleDangerDAW
+    PRODUCT_NAME "Castle Danger DAW"
+    COMPANY_NAME "Castle Danger"
+    BUNDLE_ID com.castledanger.daw
+    VERSION ${PROJECT_VERSION}
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "Recording"
+    NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE
+    PLUGINHOST_AU TRUE)
+target_sources(CastleDangerDAW PRIVATE app/Main.cpp)
+target_include_directories(CastleDangerDAW PRIVATE app)
+target_compile_definitions(CastleDangerDAW PRIVATE ${DAW_DEFS})
+target_link_libraries(CastleDangerDAW PRIVATE ${DAW_LIBS})
+if(APPLE)
+    target_compile_options(CastleDangerDAW PRIVATE -fno-aligned-allocation)
+endif()
+
+# headless checks: sessions, alignment, render, save/open, and a picture of the window
+juce_add_console_app(DawTests PRODUCT_NAME "DawTests")
+target_sources(DawTests PRIVATE tests/DawTests.cpp)
+target_include_directories(DawTests PRIVATE app)
+target_compile_definitions(DawTests PRIVATE ${DAW_DEFS})
+target_link_libraries(DawTests PRIVATE ${DAW_LIBS})
+if(APPLE)
+    target_compile_options(DawTests PRIVATE -fno-aligned-allocation)
+endif()

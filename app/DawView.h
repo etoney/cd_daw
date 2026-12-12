@@ -1,0 +1,863 @@
+#pragma once
+// The window: drop stems in, line them up, play, set levels, save and export the mix.
+#include "Session.h"
+#include "NeonTheme.h"
+
+namespace cdd
+{
+//==============================================================================
+/** What the timeline shows: where it starts and how many pixels a second takes. */
+struct View
+{
+    double start = 0.0;            // seconds at the left edge of the lanes
+    double pps = 40.0;             // pixels per second
+    bool snap = true;
+    te::Clip* selected = nullptr;
+    std::function<void()> changed;
+
+    int x (double t) const { return (int) std::round ((t - start) * pps); }
+    double t (int px) const { return start + px / pps; }
+    void select (te::Clip* c) { selected = c; if (changed) changed(); }
+};
+
+inline juce::String timeString (double s, bool ms = true)
+{
+    s = juce::jmax (0.0, s);
+    const int m = (int) (s / 60.0);
+    const double r = s - m * 60.0;
+    return ms ? juce::String::formatted ("%d:%06.3f", m, r) : juce::String::formatted ("%d:%02d", m, (int) r);
+}
+
+class DawLookAndFeel : public neo::LookAndFeel
+{
+public:
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float minP, float maxP,
+                           juce::Slider::SliderStyle st, juce::Slider& s) override
+    {
+        if (st != juce::Slider::LinearHorizontal) { neo::LookAndFeel::drawLinearSlider (g, x, y, w, h, pos, minP, maxP, st, s); return; }
+        const float cy = (float) y + (float) h * 0.5f;
+        g.setColour (neo::well); g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
+        const auto c = juce::Colour ((juce::uint32) (juce::int64) s.getProperties().getWithDefault ("accent0", (juce::int64) neo::teal.getARGB()));
+        const bool centred = s.getMinimum() < 0 && s.getMaximum() > 0 && (bool) s.getProperties().getWithDefault ("centred", false);
+        const float from = centred ? (float) x + (float) w * 0.5f : (float) x;
+        g.setColour (c.withAlpha (s.isEnabled() ? 0.9f : 0.3f));
+        g.fillRect (juce::Rectangle<float> (juce::jmin (from, pos), cy - 2.0f, std::abs (pos - from), 4.0f));
+        g.setColour (juce::Colour (0xffcfd6ea)); g.fillRoundedRectangle (pos - 4.0f, cy - 7.0f, 8.0f, 14.0f, 2.5f);
+    }
+};
+
+//==============================================================================
+class ClipView : public juce::Component, private juce::Timer
+{
+public:
+    ClipView (Session& s, View& v, te::Clip& c, std::function<te::AudioTrack*(int screenY)> trackAt)
+        : session (s), view (v), clip (&c), findTrack (std::move (trackAt))
+    {
+        setWantsKeyboardFocus (true);
+        if (auto* w = dynamic_cast<te::WaveAudioClip*> (&c))
+            thumb = std::make_unique<te::SmartThumbnail> (c.edit.engine, w->getPlaybackFile(), *this, &c.edit);
+        startTimerHz (4);   // until the waveform has been read
+    }
+
+    te::Clip& getClip() { return *clip; }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f, 2.0f);
+        auto* tr = dynamic_cast<te::Track*> (clip->getClipTrack());
+        const auto col = tr != nullptr ? tr->getColour() : neo::teal;
+        const bool sel = view.selected == clip.get();
+        auto* at = dynamic_cast<te::AudioTrack*> (tr);
+        bool anySolo = false;
+        for (auto* t : te::getAudioTracks (clip->edit)) anySolo = anySolo || t->isSolo (false);
+        const bool heard = at == nullptr || (! at->isMuted (true) && (! anySolo || at->isSolo (false)));
+        if (! heard) g.beginTransparencyLayer (0.35f);
+        g.setColour (col.withAlpha (sel ? 0.30f : 0.18f)); g.fillRoundedRectangle (r, 5.0f);
+        g.setColour (col.withAlpha (sel ? 1.0f : 0.55f)); g.drawRoundedRectangle (r, 5.0f, sel ? 2.0f : 1.0f);
+        auto head = r.removeFromTop (17.0f);
+        g.setColour (col.withAlpha (0.35f)); g.fillRoundedRectangle (head.reduced (1.0f, 1.0f), 4.0f);
+        g.setColour (neo::text); g.setFont (neo::font (11.5f, true));
+        g.drawText (clip->getName(), head.reduced (7.0f, 0).toNearestInt(), juce::Justification::centredLeft, true);
+        if (thumb != nullptr && thumb->getTotalLength() > 0)
+        {
+            const auto pos = clip->getPosition();
+            const double off = pos.getOffset().inSeconds();
+            const auto area = r.reduced (0, 2.0f).toNearestInt();
+            g.setColour (col.brighter (0.4f).withAlpha (0.85f));
+            const te::TimeRange range (te::TimePosition::fromSeconds (off), te::TimePosition::fromSeconds (off + pos.getLength().inSeconds()));
+            if (thumb->getNumChannels() > 1)
+            {
+                auto a = area;
+                thumb->drawChannel (g, a.removeFromTop (a.getHeight() / 2), range, 0, 1.0f);
+                thumb->drawChannel (g, a, range, 1, 1.0f);
+            }
+            else
+                thumb->drawChannel (g, area, range, 0, 1.0f);
+        }
+        if (! heard) g.endTransparencyLayer();
+        if (dragging)
+        {
+            auto tag = getLocalBounds().removeFromTop (17).removeFromRight (120).reduced (2);
+            g.setColour (neo::bg.withAlpha (0.85f)); g.fillRoundedRectangle (tag.toFloat(), 3.0f);
+            g.setColour (snappedNow ? neo::amber : neo::cyan); g.setFont (neo::font (11.0f, true));
+            g.drawText ((snappedNow ? "SNAP " : "") + timeString (clip->getPosition().getStart().inSeconds()), tag, juce::Justification::centred);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        grabKeyboardFocus();
+        view.select (clip.get());
+        if (e.mods.isPopupMenu()) { showMenu(); return; }
+        dragStart = clip->getPosition().getStart().inSeconds();
+        dragging = false;
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) return;
+        if (! dragging && e.getDistanceFromDragStart() < 3) return;
+        dragging = true;
+        double want = juce::jmax (0.0, dragStart + e.getDistanceFromDragStartX() / view.pps);
+        snappedNow = false;
+        if (view.snap && ! e.mods.isShiftDown())   // Shift: free, no snapping
+        {
+            const double len = clip->getPosition().getLength().inSeconds();
+            const double within = 8.0 / view.pps;
+            double best = within;
+            for (auto p : session.snapPoints (clip.get()))
+                for (double edge : { 0.0, len })   // the clip's start or its end lands on the point
+                {
+                    const double d = std::abs ((want + edge) - p.inSeconds());
+                    if (d < best) { best = d; want = p.inSeconds() - edge; snappedNow = true; }
+                }
+            want = juce::jmax (0.0, want);
+        }
+        Session::moveClip (*clip, te::TimePosition::fromSeconds (want));
+        // up or down onto another track
+        if (auto* t = findTrack (e.getScreenY()))
+            if (t != clip->getClipTrack())
+                clip->moveTo (*t);
+        if (auto* p = getParentComponent()) p->resized();
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; snappedNow = false; repaint(); }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        const double step = k.getModifiers().isShiftDown() ? 0.010 : 0.001;   // 1 ms, Shift 10 ms
+        auto start = clip->getPosition().getStart().inSeconds();
+        if (k.getKeyCode() == juce::KeyPress::leftKey)  { nudge (start - step); return true; }
+        if (k.getKeyCode() == juce::KeyPress::rightKey) { nudge (start + step); return true; }
+        if (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey)
+        { deleteClip(); return true; }
+        return false;
+    }
+
+private:
+    void nudge (double s)
+    {
+        Session::moveClip (*clip, te::TimePosition::fromSeconds (s));
+        if (auto* p = getParentComponent()) p->resized();
+        repaint();
+    }
+    void deleteClip()
+    {
+        auto c = clip;
+        view.select (nullptr);
+        c->removeFromParent();   // the lanes rebuild and delete this view
+    }
+    void showMenu()
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "Start at 0:00");
+        m.addItem (2, "Start at the playhead");
+        m.addSeparator();
+        m.addItem (3, "Delete clip");
+        juce::Component::SafePointer<ClipView> safe (this);
+        m.showMenuAsync ({}, [safe] (int r)
+        {
+            if (safe == nullptr) return;
+            if (r == 1) safe->nudge (0.0);
+            if (r == 2) safe->nudge (safe->session.transport().getPosition().inSeconds());
+            if (r == 3) safe->deleteClip();
+        });
+    }
+    void timerCallback() override
+    {
+        repaint();
+        if (thumb == nullptr || thumb->isFullyLoaded()) stopTimer();
+    }
+
+    Session& session;
+    View& view;
+    te::Clip::Ptr clip;
+    std::function<te::AudioTrack*(int)> findTrack;
+    std::unique_ptr<te::SmartThumbnail> thumb;
+    double dragStart = 0.0;
+    bool dragging = false, snappedNow = false;
+};
+
+//==============================================================================
+class TrackHeader : public juce::Component
+{
+public:
+    TrackHeader (te::AudioTrack& t) : track (&t)
+    {
+        name.setText (t.getName(), juce::dontSendNotification);
+        name.setEditable (false, true);
+        name.setFont (neo::font (13.0f, true));
+        name.onTextChange = [this] { track->setName (name.getText()); };
+        addAndMakeVisible (name);
+        for (auto* b : { &mute, &solo })
+        {
+            b->setClickingTogglesState (true);
+            addAndMakeVisible (*b);
+        }
+        mute.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.8f));
+        solo.setColour (juce::TextButton::buttonOnColourId, neo::cyan.withAlpha (0.8f));
+        mute.setColour (juce::TextButton::textColourOnId, neo::amber);
+        solo.setColour (juce::TextButton::textColourOnId, neo::cyan);
+        mute.setToggleState (t.isMuted (false), juce::dontSendNotification);
+        solo.setToggleState (t.isSolo (false), juce::dontSendNotification);
+        mute.onClick = [this] { track->setMute (mute.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        solo.onClick = [this] { track->setSolo (solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        mute.setTooltip ("Mute"); solo.setTooltip ("Solo");
+
+        volume.setSliderStyle (juce::Slider::LinearHorizontal);
+        volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 18);
+        volume.setRange (-60.0, 6.0, 0.1);
+        volume.setSkewFactorFromMidPoint (-12.0);
+        volume.setDoubleClickReturnValue (true, 0.0);
+        volume.setTextValueSuffix (" dB");
+        volume.getProperties().set ("accent0", (juce::int64) t.getColour().getARGB());
+        volume.setTooltip ("Level (double-click: 0 dB)");
+        pan.setSliderStyle (juce::Slider::LinearHorizontal);
+        pan.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 18);
+        pan.setRange (-1.0, 1.0, 0.01);
+        pan.setDoubleClickReturnValue (true, 0.0);
+        pan.getProperties().set ("centred", true);
+        pan.getProperties().set ("accent0", (juce::int64) neo::purple.getARGB());
+        pan.textFromValueFunction = [] (double v) { return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (v) * 100)); };
+        pan.setTooltip ("Pan (double-click: centre)");
+        if (auto* vp = t.getVolumePlugin())
+        {
+            volume.setValue (vp->getVolumeDb(), juce::dontSendNotification);
+            pan.setValue (vp->getPan(), juce::dontSendNotification);
+        }
+        pan.updateText();
+        volume.onValueChange = [this] { if (auto* vp = track->getVolumePlugin()) vp->setVolumeDb ((float) volume.getValue()); };
+        pan.onValueChange = [this] { if (auto* vp = track->getVolumePlugin()) vp->setPan ((float) pan.getValue()); };
+        addAndMakeVisible (volume);
+        addAndMakeVisible (pan);
+    }
+
+    te::AudioTrack& getTrack() { return *track; }
+    std::function<void(te::AudioTrack&)> onDelete;
+    std::function<void()> onMuteSolo;
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (4.0f, 2.0f);
+        neo::drawPanel (g, r, 7.0f);
+        g.setColour (track->getColour()); g.fillRoundedRectangle (r.removeFromLeft (5.0f).reduced (0, 6.0f), 2.0f);
+        g.setColour (neo::textFaint); g.setFont (neo::caps (9.5f));
+        auto rows = getLocalBounds().reduced (16, 6);
+        rows.removeFromTop (24);
+        g.drawText ("VOL", rows.removeFromTop (22).removeFromLeft (30), juce::Justification::centredLeft);
+        g.drawText ("PAN", rows.removeFromTop (22).removeFromLeft (30), juce::Justification::centredLeft);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (16, 6);
+        auto top = r.removeFromTop (24);
+        solo.setBounds (top.removeFromRight (24).reduced (1));
+        top.removeFromRight (3);
+        mute.setBounds (top.removeFromRight (24).reduced (1));
+        name.setBounds (top);
+        auto v = r.removeFromTop (22); v.removeFromLeft (30); volume.setBounds (v);
+        auto p = r.removeFromTop (22); p.removeFromLeft (30); pan.setBounds (p);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isPopupMenu()) return;
+        juce::PopupMenu m;
+        m.addItem (1, "Rename");
+        m.addItem (2, "Delete track");
+        juce::Component::SafePointer<TrackHeader> safe (this);
+        m.showMenuAsync ({}, [safe] (int r)
+        {
+            if (safe == nullptr) return;
+            if (r == 1) safe->name.showEditor();
+            if (r == 2 && safe->onDelete) safe->onDelete (*safe->track);
+        });
+    }
+
+private:
+    te::AudioTrack::Ptr track;
+    juce::Label name;
+    juce::TextButton mute { "M" }, solo { "S" };
+    juce::Slider volume, pan;
+};
+
+//==============================================================================
+/** The lanes: one row per track, holding its clips. Lives inside a vertical Viewport with the headers. */
+class Lanes : public juce::Component
+{
+public:
+    static constexpr int rowH = 84;
+    Lanes (Session& s, View& v) : session (s), view (v) {}
+
+    void rebuild()
+    {
+        // keep the view of every clip that's still there (a clip being dragged keeps its view, even onto another track)
+        juce::Array<te::Clip*> now;
+        for (auto* t : session.tracks())
+            for (auto* c : t->getClips())
+                now.add (c);
+        for (int i = clips.size(); --i >= 0;)
+            if (! now.contains (&clips[i]->getClip()))
+                clips.remove (i);
+        for (auto* c : now)
+        {
+            bool have = false;
+            for (auto* cv : clips) have = have || &cv->getClip() == c;
+            if (have) continue;
+            auto* cv = clips.add (new ClipView (session, view, *c, [this] (int sy) { return trackAtScreenY (sy); }));
+            addAndMakeVisible (cv);
+        }
+        resized();
+    }
+
+    void clear() { clips.clear(); }
+    void repaintClips() { for (auto* c : clips) c->repaint(); }
+
+    te::AudioTrack* trackAtScreenY (int screenY)
+    {
+        const int y = getLocalPoint (nullptr, juce::Point<int> (0, screenY)).y;
+        auto all = session.tracks();
+        const int i = y / rowH;
+        return juce::isPositiveAndBelow (i, all.size()) ? all[i] : nullptr;
+    }
+    int rowOf (const te::Track* t)
+    {
+        return session.tracks().indexOf (const_cast<te::AudioTrack*> (dynamic_cast<const te::AudioTrack*> (t)));
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto all = session.tracks();
+        for (int i = 0; i < all.size(); ++i)
+        {
+            auto row = juce::Rectangle<int> (0, i * rowH, getWidth(), rowH);
+            g.setColour (i % 2 ? neo::panel.withAlpha (0.55f) : neo::panel.withAlpha (0.35f));
+            g.fillRect (row.reduced (0, 1));
+        }
+        // seconds grid
+        const double step = view.pps >= 60 ? 1.0 : view.pps >= 15 ? 5.0 : view.pps >= 4 ? 15.0 : 60.0;
+        g.setColour (neo::edge.withAlpha (0.5f));
+        for (double t = std::floor (view.start / step) * step; view.x (t) < getWidth(); t += step)
+            if (t >= 0) g.drawVerticalLine (view.x (t), 0.0f, (float) getHeight());
+        g.setColour (neo::textFaint.withAlpha (0.6f));
+        g.drawVerticalLine (view.x (0.0), 0.0f, (float) getHeight());
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        const int px = view.x (session.transport().getPosition().inSeconds());
+        g.setColour (neo::magenta); g.fillRect (px, 0, 2, getHeight());
+    }
+
+    void resized() override
+    {
+        for (auto* cv : clips)
+        {
+            auto& c = cv->getClip();
+            const int row = rowOf (c.getClipTrack() != nullptr ? dynamic_cast<te::Track*> (c.getClipTrack()) : nullptr);
+            const auto pos = c.getPosition();
+            const int x1 = view.x (pos.getStart().inSeconds()), x2 = view.x (pos.getEnd().inSeconds());
+            cv->setBounds (x1, row * rowH + 2, juce::jmax (4, x2 - x1), rowH - 4);
+            cv->setVisible (row >= 0 && x2 > 0 && x1 < getWidth());
+        }
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        view.select (nullptr);
+        session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
+        repaint();
+    }
+
+private:
+    Session& session;
+    View& view;
+    juce::OwnedArray<ClipView> clips;
+};
+
+//==============================================================================
+class Ruler : public juce::Component
+{
+public:
+    Ruler (Session& s, View& v) : session (s), view (v) {}
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (neo::well); g.fillRect (getLocalBounds());
+        const double step = view.pps >= 60 ? 1.0 : view.pps >= 15 ? 5.0 : view.pps >= 4 ? 15.0 : 60.0;
+        g.setFont (neo::font (10.5f));
+        for (double t = std::floor (view.start / step) * step; view.x (t) < getWidth(); t += step)
+        {
+            if (t < 0) continue;
+            const int x = view.x (t);
+            g.setColour (neo::edgeHi); g.drawVerticalLine (x, (float) getHeight() - 8, (float) getHeight());
+            g.setColour (neo::textDim); g.drawText (timeString (t, false), x + 3, 2, 60, getHeight() - 6, juce::Justification::centredLeft);
+        }
+        const int px = view.x (session.transport().getPosition().inSeconds());
+        juce::Path tri; tri.addTriangle ((float) px - 6, 0, (float) px + 7, 0, (float) px + 0.5f, 9);
+        g.setColour (neo::magenta); g.fillPath (tri);
+    }
+    void mouseDown (const juce::MouseEvent& e) override { mouseDrag (e); }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
+        if (auto* p = getParentComponent()) p->repaint();
+    }
+private:
+    Session& session;
+    View& view;
+};
+
+//==============================================================================
+/** Headers on the left and lanes on the right, scrolling up and down together. */
+class TracksArea : public juce::Component
+{
+public:
+    static constexpr int headerW = 250;
+    TracksArea (Session& s, View& v) : session (s), lanes (s, v) { addAndMakeVisible (lanes); }
+
+    void rebuild()
+    {
+        headers.clear();
+        for (auto* t : session.tracks())
+        {
+            auto* h = headers.add (new TrackHeader (*t));
+            h->onDelete = [this] (te::AudioTrack& tr)
+            {
+                juce::MessageManager::callAsync ([this, safe = juce::Component::SafePointer<TracksArea> (this), p = te::Track::Ptr (&tr)]
+                {
+                    if (safe == nullptr) return;
+                    session.edit().deleteTrack (p.get());
+                    if (onTracksChanged) onTracksChanged();
+                });
+            };
+            h->onMuteSolo = [this] { lanes.repaintClips(); };
+            addAndMakeVisible (h);
+        }
+        lanes.rebuild();
+        resized();
+    }
+    void clear() { headers.clear(); lanes.clear(); }
+    int contentHeight() const { return headers.size() * Lanes::rowH; }
+    Lanes& getLanes() { return lanes; }
+    std::function<void()> onTracksChanged;
+
+    void resized() override
+    {
+        for (int i = 0; i < headers.size(); ++i)
+            headers[i]->setBounds (0, i * Lanes::rowH, headerW, Lanes::rowH);
+        lanes.setBounds (headerW, 0, juce::jmax (0, getWidth() - headerW), juce::jmax (getHeight(), contentHeight()));
+    }
+
+private:
+    Session& session;
+    Lanes lanes;
+    juce::OwnedArray<TrackHeader> headers;
+};
+
+//==============================================================================
+class DawView : public juce::Component,
+                public juce::FileDragAndDropTarget,
+                private juce::Timer,
+                private juce::ScrollBar::Listener,
+                private te::ValueTreeAllEventListener
+{
+public:
+    DawView (te::Engine& e, Session& s) : engine (e), session (s), ruler (s, view), area (s, view)
+    {
+        setLookAndFeel (&laf);
+        view.changed = [this] { repaintAll(); };
+        session.onEditChanged = [this] { attach(); };
+        session.onEditAboutToChange = [this] { detach(); };
+
+        for (auto* b : { &newBtn, &openBtn, &saveBtn, &exportBtn, &audioBtn, &toStartBtn, &playBtn, &snapBtn, &addBtn })
+            addAndMakeVisible (*b);
+        newBtn.onClick = [this] { newSession(); };
+        openBtn.onClick = [this] { openSession(); };
+        saveBtn.onClick = [this] { saveSession (false); };
+        exportBtn.onClick = [this] { exportMix(); };
+        audioBtn.onClick = [this] { showAudioSettings(); };
+        addBtn.onClick = [this] { browseStems(); };
+        toStartBtn.onClick = [this] { session.transport().setPosition (0s); repaintAll(); };
+        playBtn.onClick = [this] { togglePlay(); };
+        snapBtn.setClickingTogglesState (true);
+        snapBtn.setToggleState (true, juce::dontSendNotification);
+        snapBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
+        snapBtn.onClick = [this] { view.snap = snapBtn.getToggleState(); };
+        snapBtn.setTooltip ("Clips snap to 0:00, the playhead and other clips' starts and ends. Hold Shift while dragging for free movement.");
+        toStartBtn.setTooltip ("Back to 0:00 (Home)");
+        playBtn.setTooltip ("Play / stop (Space)");
+        addBtn.setTooltip ("Add stems from a file browser (or drop them anywhere)");
+
+        zoom.setSliderStyle (juce::Slider::LinearHorizontal);
+        zoom.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        zoom.setRange (std::log (2.0), std::log (2000.0));
+        zoom.setValue (std::log (view.pps), juce::dontSendNotification);
+        zoom.getProperties().set ("accent0", (juce::int64) neo::cyan.getARGB());
+        zoom.onValueChange = [this] { setZoom (std::exp (zoom.getValue()), lanesWidth() / 2); };
+        zoom.setTooltip ("Zoom (Ctrl/Cmd + mouse wheel)");
+        addAndMakeVisible (zoom);
+
+        addAndMakeVisible (ruler);
+        viewport.setViewedComponent (&area, false);
+        viewport.setScrollBarsShown (true, false);
+        addAndMakeVisible (viewport);
+        hbar.setAutoHide (false);
+        hbar.addListener (this);
+        addAndMakeVisible (hbar);
+        area.onTracksChanged = [this] { rebuild(); };
+
+        setWantsKeyboardFocus (true);
+        attach();
+        startTimerHz (30);
+    }
+    ~DawView() override
+    {
+        session.onEditChanged = nullptr;
+        session.onEditAboutToChange = nullptr;
+        if (watched.isValid()) watched.removeListener (this);
+        setLookAndFeel (nullptr);
+    }
+
+    //==============================================================================
+    void paint (juce::Graphics& g) override
+    {
+        neo::fillBackground (g, getLocalBounds().toFloat());
+        auto top = getLocalBounds().removeFromTop (64).toFloat();
+        g.setColour (neo::bgTop); g.fillRect (top);
+        g.setColour (neo::edge); g.drawHorizontalLine (63, 0, (float) getWidth());
+        neo::drawMark (g, top.removeFromLeft (64).reduced (12));
+        auto title = top.removeFromLeft (230);
+        g.setColour (neo::text); g.setFont (neo::caps (15.0f));
+        g.drawText ("CASTLE DANGER", title.removeFromTop (38).toNearestInt(), juce::Justification::bottomLeft);
+        g.setColour (neo::teal); g.setFont (neo::caps (10.5f));
+        g.drawText ("DAW  -  " + sessionName(), title.toNearestInt(), juce::Justification::topLeft);
+
+        // the clock
+        auto clock = clockArea.toFloat();
+        neo::drawWell (g, clock, 6.0f);
+        g.setColour (session.transport().isPlaying() ? neo::teal : neo::text);
+        g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::bold)));
+        g.drawText (timeString (session.transport().getPosition().inSeconds()), clockArea, juce::Justification::centred);
+
+        // the corner over the headers
+        auto corner = juce::Rectangle<int> (0, 64, TracksArea::headerW, 28);
+        g.setColour (neo::textFaint); g.setFont (neo::caps (10.0f));
+        g.drawText (juce::String (session.tracks().size()) + (session.tracks().size() == 1 ? " TRACK" : " TRACKS"),
+                    corner.reduced (16, 0), juce::Justification::centredLeft);
+
+        if (session.tracks().isEmpty()) drawDropHint (g);
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (! dropping) return;
+        auto r = getLocalBounds().withTrimmedTop (64).toFloat().reduced (10);
+        g.setColour (neo::teal.withAlpha (0.08f)); g.fillRoundedRectangle (r, 12.0f);
+        juce::Path p; p.addRoundedRectangle (r, 12.0f);
+        juce::Path d; const float dash[] { 10.0f, 7.0f };
+        juce::PathStrokeType (2.0f).createDashedStroke (d, p, dash, 2);
+        g.setColour (neo::teal); g.fillPath (d);
+        g.setFont (neo::caps (16.0f));
+        g.drawText (dropLane != nullptr ? "DROP ON " + dropLane->getName().toUpperCase() : "DROP TO ADD AS NEW TRACKS",
+                    r.toNearestInt().removeFromBottom (60), juce::Justification::centred);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto top = r.removeFromTop (64).reduced (10, 14);
+        top.removeFromLeft (64 + 230 - 10);
+        for (auto* b : { &newBtn, &openBtn, &saveBtn, &addBtn, &exportBtn })
+        {
+            b->setBounds (top.removeFromLeft (b == &exportBtn ? 104 : b == &addBtn ? 96 : 64));
+            top.removeFromLeft (6);
+        }
+        audioBtn.setBounds (top.removeFromRight (72));
+        top.removeFromRight (16);
+        zoom.setBounds (top.removeFromRight (130));
+        top.removeFromRight (10);
+        snapBtn.setBounds (top.removeFromRight (64));
+        top.removeFromRight (16);
+        clockArea = top.removeFromRight (150);
+        top.removeFromRight (8);
+        playBtn.setBounds (top.removeFromRight (56));
+        top.removeFromRight (6);
+        toStartBtn.setBounds (top.removeFromRight (44));
+
+        hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
+        auto rul = r.removeFromTop (28);
+        ruler.setBounds (rul.withTrimmedLeft (TracksArea::headerW));
+        viewport.setBounds (r);
+        layoutArea();
+    }
+
+    //==============================================================================
+    bool isInterestedInFileDrag (const juce::StringArray& files) override { return ! audioFilesIn (files).isEmpty(); }
+    void fileDragEnter (const juce::StringArray&, int x, int y) override { dropping = true; fileDragMove ({}, x, y); }
+    void fileDragMove (const juce::StringArray&, int x, int y) override
+    {
+        auto* t = laneTrackAt ({ x, y });
+        if (t != dropLane || ! dropping) { dropLane = t; dropping = true; repaint(); }
+    }
+    void fileDragExit (const juce::StringArray&) override { dropping = false; dropLane = nullptr; repaint(); }
+    void filesDropped (const juce::StringArray& paths, int x, int y) override
+    {
+        dropping = false;
+        auto files = audioFilesIn (paths);
+        auto* t = laneTrackAt ({ x, y });
+        dropLane = nullptr;
+        if (t != nullptr && files.size() == 1)   // one file onto a track: there, where it was dropped
+        {
+            const auto lx = area.getLanes().getLocalPoint (this, juce::Point<int> (x, y)).x;
+            session.addClip (*t, files[0], te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (lx))));
+        }
+        else
+            session.addStems (files);   // stems: each on its own new track, at 0:00
+        rebuild();
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+        if (k == juce::KeyPress::homeKey || k == juce::KeyPress::returnKey) { session.transport().setPosition (0s); repaintAll(); return true; }
+        if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveSession (false); return true; }
+        if (k == juce::KeyPress ('o', juce::ModifierKeys::commandModifier, 0)) { openSession(); return true; }
+        return false;
+    }
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+        {
+            const int lx = area.getLanes().getLocalPoint (this, e.getPosition()).x;
+            setZoom (view.pps * std::pow (1.25, w.deltaY * 4.0), lx);
+        }
+        else if (w.deltaX != 0.0f || e.mods.isShiftDown())
+        {
+            const float d = w.deltaX != 0.0f ? w.deltaX : w.deltaY;
+            setStart (view.start - d * 120.0 / view.pps);
+        }
+        else
+            Component::mouseWheelMove (e, w);
+    }
+
+    // for the tests and the snapshot
+    Session& getSession() { return session; }
+    View& getView() { return view; }
+    void rebuild()
+    {
+        area.rebuild();
+        viewport.setVisible (! session.tracks().isEmpty());   // empty: the drop hint shows instead
+        layoutArea();
+        repaintAll();
+    }
+
+private:
+    void detach()
+    {
+        if (watched.isValid()) watched.removeListener (this);
+        watched = {};
+        view.selected = nullptr;
+        area.clear();
+    }
+    void attach()
+    {
+        if (watched.isValid()) watched.removeListener (this);
+        watched = session.edit().state;
+        watched.addListener (this);
+        view.selected = nullptr;
+        rebuild();
+    }
+    // a clip or track added, moved or removed anywhere (also by undo): the lanes follow
+    void valueTreeChanged() override {}
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { triggerRebuild(); }
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { triggerRebuild(); }
+    void triggerRebuild() { needsRebuild = true; }
+
+    void timerCallback() override
+    {
+        if (needsRebuild) { needsRebuild = false; rebuild(); }
+        playBtn.setButtonText (session.transport().isPlaying() ? "STOP" : "PLAY");
+        if (session.transport().isPlaying())
+        {   // keep the playhead in view
+            const double pos = session.transport().getPosition().inSeconds();
+            const double vis = lanesWidth() / view.pps;
+            if (pos > view.start + vis * 0.92 || pos < view.start) setStart (pos - vis * 0.1);
+        }
+        repaint (clockArea);
+        ruler.repaint();
+        area.getLanes().repaint();
+    }
+    void scrollBarMoved (juce::ScrollBar*, double newStart) override { setStart (newStart); }
+
+    int lanesWidth() const { return juce::jmax (1, getWidth() - TracksArea::headerW - viewport.getScrollBarThickness()); }
+    void setZoom (double pps, int anchorX)
+    {
+        const double anchorT = view.t (anchorX);
+        view.pps = juce::jlimit (2.0, 2000.0, pps);
+        zoom.setValue (std::log (view.pps), juce::dontSendNotification);
+        setStart (anchorT - anchorX / view.pps);
+    }
+    void setStart (double s)
+    {
+        const double total = juce::jmax (session.length().inSeconds() + 30.0, lanesWidth() / view.pps);
+        view.start = juce::jlimit (0.0, juce::jmax (0.0, total - lanesWidth() / view.pps), s);
+        hbar.setRangeLimits (0.0, total, juce::dontSendNotification);
+        hbar.setCurrentRange (view.start, lanesWidth() / view.pps, juce::dontSendNotification);
+        area.getLanes().resized();
+        repaintAll();
+    }
+    void layoutArea()
+    {
+        area.setBounds (0, 0, viewport.getMaximumVisibleWidth(), juce::jmax (viewport.getMaximumVisibleHeight(), area.contentHeight()));
+        setStart (view.start);
+    }
+    void repaintAll() { repaint(); area.getLanes().repaint(); ruler.repaint(); }
+
+    te::AudioTrack* laneTrackAt (juce::Point<int> p)
+    {
+        auto& lanes = area.getLanes();
+        auto lp = lanes.getLocalPoint (this, p);
+        if (! lanes.getLocalBounds().contains (lp) || ! viewport.getBounds().contains (p)) return nullptr;
+        return lanes.trackAtScreenY (localPointToGlobal (p).y);
+    }
+
+    void drawDropHint (juce::Graphics& g)
+    {
+        auto r = viewport.getBounds().toFloat().reduced (40, 30);
+        juce::Path p; p.addRoundedRectangle (r, 14.0f);
+        juce::Path d; const float dash[] { 9.0f, 7.0f };
+        juce::PathStrokeType (1.5f).createDashedStroke (d, p, dash, 2);
+        g.setColour (neo::edgeHi); g.fillPath (d);
+        auto c = r.withSizeKeepingCentre (560, 120);
+        g.setColour (neo::text); g.setFont (neo::caps (20.0f));
+        g.drawText ("DROP YOUR STEMS HERE", c.removeFromTop (40).toNearestInt(), juce::Justification::centred);
+        g.setColour (neo::textDim); g.setFont (neo::font (13.5f));
+        g.drawText ("WAV, AIFF, FLAC or MP3, or a whole folder. Each stem gets its own track at 0:00.",
+                    c.removeFromTop (26).toNearestInt(), juce::Justification::centred);
+        g.drawText ("Drag a clip to line it up. It snaps to the other clips; hold Shift to move it freely.",
+                    c.removeFromTop (22).toNearestInt(), juce::Justification::centred);
+    }
+
+    juce::String sessionName() const
+    {
+        return session.file() == juce::File() ? juce::String ("UNTITLED") : session.file().getFileNameWithoutExtension().toUpperCase();
+    }
+
+    void togglePlay()
+    {
+        auto& tr = session.transport();
+        if (tr.isPlaying()) tr.stop (false, false);
+        else tr.play (false);
+    }
+
+    void newSession()
+    {
+        session.transport().stop (false, false);
+        session.newSession();
+    }
+    void openSession()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Open a session", lastFolder(), "*" + sessionExtension);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& fc)
+        {
+            if (fc.getResult() != juce::File() && ! session.open (fc.getResult()))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Open", "That session couldn't be opened.");
+            repaint();
+        });
+    }
+    void saveSession (bool forceChoose)
+    {
+        if (! forceChoose && session.save()) { repaint(); return; }
+        chooser = std::make_unique<juce::FileChooser> ("Save the session", lastFolder().getChildFile ("Untitled" + sessionExtension), "*" + sessionExtension);
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc)
+        {
+            if (fc.getResult() != juce::File() && ! session.saveAs (fc.getResult()))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Save", "The session couldn't be saved there.");
+            repaint();
+        });
+    }
+    void browseStems()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Add stems", lastFolder(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+        {
+            juce::StringArray paths;
+            for (auto& f : fc.getResults()) paths.add (f.getFullPathName());
+            session.addStems (audioFilesIn (paths));
+            rebuild();
+        });
+    }
+    void exportMix()
+    {
+        if (session.tracks().isEmpty()) return;
+        auto suggested = session.file() != juce::File() ? session.file().withFileExtension (".wav")
+                                                        : lastFolder().getChildFile ("Mix.wav");
+        chooser = std::make_unique<juce::FileChooser> ("Export the mix", suggested, "*.wav");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc)
+        {
+            auto f = fc.getResult();
+            if (f == juce::File()) return;
+            const bool ok = session.renderMix (f.withFileExtension (".wav"));
+            juce::AlertWindow::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
+                                                    "Export", ok ? "The mix is in " + f.withFileExtension (".wav").getFullPathName()
+                                                                 : "The mix couldn't be exported.");
+        });
+    }
+    void showAudioSettings()
+    {
+        auto* sel = new juce::AudioDeviceSelectorComponent (engine.getDeviceManager().deviceManager, 0, 2, 0, 2, false, false, true, false);
+        sel->setSize (520, 420);
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (sel);
+        o.dialogTitle = "Audio settings";
+        o.dialogBackgroundColour = neo::panel;
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.launchAsync();
+    }
+    juce::File lastFolder() const
+    {
+        return session.file() != juce::File() ? session.file().getParentDirectory()
+                                              : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+    }
+
+    te::Engine& engine;
+    Session& session;
+    DawLookAndFeel laf;
+    View view;
+    Ruler ruler;
+    TracksArea area;
+    juce::Viewport viewport;
+    juce::ScrollBar hbar { false };
+    juce::Slider zoom;
+    juce::TextButton newBtn { "NEW" }, openBtn { "OPEN" }, saveBtn { "SAVE" }, exportBtn { "EXPORT MIX" }, audioBtn { "AUDIO" },
+                     toStartBtn { "|<" }, playBtn { "PLAY" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
+    juce::Rectangle<int> clockArea;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::ValueTree watched;
+    bool needsRebuild = false, dropping = false;
+    te::AudioTrack* dropLane = nullptr;
+};
+} // namespace cdd
