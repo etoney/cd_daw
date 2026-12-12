@@ -22,6 +22,19 @@ programs and keep their own terms.
 - **Save / open** sessions (`.cdsession`), **export the mix** to a WAV (faster than real time).
 - **Audio** picks the audio interface.
 
+## AI: Claude runs it
+
+The DAW is on Castle Danger Link (the same local connection as the Mix System plugins), so Overlord, the
+MCP server in cd_mix_system, runs it directly: no Mackie surface, no menus, no waiting for bounces.
+Claude can see the whole session, add stems, move and nudge clips, set levels, pans, mutes and solos,
+play, export the mix in seconds and measure it, save and open sessions. Every change Claude makes is one
+undo step (Cmd/Ctrl+Z), and you watch it happen: the CLAUDE lamp over the track list is lit while Overlord
+is connected, and shows what it just did.
+
+The commands are in `app/DawControl.h`, the link in `app/DawLink.h`, and the protocol in cd_mix_system's
+`docs/link-protocol.md`. CI runs Overlord's end-to-end test (`overlord/tests/test_daw_e2e.py`) against this
+build: Claude's side adds stems, lines them up, mixes, renders, undoes, saves and opens.
+
 ## Building
 
 ```sh
@@ -36,4 +49,4 @@ GitHub Actions builds the Mac app (universal) and the Windows app on every push 
 
 ## Next
 
-Plugins on tracks (the Mix System first), Overlord driving the DAW directly, then recording and editing.
+Plugins on tracks (the Mix System first, so Claude can set them too), then recording and editing.

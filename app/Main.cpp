@@ -1,5 +1,6 @@
 // Castle Danger DAW. Built on Tracktion Engine (GPLv3) and JUCE.
 #include "DawView.h"
+#include "DawLink.h"
 
 class DawApp : public juce::JUCEApplication
 {
@@ -13,6 +14,12 @@ public:
         engine = cdd::makeEngine ("Castle Danger DAW");
         session = std::make_unique<cdd::Session> (*engine);
         window = std::make_unique<Window> (*engine, *session);
+        link = std::make_unique<cdd::DawLink> (*session);   // Overlord (Claude) runs the DAW through this
+        if (auto* v = dynamic_cast<cdd::DawView*> (window->getContentComponent()))
+        {
+            v->aiNearby = [this] { return link != nullptr && link->overlordNearby(); };
+            link->onCommand = [v] (const juce::String& c, bool ok) { if (c != "session") v->showActivity (c, ok); };
+        }
         auto f = juce::File::getCurrentWorkingDirectory().getChildFile (args.unquoted().trim());
         if (args.isNotEmpty() && f.hasFileExtension (cdd::sessionExtension)) session->open (f);
     }
@@ -23,6 +30,7 @@ public:
     }
     void shutdown() override
     {
+        link = nullptr;
         window = nullptr;
         session = nullptr;
         engine = nullptr;
@@ -48,6 +56,7 @@ private:
     std::unique_ptr<tracktion::Engine> engine;
     std::unique_ptr<cdd::Session> session;
     std::unique_ptr<Window> window;
+    std::unique_ptr<cdd::DawLink> link;
 };
 
 START_JUCE_APPLICATION (DawApp)

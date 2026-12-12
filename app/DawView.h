@@ -221,8 +221,8 @@ public:
         solo.setColour (juce::TextButton::textColourOnId, neo::cyan);
         mute.setToggleState (t.isMuted (false), juce::dontSendNotification);
         solo.setToggleState (t.isSolo (false), juce::dontSendNotification);
-        mute.onClick = [this] { track->setMute (mute.getToggleState()); if (onMuteSolo) onMuteSolo(); };
-        solo.onClick = [this] { track->setSolo (solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        mute.onClick = [this] { Session::setMute (*track, mute.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        solo.onClick = [this] { Session::setSolo (*track, solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
         mute.setTooltip ("Mute"); solo.setTooltip ("Solo");
 
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -241,19 +241,25 @@ public:
         pan.getProperties().set ("accent0", (juce::int64) neo::purple.getARGB());
         pan.textFromValueFunction = [] (double v) { return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (v) * 100)); };
         pan.setTooltip ("Pan (double-click: centre)");
-        if (auto* vp = t.getVolumePlugin())
-        {
-            volume.setValue (vp->getVolumeDb(), juce::dontSendNotification);
-            pan.setValue (vp->getPan(), juce::dontSendNotification);
-        }
+        volume.setValue (Session::volumeDb (t), juce::dontSendNotification);
+        pan.setValue (Session::pan (t), juce::dontSendNotification);
         pan.updateText();
-        volume.onValueChange = [this] { if (auto* vp = track->getVolumePlugin()) vp->setVolumeDb ((float) volume.getValue()); };
-        pan.onValueChange = [this] { if (auto* vp = track->getVolumePlugin()) vp->setPan ((float) pan.getValue()); };
+        volume.onValueChange = [this] { Session::setVolumeDb (*track, volume.getValue()); };
+        pan.onValueChange = [this] { Session::setPan (*track, pan.getValue()); };
         addAndMakeVisible (volume);
         addAndMakeVisible (pan);
     }
 
     te::AudioTrack& getTrack() { return *track; }
+    /** Shows what the session says now (after Claude or an undo changed it). */
+    void refresh()
+    {
+        if (! name.isBeingEdited()) name.setText (track->getName(), juce::dontSendNotification);
+        mute.setToggleState (track->isMuted (false), juce::dontSendNotification);
+        solo.setToggleState (track->isSolo (false), juce::dontSendNotification);
+        if (! volume.isMouseButtonDown()) volume.setValue (Session::volumeDb (*track), juce::dontSendNotification);
+        if (! pan.isMouseButtonDown()) pan.setValue (Session::pan (*track), juce::dontSendNotification);
+    }
     std::function<void(te::AudioTrack&)> onDelete;
     std::function<void()> onMuteSolo;
 
@@ -455,6 +461,7 @@ public:
         resized();
     }
     void clear() { headers.clear(); lanes.clear(); }
+    void refresh() { for (auto* h : headers) h->refresh(); lanes.resized(); lanes.repaintClips(); }
     int contentHeight() const { return headers.size() * Lanes::rowH; }
     Lanes& getLanes() { return lanes; }
     std::function<void()> onTracksChanged;
@@ -562,6 +569,20 @@ public:
         g.setColour (neo::textFaint); g.setFont (neo::caps (10.0f));
         g.drawText (juce::String (session.tracks().size()) + (session.tracks().size() == 1 ? " TRACK" : " TRACKS"),
                     corner.reduced (16, 0), juce::Justification::centredLeft);
+        aiArea = corner.withTrimmedLeft (84).reduced (4, 0);
+
+        // Claude: the lamp is lit while Overlord is connected; what it just did shows beside it
+        {
+            auto ai = aiArea.toFloat();
+            neo::drawLamp (g, { ai.getX() + 8.0f, ai.getCentreY() }, 4.0f, aiShown ? neo::teal : neo::textFaint, aiShown);
+            g.setFont (neo::caps (9.5f));
+            g.setColour (aiShown ? neo::text : neo::textFaint);
+            const bool busy = activityUntil > 0;
+            g.drawText (busy ? "CLAUDE: " + activity.toUpperCase() : (aiShown ? "CLAUDE CONNECTED" : "CLAUDE OFF"),
+                        ai.withTrimmedLeft (20).toNearestInt(), juce::Justification::centredLeft, true);
+            if (busy && ! activityOk)
+            { g.setColour (neo::bad); g.drawText ("X", ai.toNearestInt(), juce::Justification::centredRight); }
+        }
 
         if (session.tracks().isEmpty()) drawDropHint (g);
     }
@@ -638,6 +659,9 @@ public:
         if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
         if (k == juce::KeyPress::homeKey || k == juce::KeyPress::returnKey) { session.transport().setPosition (0s); repaintAll(); return true; }
         if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveSession (false); return true; }
+        if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { session.undo(); needsRefresh = true; return true; }
+        if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)
+            || k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { session.redo(); needsRefresh = true; return true; }
         if (k == juce::KeyPress ('o', juce::ModifierKeys::commandModifier, 0)) { openSession(); return true; }
         return false;
     }
@@ -655,6 +679,17 @@ public:
         }
         else
             Component::mouseWheelMove (e, w);
+    }
+
+    /** Overlord's link: whether Claude is connected, for the AI lamp. */
+    std::function<bool()> aiNearby;
+    /** Claude just did something: shown in the top bar for a few seconds. */
+    void showActivity (const juce::String& what, bool ok)
+    {
+        activity = what; activityOk = ok;
+        activityUntil = juce::Time::getMillisecondCounter() + 4000;
+        needsRefresh = true;
+        repaint();
     }
 
     // for the tests and the snapshot
@@ -688,11 +723,16 @@ private:
     void valueTreeChanged() override {}
     void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { triggerRebuild(); }
     void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { triggerRebuild(); }
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { needsRefresh = true; }
     void triggerRebuild() { needsRebuild = true; }
 
     void timerCallback() override
     {
-        if (needsRebuild) { needsRebuild = false; rebuild(); }
+        if (needsRebuild) { needsRebuild = false; needsRefresh = false; rebuild(); }
+        if (needsRefresh) { needsRefresh = false; area.refresh(); setStart (view.start); }
+        if (activityUntil > 0 && juce::Time::getMillisecondCounter() > activityUntil) { activityUntil = 0; repaint(); }
+        const bool ai = aiNearby && aiNearby();
+        if (ai != aiShown) { aiShown = ai; repaint(); }
         playBtn.setButtonText (session.transport().isPlaying() ? "STOP" : "PLAY");
         if (session.transport().isPlaying())
         {   // keep the playhead in view
@@ -854,10 +894,13 @@ private:
     juce::Slider zoom;
     juce::TextButton newBtn { "NEW" }, openBtn { "OPEN" }, saveBtn { "SAVE" }, exportBtn { "EXPORT MIX" }, audioBtn { "AUDIO" },
                      toStartBtn { "|<" }, playBtn { "PLAY" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
-    juce::Rectangle<int> clockArea;
+    juce::Rectangle<int> clockArea, aiArea;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ValueTree watched;
-    bool needsRebuild = false, dropping = false;
+    bool needsRebuild = false, needsRefresh = false, dropping = false, aiShown = false;
+    juce::String activity;
+    bool activityOk = true;
+    juce::uint32 activityUntil = 0;
     te::AudioTrack* dropLane = nullptr;
 };
 } // namespace cdd

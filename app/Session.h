@@ -127,6 +127,52 @@ public:
         return clip.get();
     }
 
+    // Track settings written straight into the session, so each change is one undo step right away
+    // (the engine's own setters update some of these later, or not undoably).
+    static void setVolumeDb (te::AudioTrack& t, double db)
+    {
+        if (auto* vp = t.getVolumePlugin())
+        {
+            const float v = (float) juce::jlimit (-100.0, 12.0, db);
+            vp->state.setProperty (te::IDs::volume, te::decibelsToVolumeFaderPosition (v), &t.edit.getUndoManager());
+            vp->setVolumeDb (v);   // the engine hears it now (its own later write is the same value, so no extra undo step)
+        }
+    }
+    static void setPan (te::AudioTrack& t, double pan)
+    {
+        if (auto* vp = t.getVolumePlugin())
+        {
+            const float p = (float) juce::jlimit (-1.0, 1.0, pan);
+            vp->state.setProperty (te::IDs::pan, p, &t.edit.getUndoManager());
+            vp->setPan (p);
+        }
+    }
+    static double volumeDb (te::AudioTrack& t)
+    {
+        auto* vp = t.getVolumePlugin();
+        return vp ? te::volumeFaderPositionToDB ((float) vp->state.getProperty (te::IDs::volume, te::decibelsToVolumeFaderPosition (0.0f))) : 0.0;
+    }
+    static double pan (te::AudioTrack& t)
+    {
+        auto* vp = t.getVolumePlugin();
+        return vp ? (double) vp->state.getProperty (te::IDs::pan, 0.0f) : 0.0;
+    }
+    /** Undo / redo change what's stored; this makes the engine hear it too. */
+    void syncFromState()
+    {
+        for (auto* t : tracks())
+            if (auto* vp = t->getVolumePlugin())
+            {
+                vp->setVolumeDb ((float) volumeDb (*t));
+                vp->setPan ((float) pan (*t));
+            }
+    }
+    bool undo() { const bool ok = editPtr->getUndoManager().undo(); syncFromState(); return ok; }
+    bool redo() { const bool ok = editPtr->getUndoManager().redo(); syncFromState(); return ok; }
+
+    static void setMute (te::AudioTrack& t, bool on) { t.state.setProperty (te::IDs::mute, on, &t.edit.getUndoManager()); }
+    static void setSolo (te::AudioTrack& t, bool on) { t.state.setProperty (te::IDs::solo, on, &t.edit.getUndoManager()); }
+
     static void moveClip (te::Clip& c, te::TimePosition newStart)
     {
         c.setStart (newStart < 0s ? te::TimePosition() : newStart, false, true);

@@ -1,6 +1,7 @@
 // Headless checks for the DAW: stems in, lining up, levels, mutes, render, save/open, and pictures of the window.
 //   DawTests [folder for the window pictures]
 #include "DawView.h"
+#include "DawLink.h"
 
 namespace te = tracktion;
 using namespace std::literals;
@@ -78,9 +79,25 @@ static void snapshot (juce::Component& c, const juce::File& png)
     std::printf ("wrote %s\n", png.getFullPathName().toRawUTF8());
 }
 
+// DawTests --serve [seconds]: the DAW's engine and link with no window, for Overlord's end-to-end test.
+static int serve (double seconds)
+{
+    auto enginePtr = cdd::makeEngine ("DawServe");
+    cdd::Session s (*enginePtr);
+    cdd::DawLink link (s);
+    std::printf ("READY\n");
+    std::fflush (stdout);
+    const auto end = juce::Time::getMillisecondCounterHiRes() + seconds * 1000.0;
+    while (juce::Time::getMillisecondCounterHiRes() < end)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 1 && juce::String (argv[1]) == "--serve")
+        return serve (argc > 2 ? juce::String (argv[2]).getDoubleValue() : 300.0);
     auto shots = argc > 1 ? juce::File (juce::String (argv[1])) : juce::File();
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cd_daw_tests");
     dir.deleteRecursively(); dir.createDirectory();
@@ -186,6 +203,112 @@ int main (int argc, char** argv)
         check (s.tracks().isEmpty() && s.file() == juce::File(), "NEW starts again, empty");
     }
 
+    // AI control: every command, as Overlord sends it
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsAI");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto stems = dir.getChildFile ("ai"); stems.createDirectory();
+        writeWav (stems.getChildFile ("Vocal.wav"), 2.0, 0.5, 0.5f);
+        writeWav (stems.getChildFile ("Guitar.wav"), 2.0, 0.5, 0.5f);
+        auto fails0 = fails;
+        auto runOk = [&] (const juce::String& c, const juce::var& a) -> juce::var
+        {
+            try { return ai.run (c, a); }
+            catch (const std::exception& e) { check (false, c + " threw: " + e.what()); return {}; }
+        };
+        auto throws = [&] (const juce::String& c, const juce::var& a, const juce::String& mustSay)
+        {
+            try { ai.run (c, a); return false; }
+            catch (const cdd::CommandError& e) { return juce::String (e.what()).containsIgnoreCase (mustSay); }
+        };
+        auto r = runOk ("add-stems", cdd::obj ({ { "path", stems.getFullPathName() } }));
+        check ((int) r["result"]["added"] == 2 && r["session"]["tracks"].size() == 2, "AI: add-stems from a folder");
+        auto sess = runOk ("session", {});
+        check (sess["tracks"][0]["name"] == "Guitar" && (int) sess["tracks"][0]["number"] == 1
+                 && sess["tracks"][0]["clips"].size() == 1 && (double) sess["tracks"][0]["clips"][0]["start"] == 0.0,
+               "AI: session lists tracks, numbers, clips and starts");
+        r = runOk ("move-clip", cdd::obj ({ { "clip", "Vocal" }, { "start", 0.125 } }));
+        check ((double) r["result"]["start"] == 0.125, "AI: move-clip by clip name");
+        r = runOk ("nudge-clip", cdd::obj ({ { "track", "voc" }, { "ms", -25 } }));
+        check (std::abs ((double) r["result"]["start"] - 0.1) < 1e-9, "AI: nudge-clip by track (its only clip), in ms");
+        r = runOk ("set-track", cdd::obj ({ { "track", 1 }, { "volume_db", -4.5 }, { "pan", -0.4 }, { "mute", true } }));
+        check (std::abs ((double) r["result"]["volume_db"] + 4.5) < 0.01 && std::abs ((double) r["result"]["pan"] + 0.4) < 0.01
+                 && (bool) r["result"]["mute"], "AI: set-track level, pan and mute");
+        r = runOk ("set-track", cdd::obj ({ { "track", "Guitar" }, { "change_db", 1.5 }, { "mute", false } }));
+        check (std::abs ((double) r["result"]["volume_db"] + 3.0) < 0.01, "AI: set-track change_db is relative");
+        r = runOk ("undo", {});
+        check ((bool) r["undone"] && std::abs ((double) r["session"]["tracks"][0]["volume_db"] + 4.5) < 0.01
+                 && (bool) r["session"]["tracks"][0]["mute"], "AI: undo takes back exactly the last command (" + juce::JSON::toString (r["session"]["tracks"][0]["volume_db"]) + " dB, mute " + juce::JSON::toString (r["session"]["tracks"][0]["mute"]) + ", undone " + juce::JSON::toString (r["undone"]) + ")");
+        r = runOk ("redo", {});
+        check (std::abs ((double) r["session"]["tracks"][0]["volume_db"] + 3.0) < 0.01, "AI: redo puts it back");
+        r = runOk ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+                       cdd::obj ({ { "command", "set-track" }, { "track", "Vocal" }, { "volume_db", -6.0 } }),
+                       cdd::obj ({ { "command", "move-clip" }, { "clip", "Vocal" }, { "start", 0.25 } }) } } }));
+        check (r["results"].size() == 2 && (double) r["session"]["tracks"][1]["clips"][0]["start"] == 0.25,
+               "AI: batch runs several changes");
+        runOk ("undo", {});
+        sess = runOk ("session", {});
+        check (std::abs ((double) sess["tracks"][1]["volume_db"]) < 0.01 && std::abs ((double) sess["tracks"][1]["clips"][0]["start"] - 0.1) < 1e-9,
+               "AI: a batch is one undo step");
+        check (throws ("move-clip", cdd::obj ({ { "clip", "nothing" }, { "start", 1 } }), "no clip"), "AI: a missing clip says so");
+        check (throws ("set-track", cdd::obj ({ { "track", 9 } }), "there are 2"), "AI: a missing track says how many there are");
+        check (throws ("fly", {}, "Commands:"), "AI: an unknown command lists the commands");
+        check (throws ("save", {}, "give a path"), "AI: save without a file asks for a path");
+        auto mixFile = dir.getChildFile ("ai mix.wav");
+        r = runOk ("render", cdd::obj ({ { "path", mixFile.getFullPathName() }, { "bits", 32 } }));
+        check (mixFile.existsAsFile() && (double) r["peak_db"] < 0.0 && (double) r["peak_db"] > -20.0 && (double) r["seconds"] > 1.9,
+               "AI: render writes the mix and says its peak (" + r["peak_db"].toString() + " dB)");
+        const double loudPeak = (double) r["peak_db"];
+        runOk ("set-track", cdd::obj ({ { "track", "Guitar" }, { "volume_db", -60.0 } }));
+        runOk ("set-track", cdd::obj ({ { "track", "Vocal" }, { "volume_db", -60.0 } }));
+        r = runOk ("render", cdd::obj ({ { "path", mixFile.getFullPathName() }, { "bits", 32 } }));
+        check ((double) r["peak_db"] < loudPeak - 40.0, "AI: a level change is in the very next render (" + r["peak_db"].toString() + " dB)");
+        runOk ("undo", {}); runOk ("undo", {});
+        r = runOk ("render", cdd::obj ({ { "path", mixFile.getFullPathName() }, { "bits", 32 } }));
+        check (std::abs ((double) r["peak_db"] - loudPeak) < 0.1, "AI: undo puts the level back in the render too (" + r["peak_db"].toString() + " dB)");
+        r = runOk ("transport", cdd::obj ({ { "position", 1.5 } }));
+        check ((double) r["playhead"] == 1.5, "AI: transport moves the playhead");
+        r = runOk ("save", cdd::obj ({ { "path", dir.getChildFile ("ai").getFullPathName() } }));
+        check (r["path"].toString().endsWith (".cdsession"), "AI: save to a path");
+        r = runOk ("delete-track", cdd::obj ({ { "track", "Vocal" } }));
+        check (r["session"]["tracks"].size() == 1, "AI: delete-track");
+        r = runOk ("open", cdd::obj ({ { "path", dir.getChildFile ("ai.cdsession").getFullPathName() } }));
+        check (r["tracks"].size() == 2, "AI: open brings the saved session back");
+
+        // over the wire: an Overlord-like endpoint on its own connection to the DAW's link
+        {
+            cdd::DawLink link (s);
+            pump (300);
+            juce::var reply;
+            cdlink::Endpoint fake ("overlord", [&] (const juce::var& m)
+            {
+                if (m.getProperty ("type", "").toString() == "daw-result") reply = m;
+            }, cdlink::Node::createIsolatedForTesting());
+            pump (1500);   // connect to the hub
+            auto msg = cdlink::Endpoint::makeMessage ("daw-command");
+            msg->setProperty ("request", "r1");
+            msg->setProperty ("command", "set-track");
+            msg->setProperty ("args", cdd::obj ({ { "track", "Guitar" }, { "solo", true } }));
+            fake.send (msg);
+            for (int i = 0; i < 100 && ! reply.isObject(); ++i) pump (30);
+            check (reply.isObject() && (bool) reply["ok"] && reply["request"] == "r1" && s.tracks()[0]->isSolo (false),
+                   "AI over Castle Danger Link: a daw-command is run and answered");
+            check (link.overlordNearby(), "the DAW knows Claude is connected");
+            reply = juce::var();
+            msg = cdlink::Endpoint::makeMessage ("daw-command");
+            msg->setProperty ("request", "r2");
+            msg->setProperty ("command", "move-clip");
+            msg->setProperty ("args", cdd::obj ({ { "clip", "nope" }, { "start", 1 } }));
+            fake.send (msg);
+            for (int i = 0; i < 100 && ! reply.isObject(); ++i) pump (30);
+            check (reply.isObject() && ! (bool) reply["ok"] && reply["error"].toString().contains ("no clip"),
+                   "AI over the link: a failed command comes back with the reason");
+        }
+        if (fails == fails0) std::printf ("(AI control: all good)\n");
+    }
+
     // the window
     if (shots != juce::File())
     {
@@ -215,6 +338,8 @@ int main (int argc, char** argv)
         cdd::DawView v (engine, s);
         v.setSize (1400, 820);
         v.getView().select (s.tracks()[5]->getClips()[0]);
+        v.aiNearby = [] { return true; };       // as when Overlord is connected
+        v.showActivity ("move-clip", true);
         for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);
         pump (300);
         check (v.getSession().tracks().size() == 6, "the window shows the session's tracks");

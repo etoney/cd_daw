@@ -39,18 +39,31 @@ jobs:
           t=$(find build -type f \( -name DawTests -o -name DawTests.exe \) -perm -u+x | head -1)
           [ -n "$t" ] || t=$(find build -type f -name DawTests.exe | head -1)
           "$t" "$PWD/shots"
-      - name: Build the app
-        run: cmake --build build --config Release --parallel --target CastleDangerDAW
-      - name: Check it's universal (macOS)
+      - name: Claude runs the DAW (Overlord's end-to-end test, from cd_mix_system)
         if: runner.os == 'macOS'
         shell: bash
+        run: |
+          git clone --depth 1 https://github.com/etoney/CD_mix_system.git /tmp/mixsys
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet /tmp/mixsys/overlord pytest
+          t=$(find "$PWD/build" -type f -name DawTests -perm -u+x | head -1)
+          cd /tmp/mixsys/overlord && CD_DAW_TESTS="$t" /tmp/venv/bin/python -m pytest -q tests/test_daw_e2e.py -rs
+      - name: Build the app
+        run: cmake --build build --config Release --parallel --target CastleDangerDAW
+      - name: Universal, signed and notarized (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_CERT_APP_P12: ${{ secrets.MACOS_CERT_APP_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
           app=$(find build -name "Castle Danger DAW.app" -maxdepth 5 | head -1)
           archs=$(lipo -archs "$app/Contents/MacOS/Castle Danger DAW")
           echo "$archs"
           [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "::error::not universal"; exit 1; }
-          codesign --force --deep -s - "$app"
-          mkdir -p out && ditto -c -k --sequesterRsrc --keepParent "$app" "out/Castle Danger DAW-macOS.zip"
+          mkdir -p out && bash scripts/mac-sign.sh "$app" "out/Castle Danger DAW-macOS.zip"
       - name: Collect (Windows)
         if: runner.os == 'Windows'
         shell: bash
