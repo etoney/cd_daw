@@ -20,6 +20,7 @@ Updated 2026-12-13.
 - Renamed CDMC Crucible.
 - Its own installer (macOS .pkg, Windows setup), test-installed on every build and published as a GitHub release; separate from the Mix System.
 - The master: its own chain (glue compression and other mix-bus work); Claude ends every mix with its true peak at -6 dBFS, headroom for mastering.
+- The mix flow, built into Crucible: MIX (every step and pass, no approvals, ends at -6 dBFS), the user's own changes, REFINE (the user's changes locked, the rest refitted), MASTER (tone, glue and a limiter to -9 LUFS, true peak -1 dBFS; the master exported). Claude presses the same buttons through Overlord.
 - Transient shaper, 3-band multiband compressor, and phase alignment (polarity flip and sub-millisecond delay; Claude lines up mics on the same source).
 
 ## Planned, in order

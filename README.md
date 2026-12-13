@@ -50,7 +50,20 @@ programs and keep their own terms.
   never stopped. The switch is instant. BEFORE is matched to the mix's loudness over the last few seconds, the
   reference to the mix's loudness so far. BEFORE is remade in the background only when clips or mutes change.
   If nothing is playing, holding plays and letting go stops.
-- **The master**: click MASTER (over the tracks) for the master's own chain, for mix-bus work like glue compression
+- **The mix flow** (the bar under the header): add stems and a reference song, then
+  - **MIX**: one press. Crucible mutes DI tracks, lines up the close drum mics with the overheads, gain stages
+    every stem, builds a starting chain for what's on each track, then works in passes (it plays the mix and each
+    track through, compares them with the reference, and moves faders, EQs, compressors and pans) until the mix
+    stops getting closer. It ends with the true peak at -6 dBFS. Nothing waits for approval; every change is still
+    listed in CLAUDE'S CHANGES with its reason, and REPORT says what it did.
+  - **Your turn**: change anything you like.
+  - **REFINE**: everything you changed stays exactly as you left it (a fader, a pan, an effect's settings, an
+    effect you took off), and the rest of the mix is fitted around it with the same passes.
+  - **MASTER**: the mastering chain on the master (broad tone moves toward the reference, glue compression and a
+    limiter) to -9 LUFS with the true peak at -1 dBFS, then the master is exported to the project's Bounces folder.
+    REFINE after MASTER switches the mastering chain off while the mix is reworked; MASTER puts it back.
+  It all runs inside Crucible, with or without Claude; Claude can press the same buttons (daw_stage in Overlord).
+- **The master**: click MASTER FX (over the tracks) for the master's own chain, for mix-bus work like glue compression
   and mono low end. Claude ends every mix with its true peak at -6 dBFS, headroom for a mastering chain later.
 - **Phase alignment**: Claude lines up tracks recorded from the same source (a close drum and the overheads, a DI and
   its amp): it finds the offset and polarity where they agree most and sets a Phase effect, so they add up instead

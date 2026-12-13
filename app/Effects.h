@@ -1251,6 +1251,85 @@ private:
 
 //==============================================================================
 /** Every effect type: what Claude asks for, what the menu shows, and its session type name. */
+//==============================================================================
+/** The last thing on a master: brings the level up (gain) and never lets a peak past the ceiling.
+    Looks ahead 5 ms, so the gain comes down smoothly before each peak instead of clipping it. */
+class LimiterEffect : public CDEffect
+{
+public:
+    explicit LimiterEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "gain_db", "Gain", 0, 30, 0, "dB" },
+        { "ceiling_db", "Ceiling", -12, 0, -1, "dB" },
+        { "release_ms", "Release", 10, 1000, 100, "ms", 100 } }, 1.0f) {}
+    CDD_EFFECT (LimiterEffect, "cdLimiter", "Limiter", "limiter")
+    int latencySamples() const override { return look; }
+private:
+    int look = 240;                                   // lookahead (samples)
+    std::vector<float> delayL, delayR, box, minVal;   // the delayed signal, the gain smoother, the sliding minimum
+    std::vector<int> minIdx;
+    int pos = 0, head = 0, tail = 0, idx = 0;
+    double boxSum = 0;
+    float rel = 1.0f;
+    float hist[2][4] {};
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        look = juce::jmax (8, (int) std::lround (s.sampleRate * 0.005));
+        delayL.assign ((size_t) look, 0.0f); delayR.assign ((size_t) look, 0.0f);
+        box.assign ((size_t) look, 1.0f);
+        minVal.assign ((size_t) look + 2, 1.0f); minIdx.assign ((size_t) look + 2, 0);
+        resetState();
+    }
+    void resetState() override
+    {
+        std::fill (delayL.begin(), delayL.end(), 0.0f); std::fill (delayR.begin(), delayR.end(), 0.0f);
+        std::fill (box.begin(), box.end(), 1.0f);
+        boxSum = look; pos = 0; head = tail = 0; idx = 0; rel = 1.0f;
+        for (auto& h : hist) for (auto& v : h) v = 0.0f;
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float gain = juce::Decibels::decibelsToGain (p ("gain_db")), ceiling = juce::Decibels::decibelsToGain (p ("ceiling_db"));
+        const float relC = (float) std::exp (-1.0 / (sampleRate * juce::jmax (1.0f, p ("release_ms")) * 0.001));
+        const int cap = (int) minVal.size();
+        auto* L = blk.getChannelPointer (0);
+        auto* R = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
+        for (size_t i = 0; i < blk.getNumSamples(); ++i)
+        {
+            const float l = L[i] * gain, r = R != nullptr ? R[i] * gain : l;
+            // the peak, between samples too (what a converter plays back): a cubic through the last four
+            float pk = juce::jmax (std::abs (l), std::abs (r));
+            for (int c = 0; c < 2; ++c)
+            {
+                auto& h = hist[c];
+                h[0] = h[1]; h[1] = h[2]; h[2] = h[3]; h[3] = c == 0 ? l : r;
+                for (float t : { 0.25f, 0.5f, 0.75f })
+                {
+                    const float v = 0.5f * (2.0f * h[1] + (h[2] - h[0]) * t + (2.0f * h[0] - 5.0f * h[1] + 4.0f * h[2] - h[3]) * t * t
+                                            + (3.0f * h[1] - h[0] - 3.0f * h[2] + h[3]) * t * t * t);
+                    pk = juce::jmax (pk, std::abs (v));
+                }
+            }
+            const float req = pk > ceiling ? ceiling / pk : 1.0f;
+            rel = req < rel ? req : req + (rel - req) * relC;            // down at once, back up over the release
+            // the lowest gain over the last look+1 samples (a monotonic queue)
+            while (head != tail && minVal[(size_t) ((tail - 1 + cap) % cap)] >= rel) tail = (tail - 1 + cap) % cap;
+            minVal[(size_t) tail] = rel; minIdx[(size_t) tail] = idx; tail = (tail + 1) % cap;
+            while (minIdx[(size_t) head] <= idx - (look + 1)) head = (head + 1) % cap;
+            const float m = minVal[(size_t) head];
+            ++idx;
+            if (idx > (1 << 30)) { for (auto& k : minIdx) k -= (1 << 29); idx -= (1 << 29); }
+            // averaged over the lookahead, so the gain glides down and is fully down when the peak arrives
+            boxSum += (double) m - (double) box[(size_t) pos]; box[(size_t) pos] = m;
+            const float g = (float) (boxSum / look);
+            const float outL = delayL[(size_t) pos] * g, outR = delayR[(size_t) pos] * g;
+            delayL[(size_t) pos] = l; delayR[(size_t) pos] = r;
+            pos = (pos + 1) % look;
+            L[i] = juce::jlimit (-ceiling, ceiling, outL);
+            if (R != nullptr) R[i] = juce::jlimit (-ceiling, ceiling, outR);
+        }
+    }
+};
+
 struct EffectType { const char* kind; const char* display; const char* xml; };
 inline const std::vector<EffectType>& effectTypes()
 {
@@ -1268,7 +1347,8 @@ inline const std::vector<EffectType>& effectTypes()
         { "width", "Stereo Width", WidthEffect::xmlTypeName },
         { "rider", "Level Rider", RiderEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
-        { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName } };
+        { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
+        { "limiter", "Limiter", LimiterEffect::xmlTypeName } };
     return t;
 }
 
@@ -1295,6 +1375,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<RiderEffect>();
     pm.createBuiltInType<DenoiseEffect>();
     pm.createBuiltInType<ResonanceEffect>();
+    pm.createBuiltInType<LimiterEffect>();
 }
 
 //==============================================================================

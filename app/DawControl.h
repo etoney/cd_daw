@@ -21,6 +21,9 @@ class DawControl
 public:
     explicit DawControl (Session& s) : session (s) {}
 
+    /** MIX / REFINE / MASTER and their progress (Crucible's own engine, AutoMix, answers these). */
+    std::function<juce::var (const juce::String&, const juce::var&)> onStage;
+
     static juce::StringArray commands()
     {
         return { "session", "new", "open", "save", "add-stems", "add-clip", "move-clip", "nudge-clip", "clip-to-track",
@@ -28,7 +31,7 @@ public:
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
-                 "set-master", "headroom", "align" };
+                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -38,6 +41,11 @@ public:
             throw CommandError ("unknown command '" + command.toStdString() + "'. Commands: "
                                 + commands().joinIntoString (", ").toStdString());
         if (command == "session")   return describe();
+        if (command == "mix" || command == "refine" || command == "master" || command == "mix-status")
+        {
+            if (! onStage) throw CommandError ("the mix stages aren't available here");
+            return onStage (command, args);
+        }
         if (command == "effect-types") return describeTypes();
         if (command == "changes")    return describeChanges();
         if (command == "keep" || command == "reject") return keepOrReject (command, args);

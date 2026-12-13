@@ -113,7 +113,9 @@ int main (int argc, char** argv)
     auto shots = argc > 1 ? juce::File (juce::String (argv[1])) : juce::File();
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cd_daw_tests");
     dir.deleteRecursively(); dir.createDirectory();
+    const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "";   // run one part: stages, limiter
 
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTests");
         auto& engine = *enginePtr;
@@ -216,6 +218,7 @@ int main (int argc, char** argv)
     }
 
     // AI control: every command, as Overlord sends it
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsAI");
         auto& engine = *enginePtr;
@@ -322,6 +325,7 @@ int main (int argc, char** argv)
     }
 
     // track chains: separate effects, each with a mix, run before the track's level and pan
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsFx");
         auto& engine = *enginePtr;
@@ -351,7 +355,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 20, "20 effect types to choose from");
+        check (types["types"].size() == 21, "21 effect types to choose from");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -425,6 +429,7 @@ int main (int argc, char** argv)
     }
 
     // step 2: Claude's changes with reasons (keep or reject each), references, versions, one-track renders
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsStep2");
         auto& engine = *enginePtr;
@@ -509,6 +514,7 @@ int main (int argc, char** argv)
     }
 
     // keyed effects: a dynamic EQ that makes room for the vocal, a ducker that tucks the bass under the kick; and BEFORE
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsKeyed");
         auto& engine = *enginePtr;
@@ -686,6 +692,7 @@ int main (int argc, char** argv)
     }
 
     // projects: a folder that holds everything, and the Projects screen's list
+    if (only.isEmpty())
     {
         cdd::ProjectList::listFile().deleteFile();
         auto enginePtr = cdd::makeEngine ("DawTestsProjects");
@@ -772,6 +779,7 @@ int main (int argc, char** argv)
     }
 
     // gain staging: every stem reaches its chain at the same level, before any processing
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsStaging");
         auto& engine = *enginePtr;
@@ -808,6 +816,7 @@ int main (int argc, char** argv)
     }
 
     // the master, headroom, transient shaper, multiband compressor, phase alignment
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsShaping");
         auto& engine = *enginePtr;
@@ -924,6 +933,7 @@ int main (int argc, char** argv)
     }
 
     // width and mono bass, the level rider, noise and hum removal, more EQ bands
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsMore");
         auto& engine = *enginePtr;
@@ -1047,6 +1057,7 @@ int main (int argc, char** argv)
     }
 
     // de-esser and resonance suppressor
+    if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsTamers");
         auto& engine = *enginePtr;
@@ -1126,6 +1137,7 @@ int main (int argc, char** argv)
 
     // the window
     if (shots != juce::File())
+    if (only.isEmpty())
     {
         shots.createDirectory();
         auto enginePtr = cdd::makeEngine ("DawTestsGui");
@@ -1195,6 +1207,190 @@ int main (int argc, char** argv)
             snapshot (root, shots.getChildFile ("crucible_projects.png"));
             cdd::ProjectList::listFile().deleteFile();
         }
+    }
+
+    // MIX -> your changes -> REFINE -> MASTER (Crucible's own engine), the limiter and the measurements
+    if (only.isEmpty() || only == "stages")
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsStages");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto sd = dir.getChildFile ("stages"); sd.createDirectory();
+        const double sr = 44100.0, len = 12.0;
+        const double twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (7);
+        auto write = [&] (const juce::String& name, int chans, std::function<float(int, int)> gen)
+        {
+            juce::AudioBuffer<float> b (chans, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) for (int c = 0; c < chans; ++c) b.setSample (c, i, gen (c, i));
+            auto f = sd.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (chans).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        // the measurements: a 1 kHz sine at -20 dBFS on both sides reads -20 LUFS
+        {
+            juce::AudioBuffer<float> b (2, (int) (5 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) for (int c = 0; c < 2; ++c) b.setSample (c, i, (float) (0.1 * std::sin (twoPi * 1000.0 * i / sr)));
+            auto m = cdd::analysis::measure (b, sr);
+            check (m.ok && std::abs (m.lufs + 20.0) < 0.25, "loudness: a -20 dBFS 1 kHz sine reads -20 LUFS (" + juce::String (m.lufs, 2) + ")");
+            check (std::abs (m.truePeakDb + 20.0) < 0.2, "true peak of it: -20 dBFS (" + juce::String (m.truePeakDb, 2) + ")");
+            check (m.share[3] > -0.5, "its tone sits in the mids (" + juce::String (m.share[3], 2) + " dB of the whole)");
+        }
+        auto env = [&] (int i, double every, double decay) { const double t = std::fmod (i / sr, every); return std::exp (-t / decay); };
+        auto noise = [&] { return rnd.nextFloat() * 2.0f - 1.0f; };
+        std::vector<float> n1 ((size_t) (len * sr)), n2 ((size_t) (len * sr)), n3 ((size_t) (len * sr));
+        for (size_t i = 0; i < n1.size(); ++i) { n1[i] = noise(); n2[i] = noise(); n3[i] = noise(); }
+        auto lp = [] (std::vector<float> x, double a) { float y = 0; for (auto& v : x) { y += (float) a * (v - y); v = y; } return x; };
+        auto g1 = lp (n1, 0.15), g2 = lp (n2, 0.15);
+        auto kick = write ("01 Kick.wav", 1, [&] (int, int i) { return (float) (0.9 * env (i, 0.5, 0.08) * std::sin (twoPi * 55.0 * std::fmod (i / sr, 0.5))); });
+        auto snare = write ("02 Snare.wav", 1, [&] (int, int i) { const double t = std::fmod (i / sr + 0.5, 1.0); return (float) (0.5 * std::exp (-t / 0.06) * n3[(size_t) i]); });
+        auto bass = write ("03 Bass.wav", 1, [&] (int, int i) { const double ph = std::fmod (i / sr * 55.0, 1.0); return (float) (0.3 * (2 * ph - 1)); });
+        auto bassDi = write ("04 BassDI.wav", 1, [&] (int, int i) { return (float) (0.3 * std::sin (twoPi * 55.0 * i / sr)); });
+        auto gtrL = write ("05 Gtr L.wav", 1, [&] (int, int i) { return (float) (0.6 * g1[(size_t) i] * (std::sin (twoPi * 110.0 * i / sr) > 0 ? 1.0 : -0.6)); });
+        auto gtrR = write ("06 Gtr R.wav", 1, [&] (int, int i) { return (float) (0.6 * g2[(size_t) i] * (std::sin (twoPi * 110.0 * i / sr) > 0 ? 1.0 : -0.6)); });
+        auto vox = write ("07 Lead Vox.wav", 1, [&] (int, int i)
+        {
+            const double t = i / sr, a = 0.5 + 0.5 * std::sin (twoPi * 0.5 * t);
+            return (float) (0.15 * a * (std::sin (twoPi * 330.0 * t + 0.3 * std::sin (twoPi * 5.0 * t)) + 0.4 * std::sin (twoPi * 990.0 * t) + 0.2 * std::sin (twoPi * 3300.0 * t)));
+        });
+        // the reference: the same kind of song, balanced differently and mastered loud
+        auto read1 = [] (const juce::File& f) { return readWav (f); };
+        auto K = read1 (kick), S = read1 (snare), B = read1 (bass), GL = read1 (gtrL), GR = read1 (gtrR), V = read1 (vox);
+        auto ref = write ("Reference.wav", 2, [&] (int c, int i)
+        {
+            const float m = 0.8f * K.buf.getSample (0, i) + 0.7f * S.buf.getSample (0, i) + 0.6f * B.buf.getSample (0, i) + 1.4f * V.buf.getSample (0, i)
+                            + (c == 0 ? 0.7f * GL.buf.getSample (0, i) : 0.7f * GR.buf.getSample (0, i));
+            return 0.85f * std::tanh (1.6f * m);
+        });
+        s.addStems ({ kick, snare, bass, bassDi, gtrL, gtrR, vox });
+        auto names = [&] { juce::StringArray n; for (auto* t : s.tracks()) n.add (t->getName()); return n; };
+        check (s.tracks().size() == 7, "stages: seven stems in (" + names().joinIntoString (", ") + ")");
+        check (cdd::AutoMix::isDi ("04 BassDI") && cdd::AutoMix::isDi ("Gtr DI") && cdd::AutoMix::isDi ("bass_di") && ! cdd::AutoMix::isDi ("Diary")
+               && ! cdd::AutoMix::isDi ("Radio"), "DI tracks are known by their names");
+        check (cdd::AutoMix::sideOf ("05 Gtr L") == -1 && cdd::AutoMix::sideOf ("OH_Right") == 1 && cdd::AutoMix::sideOf ("Lead Vox") == 0, "left and right by name");
+        check (cdd::AutoMix::isDouble ("LeadVox2DT1") && cdd::AutoMix::isDouble ("Vox Dbl") && ! cdd::AutoMix::isDouble ("Lead Vox"), "doubles by name");
+
+        bool threw = false;
+        try { am.runNow ("mix"); } catch (const std::exception& e) { threw = juce::String (e.what()).contains ("reference"); }
+        check (threw, "MIX without a reference song asks for one");
+        s.addReference (ref);
+
+        auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName().contains (n)) return *t; return *s.tracks()[0]; };
+        int progressCalls = 0;
+        am.onProgress = [&] { ++progressCalls; };
+        auto st = am.runNow ("mix");
+        check (st["stage"] == "mixed" && st["error"].isVoid(), "MIX runs to the end, no approvals (" + st["stage"].toString() + ")");
+        check ((int) st["pass"] >= 2, "MIX works in passes until it stops getting closer (" + st["pass"].toString() + " passes)");
+        check (progressCalls > 10, "MIX reports what it's doing as it goes (" + juce::String (progressCalls) + " updates)");
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        check (byName ("BassDI").isMuted (false), "MIX: the DI track is muted");
+        check (cdd::Session::trimOf (byName ("Kick")) != nullptr && cdd::Session::trimOf (byName ("BassDI")) == nullptr, "MIX: stems gain staged (the DI left alone)");
+        check (cdd::Session::pan (byName ("Gtr L")) < -0.5 && cdd::Session::pan (byName ("Gtr R")) > 0.5, "MIX: the guitar pair panned apart");
+        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "compressor") != nullptr && cdd::Session::firstOfKind (byName ("Lead Vox"), "de-esser") != nullptr,
+               "MIX: the vocal gets its chain");
+        check (cdd::Session::firstOfKind (byName ("Gtr L"), "dynamic-eq") != nullptr && cdd::Session::firstOfKind (byName ("03 Bass"), "ducker") != nullptr,
+               "MIX: room carved for the vocal, the bass ducks under the kick");
+        {
+            bool width = false; for (auto* fx : s.masterChain()) width = width || juce::String (fx->kind()) == "width";
+            check (width, "MIX: the master keeps the low end mono");
+        }
+        auto mixed = sd.getChildFile ("mixed.wav");
+        s.renderMix (mixed, 32);
+        auto mm = cdd::analysis::measureFile (mixed), rm = cdd::analysis::measureFile (ref);
+        check (std::abs (mm.truePeakDb + 6.0) < 0.6, "MIX ends at -6 dBFS true peak (" + juce::String (mm.truePeakDb, 2) + ")");
+        double worst = 0; for (int k = 1; k < cdd::Measure::numBands; ++k) worst = juce::jmax (worst, std::abs (mm.share[k] - rm.share[k]));
+        check (worst < 4.0, "MIX: the tone is near the reference's in every band (furthest " + juce::String (worst, 1) + " dB)");
+        check (s.pendingChanges() == 0 && s.changes.size() > 10, "MIX: every change recorded with its reason, none waiting for approval (" + juce::String (s.changes.size()) + ")");
+
+        // the creative stage: the vocal down 3 dB, its de-esser off the track, the bass compressor changed
+        auto& v = byName ("Lead Vox");
+        const double voxNow = cdd::Session::volumeDb (v) - 3.0;
+        ai.run ("set-track", cdd::obj ({ { "track", v.itemID.toString() }, { "volume_db", voxNow } }));
+        ai.run ("remove-effect", cdd::obj ({ { "track", v.itemID.toString() }, { "effect", "de-esser" } }));
+        auto* bc = cdd::Session::firstOfKind (byName ("03 Bass"), "compressor");
+        ai.run ("set-effect", cdd::obj ({ { "track", byName ("03 Bass").itemID.toString() }, { "effect", bc->itemID.toString() }, { "settings", cdd::obj ({ { "ratio", 8.0 }, { "threshold_db", -30.0 } }) } }));
+        st = ai.run ("refine", cdd::obj ({ { "wait", true } }));
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        check (st["stage"] == "mixed", "REFINE runs to the end");
+        check (std::abs (cdd::Session::volumeDb (v) - voxNow) < 0.05, "REFINE keeps the vocal fader where you put it (" + juce::String (cdd::Session::volumeDb (v), 2) + ")");
+        check (cdd::Session::firstOfKind (v, "de-esser") == nullptr, "REFINE doesn't put back an effect you took off");
+        check (std::abs (bc->stored (bc->indexOf ("ratio")) - 8.0) < 0.01 && std::abs (bc->stored (bc->indexOf ("threshold_db")) + 30.0) < 0.01,
+               "REFINE leaves your compressor settings alone");
+        check (st["kept_as_you_left_them"].size() == 2, "REFINE says what it kept (" + juce::JSON::toString (st["kept_as_you_left_them"], true) + ")");
+        s.renderMix (mixed, 32);
+        mm = cdd::analysis::measureFile (mixed);
+        check (std::abs (mm.truePeakDb + 6.0) < 0.6, "REFINE ends at -6 dBFS too (" + juce::String (mm.truePeakDb, 2) + ")");
+        check (ai.run ("set-track", cdd::obj ({ { "track", v.itemID.toString() }, { "change_db", 0.0 } })).isObject(), "(changes still go through)");
+
+        // MASTER
+        st = ai.run ("master", cdd::obj ({ { "wait", true } }));
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        check (st["stage"] == "mastered", "MASTER runs to the end");
+        juce::File master (st["master_file"].toString());
+        check (master.existsAsFile(), "MASTER exports the master (" + master.getFileName() + ")");
+        auto ms = cdd::analysis::measureFile (master);
+        check (std::abs (ms.lufs + 9.0) < 0.5, "MASTER: -9 LUFS (" + juce::String (ms.lufs, 2) + ")");
+        check (ms.truePeakDb <= -0.9, "MASTER: true peak under -1 dBFS (" + juce::String (ms.truePeakDb, 2) + ")");
+        bool lim = false; for (auto* fx : s.masterChain()) lim = lim || (juce::String (fx->kind()) == "limiter" && fx->isEnabled());
+        check (lim && std::abs (s.masterVolumeDb()) < 0.05, "MASTER: a limiter at the end of the master, the master fader at 0 dB");
+        // back to mixing: the mastering chain steps aside, and comes back on MASTER
+        st = am.runNow ("refine");
+        bool limOn = false; for (auto* fx : s.masterChain()) limOn = limOn || (juce::String (fx->kind()) == "limiter" && fx->isEnabled());
+        s.renderMix (mixed, 32);
+        mm = cdd::analysis::measureFile (mixed);
+        check (! limOn && st["stage"] == "mixed" && std::abs (mm.truePeakDb + 6.0) < 0.6, "REFINE after MASTER: the mastering chain is off, the mix at -6 dBFS again ("
+               + juce::String (mm.truePeakDb, 2) + ")");
+        st = am.runNow ("master");
+        ms = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
+        int limiters = 0; for (auto* fx : s.masterChain()) limiters += juce::String (fx->kind()) == "limiter" ? 1 : 0;
+        check (limiters == 1 && std::abs (ms.lufs + 9.0) < 0.5 && ms.truePeakDb <= -0.9, "MASTER again: the same chain, -9 LUFS (" + juce::String (ms.lufs, 2) + ")");
+
+        // the stage bar
+        cdd::StageBar bar (s, am);
+        bar.setSize (900, cdd::StageBar::height);
+        pump (100);
+        if (shots != juce::File()) snapshot (bar, shots.getChildFile ("stage_bar.png"));
+    }
+
+    // the limiter: no peak past the ceiling
+    if (only.isEmpty() || only == "limiter")
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsLimiter");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        auto f = dir.getChildFile ("hits.wav");
+        {   // a stereo file (what a master gets)
+            const double sr = 44100.0;
+            juce::AudioBuffer<float> b (2, (int) (3.0 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = i / sr, env = 0.3 + 0.7 * std::pow (std::abs (std::sin (t * 2.0)), 4.0);
+                b.setSample (0, i, (float) (0.8 * env * std::sin (2.0 * juce::MathConstants<double>::pi * 200.0 * t)));
+                b.setSample (1, i, (float) (0.6 * env * std::sin (2.0 * juce::MathConstants<double>::pi * 300.0 * t)));
+            }
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ f });
+        std::printf ("    (a new session's master level: %.2f dB)\n", s.masterVolumeDb());
+        s.setMasterVolumeDb (0.0);   // the master fader after it at 0 dB, as MASTER leaves it
+        auto* l = s.addMasterEffect ("limiter", -1);
+        l->set (l->indexOf ("gain_db"), 12.0f);
+        l->set (l->indexOf ("ceiling_db"), -3.0f);
+        auto out = dir.getChildFile ("limited.wav");
+        s.renderMix (out, 32);
+        auto r = readWav (out);
+        const float pk = peak (r);
+        check (pk <= juce::Decibels::decibelsToGain (-3.0f) + 1e-4f && pk > juce::Decibels::decibelsToGain (-3.5f),
+               "the limiter: 12 dB louder and nothing past its -3 dB ceiling (peak " + juce::String (juce::Decibels::gainToDecibels (pk), 2) + " dB)");
     }
 
     std::printf ("\n%d passed, %d failed\n", passes, fails);

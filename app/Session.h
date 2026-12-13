@@ -51,9 +51,21 @@ struct DawUIBehaviour : public te::UIBehaviour
 };
 
 /** The engine the app and the tests use. */
+/** Room for full chains: a master with its mix and mastering effects, a lead vocal with everything on it. */
+struct DawEngineBehaviour : public te::EngineBehaviour
+{
+    te::EditLimits getEditLimits() override
+    {
+        te::EditLimits l;
+        l.maxNumMasterPlugins = 16;
+        l.maxPluginsOnTrack = 32;
+        return l;
+    }
+};
+
 inline std::unique_ptr<te::Engine> makeEngine (const juce::String& name)
 {
-    auto e = std::make_unique<te::Engine> (name, std::make_unique<DawUIBehaviour>(), nullptr);
+    auto e = std::make_unique<te::Engine> (name, std::make_unique<DawUIBehaviour>(), std::make_unique<DawEngineBehaviour>());
     registerEffects (*e);
     return e;
 }
@@ -544,7 +556,7 @@ public:
     //==============================================================================
     /** Renders the whole session as you'd hear it (faders, pans, mutes and solos) to a WAV. Blocking.
         24-bit by default; 32 gives float, which never clips. */
-    bool renderMix (const juce::File& out, int bitDepth = 24)
+    bool renderMix (const juce::File& out, int bitDepth = 24, juce::Range<double> range = {})
     {
         transport().stop (false, false);
         auto len = length();
@@ -558,6 +570,8 @@ public:
         p.sampleRateForAudio = sr > 0 ? sr : 44100.0;
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
         p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };   // reverb and echo tails ring out
+        if (range.getLength() > 0)   // just part of it (measuring)
+            p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + tailSeconds())) };
         p.usePlugins = true;
         p.useMasterPlugins = true;
         p.canRenderInMono = false;
@@ -671,7 +685,7 @@ public:
 
     //==============================================================================
     /** One track alone, through its chain, level and pan (for measuring what each track adds). */
-    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32)
+    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32, juce::Range<double> range = {})
     {
         transport().stop (false, false);
         auto len = length();
@@ -686,6 +700,8 @@ public:
         p.sampleRateForAudio = sr > 0 ? sr : 44100.0;
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
         p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };
+        if (range.getLength() > 0)   // just part of it (measuring)
+            p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + tailSeconds())) };
         p.usePlugins = true;
         p.useMasterPlugins = true;
         p.canRenderInMono = false;

@@ -18,6 +18,7 @@ public:
         auto& root = window->root();
         auto& v = root.getDaw();
         v.aiNearby = [this] { return link != nullptr && link->overlordNearby(); };
+        link->getControl().onStage = [&v] (const juce::String& c, const juce::var& a) { return v.getAutoMix().command (c, a); };
         link->onCommand = [&v] (const juce::String& c, bool ok) { if (c != "session") v.showActivity (c, ok); };
         auto f = juce::File::getCurrentWorkingDirectory().getChildFile (args.unquoted().trim());
         const bool opened = args.isNotEmpty() && cdd::isSessionFile (f) && session->open (f);

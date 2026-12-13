@@ -7,6 +7,7 @@
 #include "ProjectsScreen.h"
 #include "MeterBar.h"
 #include "DawControl.h"
+#include "StageBar.h"
 
 namespace cdd
 {
@@ -641,7 +642,10 @@ public:
         setLookAndFeel (&laf);
         view.changed = [this] { repaintAll(); };
         session.onEditChanged = [this] { attach(); };
-        session.onEditAboutToChange = [this] { detach(); };
+        session.onEditAboutToChange = [this] { autoMix.cancel(); detach(); };
+        addAndMakeVisible (stageBar);
+        control.onStage = [this] (const juce::String& c, const juce::var& a) { return autoMix.command (c, a); };
+        autoMix.onProgress = [this] { needsRefresh = true; stageBar.refresh(); };
 
         for (auto* b : { &newBtn, &openBtn, &saveBtn, &exportBtn, &audioBtn, &toStartBtn, &playBtn, &snapBtn, &addBtn })
             addAndMakeVisible (*b);
@@ -755,7 +759,7 @@ public:
         }
 
         // the corner over the headers
-        auto corner = juce::Rectangle<int> (0, 64, TracksArea::headerW, 28);
+        auto corner = juce::Rectangle<int> (0, 64 + StageBar::height, TracksArea::headerW, 28);
         aiArea = corner.withTrimmedLeft (84).reduced (4, 0);
 
         // Claude: the lamp is lit while Overlord is connected; what it just did shows beside it
@@ -776,7 +780,7 @@ public:
     void paintOverChildren (juce::Graphics& g) override
     {
         if (! dropping) return;
-        auto r = getLocalBounds().withTrimmedTop (64).toFloat().reduced (10);
+        auto r = getLocalBounds().withTrimmedTop (64 + StageBar::height).toFloat().reduced (10);
         g.setColour (neo::teal.withAlpha (0.08f)); g.fillRoundedRectangle (r, 12.0f);
         juce::Path p; p.addRoundedRectangle (r, 12.0f);
         juce::Path d; const float dash[] { 10.0f, 7.0f };
@@ -789,9 +793,10 @@ public:
 
     void resized() override
     {
-        masterBtn.setBounds (10, 64 + 4, 70, 20);
+        masterBtn.setBounds (10, 64 + StageBar::height + 4, 70, 20);
         auto r = getLocalBounds();
         auto top = r.removeFromTop (64).reduced (10, 14);
+        stageBar.setBounds (r.removeFromTop (StageBar::height));
         top.removeFromLeft (64 + 186 - 10);
         for (auto* b : std::initializer_list<juce::Button*> { &newBtn, &openBtn, &saveBtn, &addBtn, &exportBtn, &versionsBtn })
         {
@@ -887,6 +892,7 @@ public:
 
     /** Overlord's link: whether Claude is connected, for the AI lamp. */
     std::function<bool()> aiNearby;
+    AutoMix& getAutoMix() { return autoMix; }
     std::function<void()> onShowProjects;   // the logo and title go back to the Projects screen
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -1230,6 +1236,8 @@ private:
     Ruler ruler;
     TracksArea area;
     DawControl control { session };
+    AutoMix autoMix { session, control };
+    StageBar stageBar { session, autoMix };
     ReferencePlayer refPlayer { engine };
     SidePanel side { session };
     ChainPanel& chainPanel = side.getChain();
@@ -1239,7 +1247,7 @@ private:
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
     HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
-    juce::TextButton versionsBtn { "VERSIONS" }, masterBtn { "MASTER" };
+    juce::TextButton versionsBtn { "VERSIONS" }, masterBtn { "MASTER FX" };
     ReferencePlayer::Which heldWhich = ReferencePlayer::live;
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;
