@@ -712,8 +712,12 @@ int main (int argc, char** argv)
                "with its track count and last export");
 
         // a project folder can move
+        s.newSession();                                        // close it first (Windows won't move open files)
+        engine.getAudioFileManager().releaseAllFiles();
+        pump (300);
         auto moved = pd.getChildFile ("Moved"); moved.createDirectory();
-        check (folder.moveFileTo (moved.getChildFile ("Happy Pills")), "(the project folder moves)");
+        check (folder.copyDirectoryTo (moved.getChildFile ("Happy Pills")), "(the project folder is copied somewhere else)");
+        folder.deleteRecursively();
         s.open (moved.getChildFile ("Happy Pills/Happy Pills.crucible"));
         bool found = s.tracks().size() == 2;
         for (auto* t : s.tracks())
