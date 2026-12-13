@@ -18,6 +18,7 @@ Updated 2026-12-13.
 - Gain staging: an input trim first on every track, set by Claude from each stem's level (-18 dBFS, peaks under -6), faders take it back.
 - Projects: a folder per project (Audio, References, Bounces), stems copied in, a Projects screen at launch; Claude makes, lists and opens them.
 - Renamed CDMC Crucible.
+- Its own installer (macOS .pkg, Windows setup), test-installed on every build and published as a GitHub release; separate from the Mix System.
 - The master: its own chain (glue compression and other mix-bus work); Claude ends every mix with its true peak at -6 dBFS, headroom for mastering.
 - Transient shaper, 3-band multiband compressor, and phase alignment (polarity flip and sub-millisecond delay; Claude lines up mics on the same source).
 
@@ -52,6 +53,7 @@ Updated 2026-12-13.
   and find the song's tempo so the grid lines up with it.
 
 ### Also planned
+- Crucible's installer gets its own copy of Overlord (set up and connected to Claude during the install, like the Mix System's), so Crucible works with Claude without the Mix System.
 - Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
 - Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
 - A tuner built in.

@@ -90,6 +90,21 @@ CMake fetches Tracktion Engine and the JUCE commit it's pinned to (`TE_COMMIT`, 
 `CMakeLists.txt`). `-DJUCE_LOCAL_DIR=` and `-DTE_LOCAL_DIR=` use local checkouts instead.
 GitHub Actions builds the Mac app (universal) and the Windows app on every push and runs the checks.
 
+## Installing
+
+Crucible has its own installer (it isn't part of the Mix System). Every passing build of `main` publishes a GitHub
+release with:
+
+- `CDMC_Crucible-v<version>-b<build>-macOS.zip`: **Install CDMC Crucible.pkg** puts the app in Applications
+  (universal; the app is signed and notarized, and the installer is too once the repo has the
+  `MACOS_CERT_INSTALLER_P12` secret, the same "Developer ID Installer" certificate the Mix System uses).
+- `CDMC_Crucible-v<version>-b<build>-Windows.zip`: **Install CDMC Crucible.exe** installs it in Program Files with a
+  Start menu shortcut (desktop shortcut optional), and makes `.crucible` projects open in Crucible.
+
+Both installers are test-installed on GitHub's machines before they're published. The scripts are in `installer/`.
+For now Claude reaches Crucible through the Overlord that comes with the Mix System; Crucible's installer will get its
+own copy of Overlord later.
+
 ## Next
 
 See `ROADMAP.md`.

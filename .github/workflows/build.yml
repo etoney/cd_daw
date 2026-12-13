@@ -64,13 +64,55 @@ jobs:
           echo "$archs"
           [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "::error::not universal"; exit 1; }
           mkdir -p out && bash scripts/mac-sign.sh "$app" "out/CDMC Crucible-macOS.zip"
+      - name: Crucible's installer (macOS .pkg), test-installed here
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_CERT_INSTALLER_P12: ${{ secrets.MACOS_CERT_INSTALLER_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          ver=$(sed -nE 's/^project\([^ ]+ VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)
+          app=$(find build -name "CDMC Crucible.app" -maxdepth 5 | head -1)
+          bash installer/mac/build-pkg.sh "$app" "$ver" "out/CDMC_Crucible-macOS.pkg"
+          bash installer/mac/test-install.sh "out/CDMC_Crucible-macOS.pkg"
+          D="CDMC_Crucible-v$ver-b${{ github.run_number }}-macOS"
+          mkdir -p "/tmp/z/$D" && cp out/CDMC_Crucible-macOS.pkg "/tmp/z/$D/Install CDMC Crucible.pkg"
+          (cd /tmp/z && ditto -c -k --sequesterRsrc --keepParent "$D" "$GITHUB_WORKSPACE/out/$D.zip")
+          rm "out/CDMC_Crucible-macOS.pkg"
       - name: Collect (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           exe=$(find build -name "CDMC Crucible.exe" | head -1)
           mkdir -p out/app && cp "$exe" out/app/ && cp LICENSE out/app/LICENSE.txt
+          {
+            echo "CDMC Crucible is free software under the GNU General Public License, version 3 (LICENSE.txt, next to this file)."
+            echo "It is built on Tracktion Engine and JUCE, both used under the GPLv3."
+            echo; echo "Its complete source code, for this exact build:"
+            echo "https://github.com/${{ github.repository }}/tree/${{ github.sha }}"
+          } > out/app/SOURCE.txt
           (cd out && 7z a -tzip "CDMC Crucible-Windows.zip" app > /dev/null)
+      - name: Crucible's installer (Windows setup), test-installed here
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\([^ ]+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          python installer/windows/make_iss.py out/app $ver build-win | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc build-win\crucible.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $p = Start-Process -FilePath build-win\CDMC_Crucible-Windows.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; exit 1 }
+          if (-not (Test-Path "${env:ProgramFiles}\Castle Danger Music Company\CDMC Crucible\CDMC Crucible.exe")) { Write-Host "::error::CDMC Crucible.exe isn't installed"; exit 1 }
+          Write-Host "installed"
+          $D = "CDMC_Crucible-v$ver-b${{ github.run_number }}-Windows"
+          New-Item -ItemType Directory -Force "z\$D" | Out-Null
+          Copy-Item build-win\CDMC_Crucible-Windows.exe "z\$D\Install CDMC Crucible.exe"
+          Push-Location z; 7z a -tzip -mx=9 "..\out\$D.zip" $D | Out-Null; Pop-Location
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -101,8 +143,9 @@ jobs:
           ls -la art
           {
             echo "CDMC Crucible $ver (build ${{ github.run_number }}): Castle Danger Music Company's own DAW, built so Claude can mix in it."
-            echo; echo "macOS (universal, signed and notarized) and Windows. Free software under the GPLv3; this repository is its source."
-            echo; echo "The Castle Danger Mix System installer includes it (optional, ticked by default)."
+            echo; echo "Installers: CDMC_Crucible-...-macOS.zip (a .pkg; universal, notarized) and CDMC_Crucible-...-Windows.zip (a setup .exe)."
+            echo "The CDMC Crucible-*.zip files are the bare app, without an installer."
+            echo; echo "Free software under the GPLv3; this repository is its source."
           } > notes.md
           gh release create "$tag" -R "${{ github.repository }}" --target "${{ github.sha }}" \
             --title "CDMC Crucible $ver (build ${{ github.run_number }})" --notes-file notes.md --latest art/*.zip
