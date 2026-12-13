@@ -142,7 +142,7 @@ jobs:
           tag="crucible-v$ver-b${{ github.run_number }}"
           ls -la art
           {
-            echo "CDMC Crucible $ver (build ${{ github.run_number }}): Castle Danger Music Company's own DAW, built so Claude can mix in it."
+            echo "CDMC Crucible $ver (build ${{ github.run_number }}): Castle Danger Music Company's self-contained stem processing tool, built so Claude can mix in it."
             echo; echo "Installers: CDMC_Crucible-...-macOS.zip (a .pkg; universal, notarized) and CDMC_Crucible-...-Windows.zip (a setup .exe)."
             echo "The CDMC Crucible-*.zip files are the bare app, without an installer."
             echo; echo "Free software under the GPLv3; this repository is its source."

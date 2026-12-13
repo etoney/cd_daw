@@ -24,7 +24,7 @@ PrivilegesRequired=admin
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-UninstallDisplayName=CDMC Crucible
+UninstallDisplayName=CDMC Crucible (stem processing)
 UninstallDisplayIcon={{app}}\\CDMC Crucible.exe
 ChangesAssociations=yes
 

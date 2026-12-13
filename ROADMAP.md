@@ -1,6 +1,6 @@
 # CDMC Crucible roadmap
 
-Crucible is built so Claude can see and run everything. No mixer: everything happens on the tracks.
+Crucible is a self-contained stem processing tool (it may grow into a full DAW), built so Claude can see and run everything. No mixer: everything happens on the tracks.
 Updated 2026-12-13.
 
 ## Done
