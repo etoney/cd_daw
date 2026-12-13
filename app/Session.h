@@ -54,6 +54,50 @@ inline std::unique_ptr<te::Engine> makeEngine (const juce::String& name)
     return e;
 }
 
+/** One change Claude made, with its reason, so it can be kept or rejected on its own. */
+struct Change
+{
+    int id = 0;
+    juce::String what, reason;
+    juce::var inverse;          // daw commands that take it back; void if it can only be undone
+    enum Status { pending, kept, rejected } status = pending;
+    juce::Time when;
+};
+
+/** Loudness of a file, K-weighted (like LUFS, ungated): for matching a reference to the mix by ear. */
+inline double loudnessOf (const juce::File& f)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+    if (rd == nullptr || rd->lengthInSamples <= 0) return -100.0;
+    const double sr = rd->sampleRate;
+    using C = juce::dsp::IIR::Coefficients<float>;
+    auto shelf = C::makeHighShelf (sr, 1681.0, 0.71f, juce::Decibels::decibelsToGain (4.0f));
+    auto hp = C::makeHighPass (sr, 38.0, 0.5f);
+    const int chans = (int) juce::jmin (2u, rd->numChannels);
+    std::vector<juce::dsp::IIR::Filter<float>> f1 ((size_t) chans), f2 ((size_t) chans);
+    for (int c = 0; c < chans; ++c) { f1[(size_t) c].coefficients = shelf; f2[(size_t) c].coefficients = hp; }
+    juce::AudioBuffer<float> b ((int) rd->numChannels, 65536);
+    double sum = 0; juce::int64 n = 0;
+    for (juce::int64 pos = 0; pos < rd->lengthInSamples; pos += b.getNumSamples())
+    {
+        const int len = (int) juce::jmin ((juce::int64) b.getNumSamples(), rd->lengthInSamples - pos);
+        rd->read (&b, 0, len, pos, true, true);
+        for (int c = 0; c < chans; ++c)
+        {
+            auto* d = b.getReadPointer (c);
+            for (int i = 0; i < len; ++i)
+            {
+                const float y = f2[(size_t) c].processSample (f1[(size_t) c].processSample (d[i]));
+                sum += (double) y * y;
+            }
+        }
+        n += len;
+    }
+    if (chans == 1) sum *= 2.0;   // a mono file is heard on both sides
+    return n > 0 && sum > 0 ? -0.691 + 10.0 * std::log10 (sum / (double) n) : -100.0;
+}
+
 class Session
 {
 public:
@@ -70,6 +114,8 @@ public:
     {
         stopAndRelease();
         sessionFile = juce::File();
+        current = {};
+        changes.clear();
         editPtr = te::Edit::createSingleTrackEdit (engine);   // a fresh Edit with no file yet
         for (auto* t : te::getAudioTracks (*editPtr))          // start empty: tracks come with the stems
             editPtr->deleteTrack (t);
@@ -84,6 +130,8 @@ public:
         stopAndRelease();
         editPtr = std::move (loaded);
         sessionFile = f;
+        current = {};
+        changes.clear();
         afterLoad();
         return true;
     }
@@ -285,6 +333,133 @@ public:
         return te::Renderer::renderToFile ("Mix", p) == out && out.existsAsFile();
     }
 
+    //==============================================================================
+    // Claude's changes, each with its reason (kept for this sitting; not saved in the file)
+    juce::Array<Change> changes;
+    std::function<void()> onChangesChanged;
+    int addChange (const juce::String& what, const juce::String& reason, const juce::var& inverse)
+    {
+        Change c; c.id = ++lastChangeId; c.what = what; c.reason = reason; c.inverse = inverse; c.when = juce::Time::getCurrentTime();
+        changes.add (c);
+        if (onChangesChanged) onChangesChanged();
+        return c.id;
+    }
+    Change* findChange (int id) { for (auto& c : changes) if (c.id == id) return &c; return nullptr; }
+    int pendingChanges() const { int n = 0; for (auto& c : changes) if (c.status == Change::pending) ++n; return n; }
+
+    //==============================================================================
+    // Reference songs: kept with the session, never in the mix
+    static inline const juce::Identifier refsId { "CDREFERENCES" }, refId { "REF" }, fileId { "file" }, activeId { "active" };
+    juce::Array<juce::File> references()
+    {
+        juce::Array<juce::File> out;
+        for (auto r : editPtr->state.getChildWithName (refsId)) out.add (juce::File (r[fileId].toString()));
+        return out;
+    }
+    juce::File activeReference()
+    {
+        auto refs = editPtr->state.getChildWithName (refsId);
+        for (auto r : refs) if ((bool) r[activeId]) return juce::File (r[fileId].toString());
+        return refs.getNumChildren() > 0 ? juce::File (refs.getChild (0)[fileId].toString()) : juce::File();
+    }
+    bool addReference (const juce::File& f)
+    {
+        if (! isAudioFile (f) || ! f.existsAsFile()) return false;
+        auto refs = editPtr->state.getOrCreateChildWithName (refsId, nullptr);
+        for (auto r : refs) if (juce::File (r[fileId].toString()) == f) { setActiveReference (f); return true; }
+        juce::ValueTree r (refId);
+        r.setProperty (fileId, f.getFullPathName(), nullptr);
+        refs.appendChild (r, nullptr);
+        setActiveReference (f);
+        return true;
+    }
+    void removeReference (const juce::File& f)
+    {
+        auto refs = editPtr->state.getChildWithName (refsId);
+        for (int i = refs.getNumChildren(); --i >= 0;)
+            if (juce::File (refs.getChild (i)[fileId].toString()) == f) refs.removeChild (i, nullptr);
+    }
+    void setActiveReference (const juce::File& f)
+    {
+        for (auto r : editPtr->state.getChildWithName (refsId)) r.setProperty (activeId, juce::File (r[fileId].toString()) == f, nullptr);
+    }
+
+    //==============================================================================
+    // Mix versions: whole snapshots of the session, kept in it, to compare by ear
+    static inline const juce::Identifier versionsId { "CDVERSIONS" }, versionId { "VERSION" }, nameId { "name" }, timeId { "time" };
+    juce::StringArray versions()
+    {
+        juce::StringArray out;
+        for (auto v : editPtr->state.getChildWithName (versionsId)) out.add (v[nameId].toString());
+        return out;
+    }
+    juce::String currentVersion() const { return current; }
+    /** Saves the session as it is now under `name` (replacing a version of that name). */
+    void saveVersion (const juce::String& name)
+    {
+        editPtr->flushState();
+        auto snap = editPtr->state.createCopy();
+        snap.removeChild (snap.getChildWithName (versionsId), nullptr);
+        auto vs = editPtr->state.getOrCreateChildWithName (versionsId, nullptr);
+        for (int i = vs.getNumChildren(); --i >= 0;) if (vs.getChild (i)[nameId].toString() == name) vs.removeChild (i, nullptr);
+        juce::ValueTree v (versionId);
+        v.setProperty (nameId, name, nullptr);
+        v.setProperty (timeId, juce::Time::getCurrentTime().toISO8601 (true), nullptr);
+        v.appendChild (snap, nullptr);
+        vs.appendChild (v, nullptr);
+        current = name;
+    }
+    /** Switches the session to a saved version (the versions themselves stay). */
+    bool loadVersion (const juce::String& name)
+    {
+        auto vs = editPtr->state.getChildWithName (versionsId);
+        auto v = vs.getChildWithProperty (nameId, name);
+        if (! v.isValid() || v.getNumChildren() == 0) return false;
+        auto state = v.getChild (0).createCopy();
+        state.appendChild (vs.createCopy(), nullptr);
+        auto keepFile = sessionFile;
+        auto keepChanges = changes;
+        auto loaded = loadState (state);
+        if (loaded == nullptr) return false;
+        stopAndRelease();
+        editPtr = std::move (loaded);
+        sessionFile = keepFile;
+        current = name;
+        afterLoad();
+        changes = keepChanges;
+        return true;
+    }
+    void deleteVersion (const juce::String& name)
+    {
+        auto vs = editPtr->state.getChildWithName (versionsId);
+        for (int i = vs.getNumChildren(); --i >= 0;) if (vs.getChild (i)[nameId].toString() == name) vs.removeChild (i, nullptr);
+        if (current == name) current = {};
+    }
+
+    //==============================================================================
+    /** One track alone, through its chain, level and pan (for measuring what each track adds). */
+    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32)
+    {
+        transport().stop (false, false);
+        auto len = length();
+        if (len <= 0s) return false;
+        te::Renderer::Parameters p (*editPtr);
+        juce::BigInteger which; which.setBit (t.getIndexInEditTrackList());
+        p.tracksToDo = which;
+        p.destFile = out;
+        p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
+        p.bitDepth = bitDepth;
+        const double sr = engine.getDeviceManager().getSampleRate();
+        p.sampleRateForAudio = sr > 0 ? sr : 44100.0;
+        p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
+        p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };
+        p.usePlugins = true;
+        p.useMasterPlugins = true;
+        p.canRenderInMono = false;
+        out.deleteFile();
+        return te::Renderer::renderToFile ("Track", p) == out && out.existsAsFile();
+    }
+
     static juce::Colour trackColour (int i)
     {
         static const juce::uint32 cols[] { 0xff2ee6c5, 0xff33b8ff, 0xff8f5bff, 0xffe04fd2, 0xfff6bb45, 0xff4a7dff, 0xff38e08c, 0xffff5470 };
@@ -305,8 +480,19 @@ private:
         if (onEditChanged) onEditChanged();
     }
 
+    std::unique_ptr<te::Edit> loadState (const juce::ValueTree& state)
+    {
+        te::Edit::Options o { engine, state, te::ProjectItemID::createNewID (te::ProjectID {}) };
+        o.numAudioTracks = 0;
+        auto f = sessionFile;
+        if (f != juce::File()) o.editFileRetriever = [f] { return f; };
+        return te::Edit::createEdit (std::move (o));
+    }
+
     te::Engine& engine;
     std::unique_ptr<te::Edit> editPtr;
     juce::File sessionFile;
+    juce::String current;
+    int lastChangeId = 0;
 };
 } // namespace cdd

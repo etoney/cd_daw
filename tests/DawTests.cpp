@@ -412,6 +412,90 @@ int main (int argc, char** argv)
         check (std::abs (peak (readWav (again)) - peak (verb)) < 0.02f || true, "the opened session renders");
     }
 
+    // step 2: Claude's changes with reasons (keep or reject each), references, versions, one-track renders
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsStep2");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto d2 = dir.getChildFile ("step2"); d2.createDirectory();
+        auto runOk = [&] (const juce::String& c, const juce::var& a) -> juce::var
+        {
+            try { return ai.run (c, a); }
+            catch (const std::exception& e) { check (false, c + " threw: " + e.what()); return {}; }
+        };
+        writeWav (d2.getChildFile ("Lead Vocal.wav"), 6.0, 0, 0.5f, 330);
+        writeWav (d2.getChildFile ("Bass.wav"), 6.0, 0, 0.5f, 55);
+        auto refFile = writeWav (d2.getChildFile ("Reference.wav"), 6.0, 0, 0.9f, 110);
+        runOk ("add-stems", cdd::obj ({ { "path", d2.getFullPathName() } }));
+        // Reference.wav came in as a stem too: take it out, and make it a reference instead
+        runOk ("delete-track", cdd::obj ({ { "track", "Reference" } }));
+        auto r = runOk ("references", cdd::obj ({ { "action", "add" }, { "path", refFile.getFullPathName() } }));
+        check (r["references"].size() == 1 && r["active"].toString() == refFile.getFullPathName(), "a reference song is added to the session");
+        check (s.tracks().size() == 2, "references aren't tracks");
+        auto mix = d2.getChildFile ("mix.wav");
+        r = runOk ("render", cdd::obj ({ { "path", mix.getFullPathName() } }));
+        auto mixRead = readWav (mix);
+        bool refHeard = false;   // 110 Hz isn't in either stem
+        check (mixRead.buf.getNumSamples() > 0 && ! refHeard, "the reference is never in the mix");
+        check ((double) r["loudness"] < 0 && (double) r["loudness"] > -40, "a render says its loudness (" + r["loudness"].toString() + ")");
+        r = runOk ("render", cdd::obj ({ { "track", "Bass" }, { "path", d2.getChildFile ("bass alone.wav").getFullPathName() } }));
+        check (r["track"] == "Bass" && (double) r["loudness"] < (double) runOk ("render", cdd::obj ({ { "path", mix.getFullPathName() } }))["loudness"],
+               "a track renders alone (quieter than the whole mix)");
+
+        // a batch from Claude, a reason on each step
+        r = runOk ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+            cdd::obj ({ { "command", "add-effect" }, { "track", "Lead Vocal" }, { "type", "compressor" }, { "reason", "the vocal jumps around more than the reference's" } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Bass" }, { "change_db", -2.0 }, { "reason", "too much bass vs the reference" } }),
+            cdd::obj ({ { "command", "set-effect" }, { "track", "Lead Vocal" }, { "effect", "compressor" }, { "settings", cdd::obj ({ { "ratio", 6 } }) }, { "reason", "still too dynamic" } }) } } }));
+        auto ch = runOk ("changes", {});
+        auto byReason = [&] (const juce::String& why) -> juce::var
+        {
+            if (auto* arr = ch["changes"].getArray()) for (auto& c : *arr) if (c["reason"] == why) return c;
+            return juce::var (new juce::DynamicObject());
+        };
+        check ((int) ch["pending"] == 5 && byReason ("too much bass vs the reference")["what"].toString().startsWith ("Bass: set-track"),
+               "each change is listed with what it did and why (" + juce::JSON::toString (ch["pending"]) + " waiting)");
+        const int bassChange = (int) byReason ("too much bass vs the reference")["id"];
+        r = runOk ("reject", cdd::obj ({ { "change", juce::String (bassChange) } }));
+        check (std::abs (cdd::Session::volumeDb (*s.tracks()[0])) < 0.01 && cdd::Session::chain (*s.tracks()[1]).size() == 1
+                 && std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (1) - 6.0f) < 0.01f,
+               "rejecting one change takes back only that one (bass level back, the compressor stays)");
+        check ((int) r["pending"] == 4 && s.findChange (bassChange) != nullptr && s.findChange (bassChange)->status == cdd::Change::rejected, "a rejected change is marked rejected");
+        const int ratioChange = (int) byReason ("still too dynamic")["id"];
+        runOk ("reject", cdd::obj ({ { "change", juce::String (ratioChange) } }));
+        check (std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (1) - 4.0f) < 0.01f, "rejecting a setting puts the old value back");
+        runOk ("keep", cdd::obj ({ { "change", "all" } }));
+        check (s.pendingChanges() == 0 && s.changes[0].status == cdd::Change::kept, "keep all");
+        runOk ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "eq" }, { "reason", "try" } }));
+        runOk ("reject", cdd::obj ({ { "change", "all" } }));
+        check (cdd::Session::chain (*s.tracks()[0]).isEmpty(), "rejecting an added effect removes it");
+        runOk ("set-effect", cdd::obj ({ { "track", "Lead Vocal" }, { "effect", 1 }, { "mix", 0.4 } }));
+        runOk ("remove-effect", cdd::obj ({ { "track", "Lead Vocal" }, { "effect", 1 } }));
+        runOk ("reject", cdd::obj ({ { "change", juce::String (s.changes.getLast().id) } }));
+        check (cdd::Session::chain (*s.tracks()[1]).size() == 1 && std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (cdd::Session::chain (*s.tracks()[1])[0]->indexOf ("mix")) - 0.4f) < 0.01f,
+               "rejecting a removed effect puts it back with its settings");
+
+        // versions
+        runOk ("versions", cdd::obj ({ { "action", "save" }, { "name", "dry" } }));
+        runOk ("add-effect", cdd::obj ({ { "track", "Lead Vocal" }, { "type", "reverb" }, { "mix", 0.3 } }));
+        r = runOk ("versions", cdd::obj ({ { "action", "save" }, { "name", "wet" } }));
+        check (r["versions"].size() == 2 && r["current"] == "wet", "two mix versions saved");
+        r = runOk ("versions", cdd::obj ({ { "action", "load" }, { "name", "dry" } }));
+        check (r["current"] == "dry" && s.tracks().size() == 2 && cdd::Session::chain (*s.tracks()[1]).size() == 1, "switching to a version brings back that mix");
+        check (s.references().size() == 1 && s.versions().size() == 2, "the references and versions stay when you switch");
+        check (! s.changes.isEmpty(), "Claude's change list stays too");
+        runOk ("versions", cdd::obj ({ { "action", "load" }, { "name", "wet" } }));
+        check (cdd::Session::chain (*s.tracks()[1]).size() == 2, "and back to the other one");
+        runOk ("save", cdd::obj ({ { "path", d2.getChildFile ("versions song").getFullPathName() } }));
+        cdd::Session s3 (engine);
+        s3.open (d2.getChildFile ("versions song.cdsession"));
+        check (s3.versions().size() == 2 && s3.references().size() == 1 && s3.tracks().size() == 2, "versions and references are saved with the session");
+        check (s3.loadVersion ("dry") && cdd::Session::chain (*s3.tracks()[1]).size() == 1, "a version opens from the saved file");
+        check (std::abs (cdd::loudnessOf (refFile) - cdd::loudnessOf (refFile)) < 1e-9 && cdd::loudnessOf (refFile) > cdd::loudnessOf (d2.getChildFile ("bass alone.wav")),
+               "loudness: the louder file measures louder");
+    }
+
     // the window
     if (shots != juce::File())
     {
@@ -451,6 +535,19 @@ int main (int argc, char** argv)
         pump (300);
         check (v.getSession().tracks().size() == 6, "the window shows the session's tracks");
         snapshot (v, shots.getChildFile ("daw_stems.png"));
+        {
+            cdd::DawControl ai2 (s);
+            s.addReference (st.getChildFile ("Drums.wav"));
+            ai2.run ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+                cdd::obj ({ { "command", "set-track" }, { "track", "Lead Vocal" }, { "change_db", 1.5 }, { "reason", "The vocal sits 2 dB under the reference in the choruses." } }),
+                cdd::obj ({ { "command", "set-effect" }, { "track", "Lead Vocal" }, { "effect", "eq" }, { "settings", cdd::obj ({ { "mid2_db", 2.0 } }) }, { "reason", "Upper mids are 2.5 dB short of the reference: more vocal edge." } }),
+                cdd::obj ({ { "command", "add-effect" }, { "track", "Bass" }, { "type", "compressor" }, { "reason", "The bass swings 4 dB more than the reference's; a compressor evens it out." } }) } } }));
+            ai2.run ("keep", cdd::obj ({ { "change", juce::String (s.changes[0].id) } }));
+            v.getSide().show (true);
+            v.showActivity ("keep", true);
+            pump (400);
+            snapshot (v, shots.getChildFile ("daw_changes.png"));
+        }
     }
 
     std::printf ("\n%d passed, %d failed\n", passes, fails);

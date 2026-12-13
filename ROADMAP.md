@@ -9,6 +9,9 @@ Updated 2026-12-13.
 - Claude runs it over Castle Danger Link (Overlord's `daw_*` tools): every change is one undo step, and the CLAUDE light shows what it did.
 - Track chains of separate effects (EQ, compressor, gate, saturation, reverb, delay, chorus, flanger, phaser), each with a mix and on/off,
   in the panel on the right and for Claude; reverb and delay tails ring out; what's on each track (role) with a first guess from the name.
+- Claude fills the chains toward a reference (starting chains by role, EQ on the tracks that carry each band, compression from the
+  dynamics, pans for double guitars), every change with its reason in CLAUDE'S CHANGES to keep or reject on its own.
+- Reference lane with HEAR REF (R), loudness-matched; mix versions kept in the session.
 
 ## Planned, in order
 
@@ -19,12 +22,12 @@ Updated 2026-12-13.
 - Add an effect to a whole track from the track.
 - A dropdown on each track for what's on it: Lead Guitar, Rhythm Guitar, Lead Vocal, Kick, Snare, Bass... Claude can suggest it from the name or the sound.
 
-### 2. Claude fills the chains to meet the reference
+### 2. Claude fills the chains to meet the reference (done, except comparing against parts of the reference, skipped for now)
 - Mix Bus's comparison of the mix against the reference says what each track needs; Claude adds and sets the effects.
 - Reference lane: reference songs on their own lane, switch between the mix and a reference with one key, loudness-matched.
 - Accept or reject Claude's changes: a history panel where each change has its reason ("Lead vocal +1.5 dB: buried in the chorus vs the reference"), kept or rejected one by one.
 - Mix versions: Claude makes two or three takes (drier, wetter...); you pick by ear and can go back to any saved version.
-- Comparing against parts of the reference: separate a reference into vocals, drums, bass and the rest so Claude matches your guitar to their guitar.
+- Comparing against parts of the reference (stem separation): skipped for now.
 
 ### 3. Effects on a highlighted section
 - Highlight part of a track, right-click, pick an effect from a dropdown (reverb, delay, flanger, phaser...).

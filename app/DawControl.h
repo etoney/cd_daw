@@ -25,7 +25,8 @@ public:
     {
         return { "session", "new", "open", "save", "add-stems", "add-clip", "move-clip", "nudge-clip", "clip-to-track",
                  "delete-clip", "delete-track", "set-track", "transport", "render", "undo", "redo", "batch",
-                 "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect" };
+                 "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
+                 "changes", "keep", "reject", "references", "versions" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -36,6 +37,10 @@ public:
                                 + commands().joinIntoString (", ").toStdString());
         if (command == "session")   return describe();
         if (command == "effect-types") return describeTypes();
+        if (command == "changes")    return describeChanges();
+        if (command == "keep" || command == "reject") return keepOrReject (command, args);
+        if (command == "references") return references (args);
+        if (command == "versions")   return versionsCmd (args);
         if (command == "undo")      { auto ok = session.undo(); return obj ({ { "undone", ok }, { "session", describe() } }); }
         if (command == "redo")      { auto ok = session.redo(); return obj ({ { "redone", ok }, { "session", describe() } }); }
         if (command == "transport") return transport (args);
@@ -69,11 +74,11 @@ public:
             {
                 const auto c = st.getProperty ("command", "").toString();
                 if (c == "batch" || c == "undo" || c == "redo") throw CommandError ("batch can't contain " + c.toStdString());
-                results.add (change (c, st));
+                results.add (recorded (c, st, args.getProperty ("reason", "").toString()));
             }
             return obj ({ { "results", results }, { "session", describe() } });
         }
-        auto r = change (command, args);
+        auto r = recorded (command, args, {});
         return obj ({ { "result", r }, { "session", describe() } });
     }
 
@@ -110,6 +115,10 @@ public:
                       { "length", round3 (session.length().inSeconds()) },
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
+                      { "references", [this] { juce::Array<juce::var> r; for (auto& f : session.references()) r.add (f.getFullPathName()); return r; }() },
+                      { "active_reference", session.activeReference().getFullPathName() },
+                      { "versions", juce::var (session.versions()) }, { "current_version", session.currentVersion() },
+                      { "pending_changes", session.pendingChanges() },
                       { "tracks", tr } });
     }
 
@@ -148,7 +157,218 @@ public:
                       { "note", "Every effect has mix (0 = dry .. 1 = all effect). Effects run in chain order, before the track's level and pan." } });
     }
 
+    juce::var describeChanges()
+    {
+        juce::Array<juce::var> out;
+        for (auto& c : session.changes)
+            out.add (obj ({ { "id", c.id }, { "what", c.what }, { "reason", c.reason },
+                            { "status", c.status == Change::pending ? "pending" : c.status == Change::kept ? "kept" : "rejected" },
+                            { "can_reject", ! c.inverse.isVoid() } }));
+        return obj ({ { "changes", out }, { "pending", session.pendingChanges() } });
+    }
+
 private:
+    /** Runs a change and records it (with its reason and how to take it back) for the CHANGES panel. */
+    juce::var recorded (const juce::String& command, const juce::var& a, const juce::String& batchReason)
+    {
+        auto inverse = inverseBefore (command, a);
+        auto result = change (command, a);
+        inverse = inverseAfter (command, a, result, inverse);
+        auto reason = a.getProperty ("reason", "").toString();
+        if (reason.isEmpty()) reason = batchReason;
+        session.addChange (summary (command, a), reason, inverse);
+        return result;
+    }
+
+    /** What a change did, in a line. */
+    juce::String summary (const juce::String& command, const juce::var& a)
+    {
+        juce::String who;
+        if (a.hasProperty ("track")) { try { who = track (a).getName(); } catch (...) { who = a["track"].toString(); } }
+        juce::StringArray bits;
+        if (auto* o = a.getDynamicObject())
+            for (auto& nv : o->getProperties())
+            {
+                const auto k = nv.name.toString();
+                if (k == "command" || k == "track" || k == "reason") continue;
+                if (auto* so = nv.value.getDynamicObject())
+                {
+                    for (auto& sv : so->getProperties()) bits.add (sv.name.toString() + " " + juce::JSON::toString (sv.value, true));
+                }
+                else if (! nv.value.isArray())
+                    bits.add (k + " " + juce::JSON::toString (nv.value, true).unquoted());
+            }
+        return (who.isNotEmpty() ? who + ": " : juce::String()) + command + (bits.isEmpty() ? juce::String() : "  " + bits.joinIntoString (", "));
+    }
+
+    /** How to take a change back, worked out before it's made. Void: it can only be undone. */
+    juce::var inverseBefore (const juce::String& command, const juce::var& a)
+    {
+        try
+        {
+            if (command == "set-track")
+            {
+                auto& t = track (a);
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("command", "set-track"); o->setProperty ("track", t.itemID.toString());
+                if (a.hasProperty ("volume_db") || a.hasProperty ("change_db")) o->setProperty ("volume_db", Session::volumeDb (t));
+                if (a.hasProperty ("pan")) o->setProperty ("pan", Session::pan (t));
+                if (a.hasProperty ("mute")) o->setProperty ("mute", t.isMuted (false));
+                if (a.hasProperty ("solo")) o->setProperty ("solo", t.isSolo (false));
+                if (a.hasProperty ("name")) o->setProperty ("name", t.getName());
+                if (a.hasProperty ("role")) o->setProperty ("role", Session::role (t));
+                return juce::Array<juce::var> { juce::var (o) };
+            }
+            if (command == "set-effect")
+            {
+                auto& t = track (a);
+                auto& fx = effect (t, a);
+                auto* settings = new juce::DynamicObject();
+                if (auto* so = a.getProperty ("settings", {}).getDynamicObject())
+                    for (auto& nv : so->getProperties())
+                        if (int i = fx.indexOf (nv.name.toString()); i >= 0) settings->setProperty (nv.name, fx.stored (i));
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("command", "set-effect"); o->setProperty ("track", t.itemID.toString()); o->setProperty ("effect", fx.itemID.toString());
+                o->setProperty ("settings", juce::var (settings));
+                if (a.hasProperty ("mix")) o->setProperty ("mix", fx.stored (fx.indexOf ("mix")));
+                if (a.hasProperty ("on")) o->setProperty ("on", fx.isEnabled());
+                return juce::Array<juce::var> { juce::var (o) };
+            }
+            if (command == "remove-effect")
+            {
+                auto& t = track (a);
+                auto& fx = effect (t, a);
+                auto* settings = new juce::DynamicObject();
+                for (int i = 0; i < (int) fx.getParamDefs().size(); ++i)
+                    if (juce::String (fx.getParamDefs()[(size_t) i].id) != "mix") settings->setProperty (fx.getParamDefs()[(size_t) i].id, fx.stored (i));
+                return juce::Array<juce::var> { obj ({ { "command", "add-effect" }, { "track", t.itemID.toString() }, { "type", juce::String (fx.kind()) },
+                                                       { "position", Session::chain (t).indexOf (&fx) + 1 }, { "settings", juce::var (settings) },
+                                                       { "mix", fx.stored (fx.indexOf ("mix")) }, { "on", fx.isEnabled() } }) };
+            }
+            if (command == "move-effect")
+            {
+                auto& t = track (a);
+                auto& fx = effect (t, a);
+                return juce::Array<juce::var> { obj ({ { "command", "move-effect" }, { "track", t.itemID.toString() }, { "effect", fx.itemID.toString() },
+                                                       { "position", Session::chain (t).indexOf (&fx) + 1 } }) };
+            }
+            if (command == "move-clip" || command == "nudge-clip" || command == "clip-to-track")
+            {
+                auto& c = clip (a);
+                juce::Array<juce::var> steps;
+                if (command == "clip-to-track")
+                    if (auto* tr = dynamic_cast<te::Track*> (c.getClipTrack()))
+                        steps.add (obj ({ { "command", "clip-to-track" }, { "clip", c.itemID.toString() }, { "track", tr->itemID.toString() } }));
+                steps.add (obj ({ { "command", "move-clip" }, { "clip", c.itemID.toString() }, { "start", c.getPosition().getStart().inSeconds() } }));
+                return steps;
+            }
+        }
+        catch (const CommandError&) {}   // the change itself will report the problem
+        return {};
+    }
+    /** Changes that make something new are taken back by removing what they made. */
+    juce::var inverseAfter (const juce::String& command, const juce::var&, const juce::var& result, juce::var inverse)
+    {
+        if (command == "add-effect")
+            if (auto fx = te::findPluginForID (session.edit(), te::EditItemID::fromString (result["id"].toString())); fx != nullptr)
+                if (auto* t = fx->getOwnerTrack())
+                    return juce::Array<juce::var> { obj ({ { "command", "remove-effect" }, { "track", t->itemID.toString() }, { "effect", result["id"] } }) };
+        if (command == "add-clip")
+            return juce::Array<juce::var> { obj ({ { "command", "delete-clip" }, { "clip", result["clip"] } }) };
+        if (command == "add-stems")
+        {
+            juce::Array<juce::var> steps;
+            if (auto* ids = result["clips"].getArray())
+                for (auto& id : *ids)
+                    if (auto* c = te::findClipForID (session.edit(), te::EditItemID::fromString (id.toString())))
+                        if (auto* t = dynamic_cast<te::Track*> (c->getClipTrack()))
+                            steps.add (obj ({ { "command", "delete-track" }, { "track", t->itemID.toString() } }));
+            return steps;
+        }
+        return inverse;
+    }
+
+    juce::var keepOrReject (const juce::String& command, const juce::var& a)
+    {
+        const auto which = a.getProperty ("change", "").toString();
+        juce::Array<Change*> targets;
+        if (which == "all" || which.isEmpty())
+        {
+            if (command == "reject" && which.isEmpty()) throw CommandError ("say which change to reject (its id), or \"all\"");
+            for (auto& c : session.changes) if (c.status == Change::pending) targets.add (&c);
+        }
+        else if (auto* c = session.findChange (which.getIntValue())) targets.add (c);
+        else throw CommandError ("there's no change " + which.toStdString());
+        int done = 0;
+        juce::StringArray couldnt;
+        if (command == "keep")
+            for (auto* c : targets) { c->status = Change::kept; ++done; }
+        else
+        {
+            // newest first, so changes that build on each other come apart in the right order
+            std::sort (targets.begin(), targets.end(), [] (Change* x, Change* y) { return x->id > y->id; });
+            for (auto* c : targets)
+            {
+                if (c->status == Change::rejected) continue;
+                if (c->inverse.isVoid()) { couldnt.add (juce::String (c->id)); continue; }
+                session.edit().getUndoManager().beginNewTransaction ("Reject: " + c->what);
+                try
+                {
+                    for (auto& st : *c->inverse.getArray()) change (st["command"].toString(), st);
+                    c->status = Change::rejected;
+                    ++done;
+                }
+                catch (const std::exception&) { couldnt.add (juce::String (c->id)); }
+            }
+        }
+        if (session.onChangesChanged) session.onChangesChanged();
+        auto r = describeChanges();
+        r.getDynamicObject()->setProperty (command == "keep" ? "kept" : "rejected", done);
+        if (! couldnt.isEmpty()) r.getDynamicObject()->setProperty ("only_undo", "changes " + couldnt.joinIntoString (", ") + " can only be taken back with undo");
+        r.getDynamicObject()->setProperty ("session", describe());
+        return r;
+    }
+
+    juce::var references (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "list").toString();
+        if (action == "add")
+        {
+            auto f = fileArg (a, "path");
+            if (f.isDirectory()) { for (auto& k : audioFilesIn ({ f.getFullPathName() })) session.addReference (k); }
+            else if (! session.addReference (f)) throw CommandError ("that isn't an audio file");
+        }
+        else if (action == "remove") session.removeReference (fileArg (a, "path"));
+        else if (action == "select")
+        {
+            auto f = absolute (a.getProperty ("path", "").toString());
+            if (! session.references().contains (f)) throw CommandError ("that isn't one of the session's references (add it first)");
+            session.setActiveReference (f);
+        }
+        else if (action != "list") throw CommandError ("references action is list, add, remove or select");
+        juce::Array<juce::var> refs;
+        for (auto& f : session.references()) refs.add (f.getFullPathName());
+        return obj ({ { "references", refs }, { "active", session.activeReference().getFullPathName() } });
+    }
+
+    juce::var versionsCmd (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "list").toString();
+        const auto name = a.getProperty ("name", "").toString().trim();
+        if (action == "save")
+        {
+            if (name.isEmpty()) throw CommandError ("give the version a name");
+            session.saveVersion (name);
+        }
+        else if (action == "load")
+        {
+            if (! session.loadVersion (name)) throw CommandError ("there's no version '" + name.toStdString() + "'");
+        }
+        else if (action == "delete") session.deleteVersion (name);
+        else if (action != "list") throw CommandError ("versions action is list, save, load or delete");
+        return obj ({ { "versions", juce::var (session.versions()) }, { "current", session.currentVersion() } });
+    }
+
     juce::var change (const juce::String& command, const juce::var& a)
     {
         if (command == "add-effect")
@@ -294,7 +514,9 @@ private:
         const int bits = (int) a.getProperty ("bits", 24);
         if (bits != 16 && bits != 24 && bits != 32) throw CommandError ("bits is 16, 24 or 32 (float)");
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        if (! session.renderMix (out, bits)) throw CommandError ("the render failed (" + out.getFullPathName().toStdString() + ")");
+        const bool one = a.hasProperty ("track");
+        if (one ? ! session.renderTrack (track (a), out, bits) : ! session.renderMix (out, bits))
+            throw CommandError ("the render failed (" + out.getFullPathName().toStdString() + ")");
         const double took = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
 
         // quick numbers; Overlord measures properly from the file
@@ -319,7 +541,8 @@ private:
         const auto db = [] (double v) { return v > 0 ? round3 (20.0 * std::log10 (v)) : -200.0; };
         return obj ({ { "path", out.getFullPathName() }, { "seconds", round3 (session.length().inSeconds()) },
                       { "render_seconds", round3 (took) }, { "bits", bits },
-                      { "peak_db", db (peak) }, { "rms_db", db (n > 0 ? std::sqrt (rmsSum / (double) n) : 0.0) } });
+                      { "peak_db", db (peak) }, { "rms_db", db (n > 0 ? std::sqrt (rmsSum / (double) n) : 0.0) },
+                      { "loudness", round3 (loudnessOf (out)) }, { "track", one ? juce::var (track (a).getName()) : juce::var() } });
     }
 
     //==============================================================================

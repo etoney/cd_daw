@@ -3,6 +3,8 @@
 #include "Session.h"
 #include "NeonTheme.h"
 #include "ChainPanel.h"
+#include "ReferencePlayer.h"
+#include "DawControl.h"
 
 namespace cdd
 {
@@ -500,6 +502,115 @@ private:
 };
 
 //==============================================================================
+/** The reference lane: the session's reference songs, under the tracks. Never in the mix. */
+class ReferenceLane : public juce::Component, private juce::Timer
+{
+public:
+    static constexpr int height = 64;
+    ReferenceLane (Session& s, View& v, ReferencePlayer& p) : session (s), view (v), player (p)
+    {
+        addAndMakeVisible (choose); addAndMakeVisible (add); addAndMakeVisible (remove);
+        choose.setTextWhenNothingSelected ("No reference yet");
+        choose.onChange = [this]
+        {
+            auto refs = session.references();
+            const int i = choose.getSelectedItemIndex();
+            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); updateThumb(); if (onChanged) onChanged(); }
+        };
+        add.setTooltip ("Add reference songs (they're never part of the mix)");
+        remove.setTooltip ("Remove this reference from the session");
+        add.onClick = [this] { if (onAdd) onAdd(); };
+        remove.onClick = [this]
+        {
+            auto f = session.activeReference();
+            if (f == juce::File()) return;
+            session.removeReference (f);
+            refresh();
+            if (onChanged) onChanged();
+        };
+        startTimerHz (4);
+    }
+    std::function<void()> onAdd, onChanged;
+    bool listening = false;
+
+    void refresh()
+    {
+        auto refs = session.references();
+        if (refs == shownRefs && session.activeReference() == shownActive) { updateThumb(); repaint(); return; }
+        shownRefs = refs; shownActive = session.activeReference();
+        choose.clear (juce::dontSendNotification);
+        const auto active = session.activeReference();
+        for (int i = 0; i < refs.size(); ++i) choose.addItem (refs[i].getFileNameWithoutExtension(), i + 1);
+        choose.setSelectedItemIndex (refs.indexOf (active), juce::dontSendNotification);
+        remove.setEnabled (! refs.isEmpty());
+        updateThumb();
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds();
+        g.setColour (neo::well.withAlpha (0.9f)); g.fillRect (r);
+        g.setColour (neo::edge); g.drawHorizontalLine (0, 0, (float) getWidth());
+        auto left = r.removeFromLeft (TracksArea::headerW);
+        g.setFont (neo::caps (9.5f)); g.setColour (listening ? neo::magenta : neo::textFaint);
+        g.drawText (listening ? "HEARING THE REFERENCE" : "REFERENCE", left.reduced (16, 4).removeFromTop (14), juce::Justification::centredLeft);
+        if (listening && std::abs (player.getMatchDb()) > 0.05)
+            g.drawText ("MATCHED " + juce::String (player.getMatchDb(), 1) + " DB", left.reduced (16, 4).removeFromTop (14), juce::Justification::centredRight);
+        // its waveform along the timeline, from 0:00 like the stems
+        auto lane = r.reduced (0, 6);
+        g.saveState();
+        g.reduceClipRegion (lane);
+        if (thumb != nullptr && thumb->getTotalLength() > 0)
+        {
+            const double len = thumb->getTotalLength();
+            auto area = juce::Rectangle<int> (lane.getX() + view.x (0.0), lane.getY(), (int) std::round (len * view.pps), lane.getHeight());
+            g.setColour ((listening ? neo::magenta : neo::textFaint).withAlpha (listening ? 0.25f : 0.12f));
+            g.fillRoundedRectangle (area.toFloat(), 4.0f);
+            g.setColour ((listening ? neo::magenta : neo::textDim).withAlpha (0.8f));
+            thumb->drawChannel (g, area.reduced (0, 3), { 0s, te::TimePosition::fromSeconds (len) }, 0, 1.0f);
+        }
+        else
+        {
+            g.setColour (neo::textFaint); g.setFont (neo::font (12.0f));
+            g.drawText ("Add a song you'd like your mix to sound like. Press R (or HEAR REF) to switch between it and your mix, matched in loudness.",
+                        lane.reduced (12, 0), juce::Justification::centredLeft, true);
+        }
+        g.restoreState();
+    }
+    void resized() override
+    {
+        auto left = getLocalBounds().removeFromLeft (TracksArea::headerW).reduced (12, 6);
+        left.removeFromTop (16);
+        auto row = left.removeFromTop (26);
+        remove.setBounds (row.removeFromRight (26)); row.removeFromRight (4);
+        add.setBounds (row.removeFromRight (26)); row.removeFromRight (4);
+        choose.setBounds (row);
+    }
+
+private:
+    void updateThumb()
+    {
+        auto f = session.activeReference();
+        if (f == thumbFile) return;
+        thumbFile = f;
+        thumb.reset();
+        if (f.existsAsFile())
+            thumb = std::make_unique<te::SmartThumbnail> (session.edit().engine, te::AudioFile (session.edit().engine, f), *this, &session.edit());
+    }
+    void timerCallback() override { if (thumb != nullptr && ! thumb->isFullyLoaded()) repaint(); }
+
+    Session& session;
+    View& view;
+    ReferencePlayer& player;
+    juce::ComboBox choose;
+    juce::TextButton add { "+" }, remove { "X" };
+    std::unique_ptr<te::SmartThumbnail> thumb;
+    juce::File thumbFile, shownActive;
+    juce::Array<juce::File> shownRefs;
+};
+
+//==============================================================================
 class DawView : public juce::Component,
                 public juce::FileDragAndDropTarget,
                 private juce::Timer,
@@ -551,7 +662,24 @@ public:
         addAndMakeVisible (hbar);
         area.onTracksChanged = [this] { rebuild(); };
         area.onSelectTrack = [this] (te::AudioTrack& t) { selectTrack (&t); };
-        addAndMakeVisible (chainPanel);
+        addAndMakeVisible (side);
+        addAndMakeVisible (refLane);
+        side.getChanges().onDecide = [this] (const juce::String& cmd, const juce::String& id)
+        {
+            try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
+            needsRefresh = true;
+            side.refreshChanges();
+        };
+        session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
+        refLane.onAdd = [this] { browseReferences(); };
+        refLane.onChanged = [this] { mixLoudnessKnown = false; if (listeningToRef) stopReference (false); };
+        for (auto* b : { &refBtn, &versionsBtn }) addAndMakeVisible (*b);
+        refBtn.setClickingTogglesState (true);
+        refBtn.setColour (juce::TextButton::buttonOnColourId, neo::magenta.withAlpha (0.55f));
+        refBtn.setTooltip ("Switch between your mix and the reference, matched in loudness (R)");
+        refBtn.onClick = [this] { toggleReference(); };
+        versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
+        versionsBtn.onClick = [this] { showVersions(); };
 
         setWantsKeyboardFocus (true);
         attach();
@@ -561,6 +689,7 @@ public:
     {
         session.onEditChanged = nullptr;
         session.onEditAboutToChange = nullptr;
+        session.onChangesChanged = nullptr;
         if (watched.isValid()) watched.removeListener (this);
         setLookAndFeel (nullptr);
     }
@@ -573,11 +702,12 @@ public:
         g.setColour (neo::bgTop); g.fillRect (top);
         g.setColour (neo::edge); g.drawHorizontalLine (63, 0, (float) getWidth());
         neo::drawMark (g, top.removeFromLeft (64).reduced (12));
-        auto title = top.removeFromLeft (230);
+        auto title = top.removeFromLeft (200);
         g.setColour (neo::text); g.setFont (neo::caps (15.0f));
         g.drawText ("CASTLE DANGER", title.removeFromTop (38).toNearestInt(), juce::Justification::bottomLeft);
         g.setColour (neo::teal); g.setFont (neo::caps (10.5f));
-        g.drawText ("DAW  -  " + sessionName(), title.toNearestInt(), juce::Justification::topLeft);
+        g.drawText ("DAW  -  " + sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String()),
+                    title.toNearestInt(), juce::Justification::topLeft, true);
 
         // the clock
         auto clock = clockArea.toFloat();
@@ -626,26 +756,29 @@ public:
     {
         auto r = getLocalBounds();
         auto top = r.removeFromTop (64).reduced (10, 14);
-        top.removeFromLeft (64 + 230 - 10);
-        for (auto* b : { &newBtn, &openBtn, &saveBtn, &addBtn, &exportBtn })
+        top.removeFromLeft (64 + 200 - 10);
+        for (auto* b : std::initializer_list<juce::Button*> { &newBtn, &openBtn, &saveBtn, &addBtn, &exportBtn, &versionsBtn })
         {
-            b->setBounds (top.removeFromLeft (b == &exportBtn ? 104 : b == &addBtn ? 96 : 64));
-            top.removeFromLeft (6);
+            b->setBounds (top.removeFromLeft (b == &exportBtn ? 100 : b == &addBtn ? 92 : b == &versionsBtn ? 86 : 58));
+            top.removeFromLeft (5);
         }
-        audioBtn.setBounds (top.removeFromRight (72));
-        top.removeFromRight (16);
-        zoom.setBounds (top.removeFromRight (130));
+        audioBtn.setBounds (top.removeFromRight (66));
         top.removeFromRight (10);
-        snapBtn.setBounds (top.removeFromRight (64));
-        top.removeFromRight (16);
-        clockArea = top.removeFromRight (150);
+        zoom.setVisible (top.getWidth() > 560);
+        if (zoom.isVisible()) { zoom.setBounds (top.removeFromRight (96)); top.removeFromRight (8); }
+        snapBtn.setBounds (top.removeFromRight (58));
+        top.removeFromRight (6);
+        refBtn.setBounds (top.removeFromRight (86));
+        top.removeFromRight (10);
+        clockArea = top.removeFromRight (128);
         top.removeFromRight (8);
         playBtn.setBounds (top.removeFromRight (56));
         top.removeFromRight (6);
         toStartBtn.setBounds (top.removeFromRight (44));
 
-        chainPanel.setBounds (r.removeFromRight (ChainPanel::width));
+        side.setBounds (r.removeFromRight (SidePanel::width));
         hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
+        refLane.setBounds (r.removeFromBottom (ReferenceLane::height));
         auto rul = r.removeFromTop (28);   // (the chain panel is already off the right)
         ruler.setBounds (rul.withTrimmedLeft (TracksArea::headerW));
         viewport.setBounds (r);
@@ -680,6 +813,7 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+        if (k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') { refBtn.setToggleState (! listeningToRef, juce::dontSendNotification); toggleReference(); return true; }
         if (k == juce::KeyPress::homeKey || k == juce::KeyPress::returnKey) { session.transport().setPosition (0s); repaintAll(); return true; }
         if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveSession (false); return true; }
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { session.undo(); needsRefresh = true; return true; }
@@ -716,6 +850,7 @@ public:
     }
 
     // for the tests and the snapshot
+    SidePanel& getSide() { return side; }
     Session& getSession() { return session; }
     View& getView() { return view; }
     void selectTrack (te::AudioTrack* t)
@@ -730,7 +865,9 @@ public:
         auto all = session.tracks();
         if (! all.contains (view.selectedTrack)) view.selectedTrack = all.isEmpty() ? nullptr : all[0];
         selectTrack (view.selectedTrack);
-        chainPanel.setVisible (! all.isEmpty());
+        side.setVisible (! all.isEmpty());
+        refLane.refresh();
+        side.refreshChanges();
         viewport.setVisible (! session.tracks().isEmpty());   // empty: the drop hint shows instead
         layoutArea();
         repaintAll();
@@ -743,6 +880,7 @@ private:
         watched = {};
         view.selected = nullptr;
         view.selectedTrack = nullptr;
+        if (listeningToRef) stopReference (false);
         chainPanel.showTrack (nullptr);
         area.clear();
     }
@@ -752,24 +890,28 @@ private:
         watched = session.edit().state;
         watched.addListener (this);
         view.selected = nullptr;
+        mixLoudnessKnown = false;
+        refLane.refresh();
+        side.refreshChanges();
         rebuild();
     }
     // a clip or track added, moved or removed anywhere (also by undo): the lanes follow
     void valueTreeChanged() override {}
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { triggerRebuild(); }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { triggerRebuild(); }
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { needsRefresh = true; }
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { triggerRebuild(); mixLoudnessKnown = false; }
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { triggerRebuild(); mixLoudnessKnown = false; }
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { needsRefresh = true; mixLoudnessKnown = false; }
     void triggerRebuild() { needsRebuild = true; }
 
     void timerCallback() override
     {
         if (needsRebuild) { needsRebuild = false; needsRefresh = false; rebuild(); }
-        if (needsRefresh) { needsRefresh = false; area.refresh(); chainPanel.refresh(); setStart (view.start); }
+        if (needsRefresh) { needsRefresh = false; area.refresh(); chainPanel.refresh(); refLane.refresh(); setStart (view.start); }
         if (activityUntil > 0 && juce::Time::getMillisecondCounter() > activityUntil) { activityUntil = 0; repaint(); }
         const bool ai = aiNearby && aiNearby();
         if (ai != aiShown) { aiShown = ai; repaint(); }
-        playBtn.setButtonText (session.transport().isPlaying() ? "STOP" : "PLAY");
-        if (session.transport().isPlaying())
+        if (listeningToRef) session.transport().setPosition (te::TimePosition::fromSeconds (refPlayer.getPosition()));   // the playhead follows the reference
+        playBtn.setButtonText ((listeningToRef ? refPlayer.isPlaying() : session.transport().isPlaying()) ? "STOP" : "PLAY");
+        if (session.transport().isPlaying() || (listeningToRef && refPlayer.isPlaying()))
         {   // keep the playhead in view
             const double pos = session.transport().getPosition().inSeconds();
             const double vis = lanesWidth() / view.pps;
@@ -837,9 +979,106 @@ private:
 
     void togglePlay()
     {
+        if (listeningToRef)
+        {
+            if (refPlayer.isPlaying()) refPlayer.stop(); else refPlayer.play (refPlayer.getPosition());
+            return;
+        }
         auto& tr = session.transport();
         if (tr.isPlaying()) tr.stop (false, false);
         else tr.play (false);
+    }
+
+    /** Switches between the mix and the reference from the same spot; the reference is turned to the mix's loudness. */
+    void toggleReference()
+    {
+        if (listeningToRef) { stopReference (true); return; }
+        auto ref = session.activeReference();
+        if (! ref.existsAsFile() || session.tracks().isEmpty())
+        {
+            refBtn.setToggleState (false, juce::dontSendNotification);
+            if (! ref.existsAsFile()) browseReferences();
+            return;
+        }
+        auto& tr = session.transport();
+        const bool wasPlaying = tr.isPlaying();
+        const double pos = tr.getPosition().inSeconds();
+        tr.stop (false, false);
+        if (! mixLoudnessKnown)
+        {   // what the mix measures now (rendered in the background of a click, faster than real time)
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cd_daw_ab_mix.wav");
+            if (session.renderMix (tmp, 32)) { mixLoudness = loudnessOf (tmp); mixLoudnessKnown = true; }
+            tmp.deleteFile();
+        }
+        if (! refPlayer.load (ref)) { refBtn.setToggleState (false, juce::dontSendNotification); return; }
+        refPlayer.matchTo (mixLoudness);
+        listeningToRef = true;
+        refLane.listening = true;
+        refBtn.setToggleState (true, juce::dontSendNotification);
+        if (wasPlaying) refPlayer.play (pos); else refPlayer.setPosition (pos);
+        repaintAll(); refLane.repaint();
+    }
+    void stopReference (bool carryOn)
+    {
+        const bool wasPlaying = refPlayer.isPlaying();
+        const double pos = refPlayer.getPosition();
+        refPlayer.stop();
+        listeningToRef = false;
+        refLane.listening = false;
+        refBtn.setToggleState (false, juce::dontSendNotification);
+        if (carryOn)
+        {
+            session.transport().setPosition (te::TimePosition::fromSeconds (pos));
+            if (wasPlaying) session.transport().play (false);
+        }
+        repaintAll(); refLane.repaint();
+    }
+    void browseReferences()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Add reference songs", lastFolder(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.m4a");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+        {
+            for (auto& f : fc.getResults()) session.addReference (f);
+            refLane.refresh();
+        });
+    }
+    void showVersions()
+    {
+        juce::PopupMenu m;
+        auto vs = session.versions();
+        m.addSectionHeader ("MIX VERSIONS");
+        for (int i = 0; i < vs.size(); ++i) m.addItem (100 + i, vs[i], true, vs[i] == session.currentVersion());
+        if (vs.isEmpty()) m.addItem (-1, "(none yet)", false);
+        m.addSeparator();
+        m.addItem (1, "Save this mix as a version...");
+        if (! vs.isEmpty())
+        {
+            juce::PopupMenu del;
+            for (int i = 0; i < vs.size(); ++i) del.addItem (200 + i, vs[i]);
+            m.addSubMenu ("Delete a version", del);
+        }
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&versionsBtn), [safe, vs] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (r == 1)
+            {
+                auto* w = new juce::AlertWindow ("Save a mix version", "Name this version (for example \"drier\" or \"vocal up\"):", juce::MessageBoxIconType::NoIcon);
+                w->addTextEditor ("name", "Version " + juce::String (vs.size() + 1));
+                w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int res)
+                {
+                    if (safe != nullptr && res == 1 && w->getTextEditorContents ("name").trim().isNotEmpty())
+                    { safe->session.saveVersion (w->getTextEditorContents ("name").trim()); safe->repaint(); }
+                }), true);
+                return;
+            }
+            if (r >= 200) { safe->session.deleteVersion (vs[r - 200]); safe->repaint(); return; }
+            if (r >= 100) safe->session.loadVersion (vs[r - 100]);
+        });
     }
 
     void newSession()
@@ -924,10 +1163,17 @@ private:
     View view;
     Ruler ruler;
     TracksArea area;
-    ChainPanel chainPanel;
+    DawControl control { session };
+    ReferencePlayer refPlayer { engine };
+    SidePanel side { session };
+    ChainPanel& chainPanel = side.getChain();
+    ReferenceLane refLane { session, view, refPlayer };
     juce::Viewport viewport;
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
+    juce::TextButton refBtn { "HEAR REF" }, versionsBtn { "VERSIONS" };
+    bool listeningToRef = false, mixLoudnessKnown = false;
+    double mixLoudness = -100.0;
     juce::TextButton newBtn { "NEW" }, openBtn { "OPEN" }, saveBtn { "SAVE" }, exportBtn { "EXPORT MIX" }, audioBtn { "AUDIO" },
                      toStartBtn { "|<" }, playBtn { "PLAY" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
     juce::Rectangle<int> clockArea, aiArea;

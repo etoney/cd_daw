@@ -26,6 +26,13 @@ programs and keep their own terms.
   in playback and in the exported mix.
 - **What's on each track** (Lead Vocal, Rhythm Guitar, Kick...): a first guess from the file name, changed in
   the dropdown. It tells Claude what the track should sound like.
+- **Reference lane** under the tracks: add songs you'd like the mix to sound like (never part of the mix).
+  **HEAR REF** (or R) switches between your mix and the reference from the same spot, the reference turned to
+  your mix's loudness so you compare the sound, not the volume.
+- **Claude's changes**: every change Claude makes waits in the **CLAUDE'S CHANGES** tab with its reason
+  ("upper mids are 2.5 dB short of the reference"). Keep it, or reject it: that takes back just that change.
+- **Versions**: save the mix as a version (VERSIONS menu) and switch between versions to compare by ear.
+  They're kept in the session file.
 - **Save / open** sessions (`.cdsession`), **export the mix** to a WAV (faster than real time).
 - **Audio** picks the audio interface.
 
@@ -35,6 +42,7 @@ The DAW is on Castle Danger Link (the same local connection as the Mix System pl
 MCP server in cd_mix_system, runs it directly: no Mackie surface, no menus, no waiting for bounces.
 Claude can see the whole session, add stems, move and nudge clips, set levels, pans, mutes and solos,
 build each track's chain (add, set, reorder and remove effects) and set what's on each track,
+fill the chains to move the mix toward a reference song (Overlord's `daw_fill_chains`), keep versions,
 play, export the mix in seconds and measure it, save and open sessions. Every change Claude makes is one
 undo step (Cmd/Ctrl+Z), and you watch it happen: the CLAUDE lamp over the track list is lit while Overlord
 is connected, and shows what it just did.
