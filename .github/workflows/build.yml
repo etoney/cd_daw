@@ -80,3 +80,30 @@ jobs:
         with:
           name: app-${{ runner.os }}
           path: out/*.zip
+
+  # Every push to main that passes: a GitHub release, so the Mix System installer can ship the newest Crucible.
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: app-*, path: art, merge-multiple: true }
+      - name: Release
+        run: |
+          set -e
+          ver=$(sed -nE 's/^project\([^ ]+ VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)
+          tag="crucible-v$ver-b${{ github.run_number }}"
+          ls -la art
+          {
+            echo "CDMC Crucible $ver (build ${{ github.run_number }}): Castle Danger Music Company's own DAW, built so Claude can mix in it."
+            echo; echo "macOS (universal, signed and notarized) and Windows. Free software under the GPLv3; this repository is its source."
+            echo; echo "The Castle Danger Mix System installer includes it (optional, ticked by default)."
+          } > notes.md
+          gh release create "$tag" -R "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "CDMC Crucible $ver (build ${{ github.run_number }})" --notes-file notes.md --latest art/*.zip
+
