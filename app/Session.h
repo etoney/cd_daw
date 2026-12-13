@@ -264,8 +264,8 @@ public:
             auto* track = editPtr->insertNewAudioTrack (te::TrackInsertPoint (nullptr, all.isEmpty() ? nullptr : all.getLast()), nullptr).get();
             if (track == nullptr) continue;
             track->setName (given.getFileNameWithoutExtension());
-            track->setColour (trackColour (tracks().size() - 1));
             track->state.setProperty (roleId, guessRole (given.getFileNameWithoutExtension()), nullptr);
+            track->setColour (roleColour (role (*track), tracks().size() - 1));
             if (auto* c = addClip (*track, f, start)) made.add (c);
         }
         return made;
@@ -336,7 +336,25 @@ public:
         auto r = t.state.getProperty (roleId).toString();
         return r.isNotEmpty() ? r : guessRole (t.getName());
     }
-    static void setRole (te::AudioTrack& t, const juce::String& r) { t.state.setProperty (roleId, r, &t.edit.getUndoManager()); }
+    static void setRole (te::AudioTrack& t, const juce::String& r)
+    {
+        t.state.setProperty (roleId, r, &t.edit.getUndoManager());
+        t.setColour (roleColour (r, t.getIndexInEditTrackList()));   // the colour follows what's on the track
+    }
+    /** Each kind of track has its colour: drums red, guitars blue, bass purple, vocals yellow, keys and synths green,
+        FX orange (others grey). Neighbours of one kind get slightly different shades so they can be told apart. */
+    static juce::Colour roleColour (const juce::String& r, int index)
+    {
+        juce::Colour base (0xff8e8e95);
+        if (juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" }.contains (r)) base = juce::Colour (0xffe3262b);
+        else if (r.contains ("Guitar"))                                         base = juce::Colour (0xff2f86e8);
+        else if (r == "Bass")                                                   base = juce::Colour (0xff8b5cf6);
+        else if (r.contains ("Vocal"))                                          base = juce::Colour (0xfff2c21b);
+        else if (juce::StringArray { "Keys", "Piano", "Synth", "Strings" }.contains (r)) base = juce::Colour (0xff1fb34a);
+        else if (r == "FX")                                                     base = juce::Colour (0xfff2961e);
+        const int k = juce::jmax (0, index) % 3;
+        return k == 1 ? base.brighter (0.25f) : k == 2 ? base.darker (0.25f) : base;
+    }
 
     static juce::Array<CDEffect*> chainIn (te::PluginList& list)
     {

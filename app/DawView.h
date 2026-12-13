@@ -233,6 +233,8 @@ public:
         solo.onClick = [this] { track->edit.getUndoManager().beginNewTransaction ("Solo"); Session::setSolo (*track, solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
         mute.setTooltip ("Mute"); solo.setTooltip ("Solo");
 
+        volume.setScrollWheelEnabled (false);   // scrolling over a track moves the list, never its level or pan
+        pan.setScrollWheelEnabled (false);
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
         volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 18);
         volume.setRange (-60.0, 6.0, 0.1);

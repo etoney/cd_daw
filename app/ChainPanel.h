@@ -48,6 +48,7 @@ public:
         {
             auto* s = sliders.add (new juce::Slider());
             auto& d = defs[(size_t) i];
+            s->setScrollWheelEnabled (false);   // scrolling the chain never turns a control
             s->setSliderStyle (juce::Slider::LinearHorizontal);
             s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 18);
             s->setRange (d.min, d.max, 0.0);
