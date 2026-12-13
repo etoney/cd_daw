@@ -39,14 +39,13 @@ jobs:
           t=$(find build -type f \( -name DawTests -o -name DawTests.exe \) -perm -u+x | head -1)
           [ -n "$t" ] || t=$(find build -type f -name DawTests.exe | head -1)
           "$t" "$PWD/shots"
-      - name: Claude runs the DAW (Overlord's end-to-end test, from cd_mix_system)
+      - name: Crucible's Overlord (its tests, and Claude running the DAW end to end)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          git clone --depth 1 https://github.com/etoney/CD_mix_system.git /tmp/mixsys
-          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet /tmp/mixsys/overlord pytest
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet ./overlord pytest
           t=$(find "$PWD/build" -type f -name DawTests -perm -u+x | head -1)
-          cd /tmp/mixsys/overlord && CD_DAW_TESTS="$t" /tmp/venv/bin/python -m pytest -q tests/test_daw_e2e.py -rs
+          cd overlord && CD_DAW_TESTS="$t" /tmp/venv/bin/python -m pytest -q tests -rs
       - name: Build the app
         run: cmake --build build --config Release --parallel --target Crucible
       - name: Universal, signed and notarized (macOS)
@@ -76,7 +75,8 @@ jobs:
         run: |
           ver=$(sed -nE 's/^project\([^ ]+ VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)
           app=$(find build -name "CDMC Crucible.app" -maxdepth 5 | head -1)
-          bash installer/mac/build-pkg.sh "$app" "$ver" "out/CDMC_Crucible-macOS.pkg"
+          bash installer/overlord/stage.sh macos build/overlord-stage
+          bash installer/mac/build-pkg.sh "$app" "$ver" "out/CDMC_Crucible-macOS.pkg" build/overlord-stage
           bash installer/mac/test-install.sh "out/CDMC_Crucible-macOS.pkg"
           D="CDMC_Crucible-v$ver-b${{ github.run_number }}-macOS"
           mkdir -p "/tmp/z/$D" && cp out/CDMC_Crucible-macOS.pkg "/tmp/z/$D/Install CDMC Crucible.pkg"
@@ -100,15 +100,30 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\([^ ]+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-          python installer/windows/make_iss.py out/app $ver build-win | Out-Null
+          & "$env:ProgramFiles\Git\bin\bash.exe" installer/overlord/stage.sh windows build/overlord-stage
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python installer/windows/make_iss.py out/app $ver build-win build/overlord-stage | Out-Null
+          # a Claude settings file that already has another server
+          New-Item -ItemType Directory -Force "$env:APPDATA\Claude" | Out-Null
+          Set-Content -Path "$env:APPDATA\Claude\claude_desktop_config.json" -Value '{ "mcpServers": { "other": { "command": "echo", "args": ["hi"] } }, "keepMe": true }'
+
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc build-win\crucible.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $p = Start-Process -FilePath build-win\CDMC_Crucible-Windows.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; exit 1 }
-          if (-not (Test-Path "${env:ProgramFiles}\Castle Danger Music Company\CDMC Crucible\CDMC Crucible.exe")) { Write-Host "::error::CDMC Crucible.exe isn't installed"; exit 1 }
+          $app = "${env:ProgramFiles}\Castle Danger Music Company\CDMC Crucible"
+          if (-not (Test-Path "$app\CDMC Crucible.exe")) { Write-Host "::error::CDMC Crucible.exe isn't installed"; exit 1 }
           Write-Host "installed"
+          # Crucible's Overlord: set up for this user, and connected to Claude with everything else kept
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\Overlord\bin\overlord.ps1" -Check
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Crucible's Overlord isn't ready after the install"; exit 1 }
+          $cfg = Get-Content "$env:APPDATA\Claude\claude_desktop_config.json" -Raw | ConvertFrom-Json
+          if (-not $cfg.mcpServers.crucible -or $cfg.mcpServers.crucible.command -ne "$app\Overlord\bin\uv.exe") { Write-Host "::error::Crucible isn't in the Claude settings"; Get-Content "$env:APPDATA\Claude\claude_desktop_config.json"; exit 1 }
+          if (-not $cfg.mcpServers.other -or -not $cfg.keepMe) { Write-Host "::error::the other Claude settings weren't kept"; exit 1 }
+          if (-not (Test-Path "$env:APPDATA\Claude\claude_desktop_config.json.before-crucible")) { Write-Host "::error::no copy of the Claude settings was kept"; exit 1 }
+          Write-Host "Claude settings: ok"
           $D = "CDMC_Crucible-v$ver-b${{ github.run_number }}-Windows"
           New-Item -ItemType Directory -Force "z\$D" | Out-Null
           Copy-Item build-win\CDMC_Crucible-Windows.exe "z\$D\Install CDMC Crucible.exe"

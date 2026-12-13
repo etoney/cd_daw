@@ -19,6 +19,7 @@ Updated 2026-12-13.
 - Projects: a folder per project (Audio, References, Bounces), stems copied in, a Projects screen at launch; Claude makes, lists and opens them.
 - Renamed CDMC Crucible.
 - Its own installer (macOS .pkg, Windows setup), test-installed on every build and published as a GitHub release; separate from the Mix System.
+- Its own Overlord (overlord/): the installer sets it up and connects it to the Claude app on Mac and Windows, so Claude works in Crucible without the Mix System.
 - The master: its own chain (glue compression and other mix-bus work); Claude ends every mix with its true peak at -6 dBFS, headroom for mastering.
 - The mix flow, built into Crucible: MIX (every step and pass, no approvals, ends at -6 dBFS), the user's own changes, REFINE (the user's changes locked, the rest refitted), MASTER (tone, glue and a limiter to -9 LUFS, true peak -1 dBFS; the master exported). Claude presses the same buttons through Overlord.
 - Transient shaper, 3-band multiband compressor, and phase alignment (polarity flip and sub-millisecond delay; Claude lines up mics on the same source).
@@ -61,7 +62,6 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
   and find the song's tempo so the grid lines up with it.
 
 ### Also planned
-- Crucible's installer gets its own copy of Overlord (set up and connected to Claude during the install, like the Mix System's), so Crucible works with Claude without the Mix System.
 - Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
 - Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
 - A tuner built in.

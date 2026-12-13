@@ -79,8 +79,9 @@ programs and keep their own terms.
 
 ## AI: Claude runs it
 
-Crucible is on Castle Danger Link (the same local connection as the Mix System plugins), so Overlord, the
-MCP server in cd_mix_system, runs it directly: no Mackie surface, no menus, no waiting for bounces.
+Crucible brings its own Overlord (the MCP server in `overlord/`), and its installer connects it to the Claude app,
+so Claude can work in Crucible without the Mix System. Overlord reaches Crucible over Castle Danger Link (a local
+connection): no menus, no waiting for bounces.
 Claude can see the whole session, make, list and open projects, add stems, gain stage them, move and nudge clips, set levels, pans, mutes and solos,
 build each track's chain (add, set, reorder and remove effects) and set what's on each track,
 fill the chains to move the mix toward a reference song (Overlord's `daw_fill_chains`), keep versions,
@@ -89,8 +90,9 @@ undo step (Cmd/Ctrl+Z), and you watch it happen: the CLAUDE lamp over the track 
 is connected, and shows what it just did.
 
 The commands are in `app/DawControl.h`, the link in `app/DawLink.h`, and the protocol in cd_mix_system's
-`docs/link-protocol.md`. CI runs Overlord's end-to-end test (`overlord/tests/test_daw_e2e.py`) against this
-build: Claude's side adds stems, lines them up, mixes, renders, undoes, saves and opens.
+`docs/link-protocol.md`. CI runs Overlord's tests and its end-to-end test (`overlord/tests/test_daw_e2e.py`)
+against this build (Claude's side adds stems, lines them up, mixes, renders, undoes, saves and opens), and checks
+that the installed Overlord is set up, answers as an MCP server and is in the Claude settings.
 
 ## Building
 

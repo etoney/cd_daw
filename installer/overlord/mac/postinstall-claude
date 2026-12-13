@@ -1,0 +1,13 @@
+#!/bin/bash
+# "Connect to Claude": adds Crucible's Overlord to the logged-in user's Claude app settings.
+LOG="/Library/Logs/CDMC Crucible.log"
+APP="/Library/Application Support/Castle Danger/Crucible Overlord"
+exec >>"$LOG" 2>&1
+echo "== Claude $(date)"
+[ -x "$APP/bin/crucible-overlord-mcp" ] || { echo "Overlord isn't installed: nothing to connect"; exit 0; }
+U=$(stat -f%Su /dev/console)
+if [ -z "$U" ] || [ "$U" = root ] || [ "$U" = loginwindow ]; then echo "nobody logged in: skipped"; exit 0; fi
+UH=$(dscl . -read "/Users/$U" NFSHomeDirectory | awk '{print $2}')
+launchctl asuser "$(id -u "$U")" sudo -u "$U" -H env HOME="$UH" \
+  /usr/bin/osascript -l JavaScript "$(dirname "$0")/connect-claude.js" "$APP/bin/crucible-overlord-mcp"
+exit 0

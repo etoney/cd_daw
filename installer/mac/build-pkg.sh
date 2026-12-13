@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Crucible's own installer for macOS: a .pkg that puts "CDMC Crucible.app" (already signed and notarized by
-# scripts/mac-sign.sh) in /Applications.
-#   bash installer/mac/build-pkg.sh "<path to CDMC Crucible.app>" <version> <out.pkg>
+# scripts/mac-sign.sh) in /Applications, and Crucible's own Overlord (the MCP server that lets Claude run it),
+# connected to the Claude app.
+#   bash installer/mac/build-pkg.sh "<path to CDMC Crucible.app>" <version> <out.pkg> [<staged Overlord folder>]
+# (installer/overlord/stage.sh macos makes the Overlord folder; without it the pkg has the app alone)
 # Signed with "Developer ID Installer" when MACOS_CERT_INSTALLER_P12 (+ MACOS_CERT_PASSWORD) is set, then notarized
 # with the NOTARY_* secrets. Without the installer certificate the pkg is unsigned and macOS warns before opening it.
 set -euo pipefail
-APP="$1"; VER="$2"; OUT="$3"
+APP="$1"; VER="$2"; OUT="$3"; OVER="${4:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
 B="$(mktemp -d)"; mkdir -p "$B/root/Applications" "$B/res" "$B/pkgs"
 ditto "$APP" "$B/root/Applications/CDMC Crucible.app"
@@ -16,6 +18,26 @@ pkgbuild --analyze --root "$B/root" "$B/comp.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$B/comp.plist"
 pkgbuild --root "$B/root" --component-plist "$B/comp.plist" --identifier com.castledanger.crucible.app \
          --version "$VER" --install-location / "$B/pkgs/crucible.pkg" >/dev/null
+# Crucible's Overlord: its code and a universal uv, set up for the person at the screen; then Claude's settings
+OUTLINE='<line choice="crucible"/>'; CHOICES=''; REFS=''
+if [ -n "$OVER" ]; then
+  OV=$(sed -nE 's/^version = "([^"]+)"/\1/p' "$OVER/pyproject.toml" | head -1)
+  mkdir -p "$B/root-ov/Library/Application Support/Castle Danger" "$B/scripts-ov" "$B/scripts-claude"
+  ditto "$OVER" "$B/root-ov/Library/Application Support/Castle Danger/Crucible Overlord"
+  cp "$REPO/installer/overlord/mac/postinstall-overlord" "$B/scripts-ov/postinstall"
+  cp "$REPO/installer/overlord/mac/postinstall-claude" "$B/scripts-claude/postinstall"
+  cp "$REPO/installer/overlord/mac/connect-claude.js" "$B/scripts-claude/"
+  chmod +x "$B/scripts-ov/postinstall" "$B/scripts-claude/postinstall"
+  pkgbuild --root "$B/root-ov" --scripts "$B/scripts-ov" --identifier com.castledanger.crucible.overlord \
+           --version "$OV" --install-location / "$B/pkgs/overlord.pkg" >/dev/null
+  pkgbuild --nopayload --scripts "$B/scripts-claude" --identifier com.castledanger.crucible.claude \
+           --version "$OV" "$B/pkgs/claude.pkg" >/dev/null
+  OUTLINE+='<line choice="overlord"/><line choice="claude"/>'
+  CHOICES='<choice id="overlord" title="Overlord (lets Claude mix in Crucible)" description="Crucible&apos;s own Overlord: installs its Python and libraries for you (needs the internet; without it, its first start finishes this)." start_selected="true"><pkg-ref id="com.castledanger.crucible.overlord"/></choice>
+    <choice id="claude" title="Connect to Claude" description="Adds Crucible to the Claude app&apos;s settings (a copy of them is kept first). Quit and reopen Claude afterwards." start_selected="true"><pkg-ref id="com.castledanger.crucible.claude"/></choice>'
+  REFS="<pkg-ref id=\"com.castledanger.crucible.overlord\" version=\"$OV\" onConclusion=\"none\">overlord.pkg</pkg-ref>
+    <pkg-ref id=\"com.castledanger.crucible.claude\" version=\"$OV\" onConclusion=\"none\">claude.pkg</pkg-ref>"
+fi
 cat > "$B/distribution.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
@@ -24,12 +46,14 @@ cat > "$B/distribution.xml" <<XML
     <welcome file="welcome.html" mime-type="text/html"/>
     <license file="license.txt"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>
-    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
+    <options customize="allow" require-scripts="false" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
     <domains enable_localSystem="true"/>
     <volume-check><allowed-os-versions><os-version min="11.0"/></allowed-os-versions></volume-check>
-    <choices-outline><line choice="crucible"/></choices-outline>
-    <choice id="crucible" title="CDMC Crucible" description="The DAW, in Applications."><pkg-ref id="com.castledanger.crucible.app"/></choice>
+    <choices-outline>$OUTLINE</choices-outline>
+    <choice id="crucible" title="CDMC Crucible" description="The stem processing tool, in Applications." enabled="false"><pkg-ref id="com.castledanger.crucible.app"/></choice>
+    $CHOICES
     <pkg-ref id="com.castledanger.crucible.app" version="$VER" onConclusion="none">crucible.pkg</pkg-ref>
+    $REFS
 </installer-gui-script>
 XML
 SIGN=()

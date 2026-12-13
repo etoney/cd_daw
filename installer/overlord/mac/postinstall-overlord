@@ -1,0 +1,20 @@
+#!/bin/bash
+# Overlord component: runs as root once its files are in /Library/Application Support/Castle Danger/Crucible Overlord.
+# The per-user setup runs as the person logged in at the screen.
+LOG="/Library/Logs/CDMC Crucible.log"
+APP="/Library/Application Support/Castle Danger/Crucible Overlord"
+exec >>"$LOG" 2>&1
+echo "== Crucible Overlord $(date)"
+chmod -R a+rX "$APP"; chmod +x "$APP/bin/"*
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null
+U=$(stat -f%Su /dev/console)
+if [ -z "$U" ] || [ "$U" = root ] || [ "$U" = loginwindow ]; then echo "nobody logged in: Overlord finishes its setup on its first start"; exit 0; fi
+UH=$(dscl . -read "/Users/$U" NFSHomeDirectory | awk '{print $2}')
+as_user () { launchctl asuser "$(id -u "$U")" sudo -u "$U" -H env HOME="$UH" "$@"; }
+# Python and Overlord's libraries (needs the internet; without it, the first start does this)
+if as_user "$APP/bin/crucible-overlord-mcp" --setup; then
+  as_user "$APP/bin/crucible-overlord-mcp" --check || echo "check failed: the first start tries again"
+else
+  echo "setup failed (no internet?): Overlord finishes its setup on its first start"
+fi
+exit 0
