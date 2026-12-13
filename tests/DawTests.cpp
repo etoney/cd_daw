@@ -94,8 +94,19 @@ static int serve (double seconds)
     return 0;
 }
 
+static void keepProjectsListAway()
+{   // the tests' projects never land on the real Projects screen
+    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_test_projects.xml").getFullPathName();
+   #if JUCE_WINDOWS
+    _putenv_s ("CRUCIBLE_PROJECTS_FILE", f.toRawUTF8());
+   #else
+    setenv ("CRUCIBLE_PROJECTS_FILE", f.toRawUTF8(), 1);
+   #endif
+}
+
 int main (int argc, char** argv)
 {
+    keepProjectsListAway();
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")
         return serve (argc > 2 ? juce::String (argv[2]).getDoubleValue() : 300.0);
@@ -340,7 +351,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 13, "13 effect types to choose from");
+        check (types["types"].size() == 14, "14 effect types to choose from");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -645,6 +656,124 @@ int main (int argc, char** argv)
         check (std::abs (cmp.getMatchDb (cdd::ReferencePlayer::before) - want) < 0.5f && std::abs (want) > 3.0f,
                "BEFORE is matched to the mix's loudness (" + juce::String (cmp.getMatchDb (cdd::ReferencePlayer::before), 1) + " dB)");
         o.stop();
+    }
+
+    // projects: a folder that holds everything, and the Projects screen's list
+    {
+        cdd::ProjectList::listFile().deleteFile();
+        auto enginePtr = cdd::makeEngine ("DawTestsProjects");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto pd = dir.getChildFile ("projects"); pd.createDirectory();
+        auto outside = pd.getChildFile ("elsewhere"); outside.createDirectory();
+        auto kick = writeWav (outside.getChildFile ("Kick.wav"), 2.0, 0.5);
+        auto bass = writeWav (outside.getChildFile ("Bass.wav"), 2.0, 1.0, 0.3f, 55.0);
+        auto ref = writeWav (outside.getChildFile ("Song I Like.wav"), 2.0, 0.2, 0.5f, 440.0);
+        auto where = pd.getChildFile ("My Projects");
+        auto r = ai.run ("new-project", cdd::obj ({ { "name", "Happy Pills" }, { "location", where.getFullPathName() } }));
+        auto folder = where.getChildFile ("Happy Pills");
+        check (folder.getChildFile ("Happy Pills.crucible").existsAsFile() && folder.getChildFile ("Audio").isDirectory()
+                 && folder.getChildFile ("References").isDirectory() && folder.getChildFile ("Bounces").isDirectory(),
+               "a new project makes its folder: Happy Pills/Happy Pills.crucible, Audio, References, Bounces");
+        check (r["project"].toString() == folder.getFullPathName(), "Claude sees which project is open");
+        ai.run ("add-stems", cdd::obj ({ { "paths", juce::Array<juce::var> { kick.getFullPathName(), bass.getFullPathName() } } }));
+        auto desc = ai.run ("session", {});
+        bool inside = desc["tracks"].size() == 2;
+        for (int i = 0; i < desc["tracks"].size(); ++i)
+            inside = inside && juce::File (desc["tracks"][i]["clips"][0]["file"].toString()).isAChildOf (folder.getChildFile ("Audio"));
+        check (inside && folder.getChildFile ("Audio/Kick.wav").existsAsFile() && kick.existsAsFile(),
+               "stems are copied into Audio/ and the clips play the copies (the originals stay put)");
+        check (desc["tracks"][0]["name"].toString() == "Kick", "tracks keep the stems' names");
+        ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
+        check (folder.getChildFile ("References/Song I Like.wav").existsAsFile() && s.activeReference().isAChildOf (folder),
+               "references are copied into References/");
+        auto rend = ai.run ("render", {});
+        check (juce::File (rend["path"].toString()).isAChildOf (folder.getChildFile ("Bounces")), "renders go to Bounces/");
+        ai.run ("save", {});
+
+        // the same name again gets its own folder
+        ai.run ("new-project", cdd::obj ({ { "name", "Happy Pills" }, { "location", where.getFullPathName() } }));
+        check (s.file() == where.getChildFile ("Happy Pills 2/Happy Pills 2.crucible"), "a name that's taken gets \"Happy Pills 2\"");
+
+        // stems left where they are, if asked
+        ai.run ("new-project", cdd::obj ({ { "name", "Linked" }, { "location", where.getFullPathName() }, { "copy_audio", false } }));
+        ai.run ("add-stems", cdd::obj ({ { "paths", juce::Array<juce::var> { kick.getFullPathName() } } }));
+        check (s.tracks().size() == 1 && dynamic_cast<te::WaveAudioClip*> (s.tracks()[0]->getClips()[0])->getOriginalFile() == kick
+                 && ! where.getChildFile ("Linked/Audio/Kick.wav").exists(),
+               "a project can leave the stems where they are");
+        ai.run ("save", {});
+
+        // the list
+        auto list = ai.run ("projects", {})["projects"];
+        check (list.size() == 3 && list[0]["name"].toString() == "Linked" && list[2]["name"].toString() == "Happy Pills",
+               "the Projects screen lists every project, newest first");
+        check ((int) list[2]["tracks"] == 2 && juce::File (list[2]["last_export"].toString()).existsAsFile(),
+               "with its track count and last export");
+
+        // a project folder can move
+        auto moved = pd.getChildFile ("Moved"); moved.createDirectory();
+        check (folder.moveFileTo (moved.getChildFile ("Happy Pills")), "(the project folder moves)");
+        s.open (moved.getChildFile ("Happy Pills/Happy Pills.crucible"));
+        bool found = s.tracks().size() == 2;
+        for (auto* t : s.tracks())
+            found = found && dynamic_cast<te::WaveAudioClip*> (t->getClips()[0])->getOriginalFile().isAChildOf (moved.getChildFile ("Happy Pills/Audio"))
+                          && dynamic_cast<te::WaveAudioClip*> (t->getClips()[0])->getOriginalFile().existsAsFile();
+        check (found && s.activeReference().isAChildOf (moved), "a moved project still finds its stems and references");
+        auto again = ai.run ("render", cdd::obj ({ { "bits", 32 } }));
+        check ((double) again["peak_db"] > -20.0, "and still plays them");
+
+        // open by name
+        r = ai.run ("open-project", cdd::obj ({ { "name", "linked" } }));
+        check (s.file().getFileName() == "Linked.crucible", "Claude opens a project by name");
+        bool threw = false;
+        try { ai.run ("open-project", cdd::obj ({ { "name", "Nope" } })); } catch (const cdd::CommandError&) { threw = true; }
+        check (threw, "a project that isn't on the list is refused");
+
+        // a loose session becomes a project: its stems are copied in and the clips repointed
+        ai.run ("new", {});
+        ai.run ("add-stems", cdd::obj ({ { "paths", juce::Array<juce::var> { bass.getFullPathName() } } }));
+        ai.run ("save-as-project", cdd::obj ({ { "name", "Rescued" }, { "location", where.getFullPathName() } }));
+        auto* w = dynamic_cast<te::WaveAudioClip*> (s.tracks()[0]->getClips()[0]);
+        check (s.isProject() && w->getOriginalFile() == where.getChildFile ("Rescued/Audio/Bass.wav") && bass.existsAsFile(),
+               "Save as project copies the stems in and points the clips at the copies");
+        cdd::ProjectList::listFile().deleteFile();
+    }
+
+    // gain staging: every stem reaches its chain at the same level, before any processing
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsStaging");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto gd = dir.getChildFile ("staging"); gd.createDirectory();
+        // a quiet stem and a hot one (peaks near -1 dBFS)
+        auto quiet = writeWav (gd.getChildFile ("Quiet Gtr.wav"), 4.0, -1.0, 0.05f, 220.0);
+        auto hot = writeWav (gd.getChildFile ("Hot Bass.wav"), 4.0, -1.0, 0.9f, 110.0);
+        s.addStems ({ quiet, hot });
+        auto mixOf = [&] (const char* name) { auto f = gd.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        auto before = mixOf ("before staging.wav");
+        auto r = ai.run ("gain-stage", {});
+        auto items = r["result"]["tracks"];
+        auto* qt = cdd::Session::trimOf (*s.tracks()[0]);
+        auto* ht = cdd::Session::trimOf (*s.tracks()[1]);
+        check (qt != nullptr && ht != nullptr && cdd::Session::chain (*s.tracks()[0])[0] == qt, "every track gets an input trim, first in its chain");
+        check ((double) items[0]["rms_db"] < -25 && std::abs ((double) items[0]["rms_db"] + (double) items[0]["trim_db"] + 18.0) < 0.1,
+               "the quiet stem is measured (" + items[0]["rms_db"].toString() + " dBFS) and trimmed up to -18 (" + items[0]["trim_db"].toString() + " dB)");
+        check ((double) items[1]["trim_db"] < 0 && (double) items[1]["peak_db"] + (double) items[1]["trim_db"] <= -5.95,
+               "the hot stem comes down, its peaks under -6 dBFS (" + items[1]["trim_db"].toString() + " dB)");
+        auto after = mixOf ("after staging.wav");
+        const float diff = juce::Decibels::gainToDecibels (after.buf.getRMSLevel (0, 0, after.buf.getNumSamples()))
+                         - juce::Decibels::gainToDecibels (before.buf.getRMSLevel (0, 0, before.buf.getNumSamples()));
+        const double shift = (double) r["result"]["fader_shift_db"];
+        check (std::abs (diff - shift) < 0.1, "the faders take the trims back, so the balance is the same (mix " + juce::String (diff, 2)
+                                                 + " dB, all faders " + juce::String (shift, 2) + " dB to stay under +6)");
+        check (s.changes.size() == 4 && s.changes[0].reason.contains ("dBFS"), "each trim and fader move is a change with its reason");
+        // the point: the same compressor now works the same on both
+        for (auto* t : s.tracks())
+            cdd::Session::addEffect (*t, "compressor")->set (0, -24.0f);
+        auto again = ai.run ("gain-stage", {});
+        check (s.changes.size() == 4, "staging again changes nothing when the levels are already right");
     }
 
     // de-esser and resonance suppressor

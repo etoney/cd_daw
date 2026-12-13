@@ -41,7 +41,8 @@ public:
         }
         auto& defs = f.getParamDefs();
         // MIX first, then the rest
-        std::vector<int> order { f.indexOf ("mix") };
+        std::vector<int> order;
+        if (juce::String (f.kind()) != "trim") order.push_back (f.indexOf ("mix"));   // a trim has no wet/dry
         for (int i = 0; i < (int) defs.size(); ++i) if (juce::String (defs[(size_t) i].id) != "mix") order.push_back (i);
         for (int i : order)
         {

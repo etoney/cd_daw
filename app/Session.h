@@ -4,13 +4,17 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "Effects.h"
+#include "Projects.h"
 
 namespace cdd
 {
 namespace te = tracktion;
 using namespace std::literals;
 
-inline const juce::String sessionExtension = ".cdsession";
+inline const juce::String appName = "CDMC Crucible";
+inline const juce::String sessionExtension = ".cdsession";   // a loose session (older; still opens)
+inline const juce::String projectExtension = ".crucible";    // a project: <Name>/<Name>.crucible with Audio, References, Bounces
+inline bool isSessionFile (const juce::File& f) { return f.hasFileExtension (".crucible;.cdsession"); }
 
 inline bool isAudioFile (const juce::File& f)
 {
@@ -132,20 +136,78 @@ public:
         sessionFile = f;
         current = {};
         changes.clear();
+        relocate();
         afterLoad();
+        ProjectList::add (f);
         return true;
     }
 
     bool saveAs (const juce::File& f)
     {
-        auto target = f.withFileExtension (sessionExtension);
+        auto target = f.hasFileExtension (projectExtension) ? f : f.withFileExtension (sessionExtension);
+        editPtr->editFileRetriever = [target] { return target; };
+        if (target.hasFileExtension (projectExtension))   // where it was saved, so a moved folder can be found again
+            editPtr->state.setProperty (savedFolderId, target.getParentDirectory().getFullPathName(), nullptr);
         editPtr->flushState();
         auto xml = editPtr->state.createXml();
         if (xml == nullptr || ! xml->writeTo (target)) return false;
         sessionFile = target;
+        ProjectList::add (target);
         return true;
     }
     bool save() { return sessionFile != juce::File() && saveAs (sessionFile); }
+
+    //==============================================================================
+    // Projects: a folder that holds everything. <Name>/<Name>.crucible, Audio/ (the stems, copied in),
+    // References/, Bounces/ (exports and Claude's renders).
+    static inline const juce::Identifier copyAudioId { "cdCopyAudio" };
+    bool isProject() const { return sessionFile.hasFileExtension (projectExtension); }
+    juce::File projectFolder() const { return isProject() ? sessionFile.getParentDirectory() : juce::File(); }
+    juce::File bouncesFolder() const { auto d = projectFolder(); if (d == juce::File()) return {}; d = d.getChildFile ("Bounces"); d.createDirectory(); return d; }
+    bool copiesAudio() const { return (bool) editPtr->state.getProperty (copyAudioId, true); }
+
+    /** Makes <location>/<name>/ (or "<name> 2" if that's taken) with its folders and an empty session in it. */
+    bool newProject (const juce::File& location, const juce::String& name, bool copyAudio = true)
+    {
+        auto folder = makeProjectFolder (location, name);
+        if (folder == juce::File()) return false;
+        newSession();
+        editPtr->state.setProperty (copyAudioId, copyAudio, nullptr);
+        return saveAs (folder.getChildFile (folder.getFileName() + projectExtension));
+    }
+    /** Turns this session into a project: copies its stems and references in and points the clips at the copies. */
+    bool saveAsProject (const juce::File& location, const juce::String& name)
+    {
+        auto folder = makeProjectFolder (location, name);
+        if (folder == juce::File()) return false;
+        auto target = folder.getChildFile (folder.getFileName() + projectExtension);
+        editPtr->editFileRetriever = [target] { return target; };
+        sessionFile = target;
+        editPtr->state.setProperty (copyAudioId, true, nullptr);
+        for (auto* t : tracks())
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    auto src = w->getOriginalFile();
+                    auto copy = bringIn (src, "Audio");
+                    if (copy != src) w->getSourceFileReference().setToFile (copy, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
+                }
+        auto refs = editPtr->state.getChildWithName (refsId);
+        for (auto r : refs) r.setProperty (fileId, storedPath (bringIn (resolve (r[fileId].toString()), "References")), nullptr);
+        return saveAs (target);
+    }
+    /** A file headed into the project: copied into its folder (once) when this is a project that copies audio. */
+    juce::File bringIn (const juce::File& f, const juce::String& sub)
+    {
+        if (! isProject() || ! copiesAudio() || ! f.existsAsFile()) return f;
+        auto dir = projectFolder().getChildFile (sub);
+        if (f.isAChildOf (projectFolder())) return f;
+        dir.createDirectory();
+        auto same = dir.getChildFile (f.getFileName());
+        if (same.existsAsFile() && same.getSize() == f.getSize()) return same;   // already brought in
+        auto dest = dir.getNonexistentChildFile (f.getFileNameWithoutExtension(), f.getFileExtension(), false);
+        return f.copyFileTo (dest) ? dest : f;
+    }
 
     //==============================================================================
     juce::Array<te::AudioTrack*> tracks() const { return te::getAudioTracks (*editPtr); }
@@ -154,28 +216,30 @@ public:
     juce::Array<te::WaveAudioClip*> addStems (const juce::Array<juce::File>& files, te::TimePosition start = 0s)
     {
         juce::Array<te::WaveAudioClip*> made;
-        for (auto& f : files)
+        for (auto& given : files)
         {
-            te::AudioFile af (engine, f);
-            if (! af.isValid()) continue;
+            te::AudioFile check (engine, given);
+            if (! check.isValid()) continue;
+            auto f = bringIn (given, "Audio");
             auto all = tracks();
             auto* track = editPtr->insertNewAudioTrack (te::TrackInsertPoint (nullptr, all.isEmpty() ? nullptr : all.getLast()), nullptr).get();
             if (track == nullptr) continue;
-            track->setName (f.getFileNameWithoutExtension());
+            track->setName (given.getFileNameWithoutExtension());
             track->setColour (trackColour (tracks().size() - 1));
-            track->state.setProperty (roleId, guessRole (f.getFileNameWithoutExtension()), nullptr);
+            track->state.setProperty (roleId, guessRole (given.getFileNameWithoutExtension()), nullptr);
             if (auto* c = addClip (*track, f, start)) made.add (c);
         }
         return made;
     }
 
     /** One file onto an existing track at a time. */
-    te::WaveAudioClip* addClip (te::AudioTrack& track, const juce::File& f, te::TimePosition start)
+    te::WaveAudioClip* addClip (te::AudioTrack& track, const juce::File& given, te::TimePosition start)
     {
+        auto f = bringIn (given, "Audio");
         te::AudioFile af (engine, f);
         if (! af.isValid()) return nullptr;
         auto len = te::TimeDuration::fromSeconds (af.getLength());
-        auto clip = track.insertWaveClip (f.getFileNameWithoutExtension(), f, { { start, start + len }, {} }, false);
+        auto clip = track.insertWaveClip (given.getFileNameWithoutExtension(), f, { { start, start + len }, {} }, false);
         return clip.get();
     }
 
@@ -331,6 +395,51 @@ public:
     }
 
     //==============================================================================
+    /** How loud a track's stems are as printed: RMS over the parts that play (silence left out) and the peak, in dBFS. */
+    struct StemLevel { double rmsDb = -100, peakDb = -100; bool ok = false; };
+    static StemLevel stemLevel (te::AudioTrack& t)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        double activeSum = 0; juce::int64 activeN = 0; float peak = 0;
+        for (auto* c : t.getClips())
+            if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (w->getOriginalFile()) })
+                {
+                    auto pos = c->getPosition();
+                    const auto from = (juce::int64) std::llround (pos.getOffset().inSeconds() * rd->sampleRate);
+                    const auto len = juce::jmin ((juce::int64) std::llround (pos.getLength().inSeconds() * rd->sampleRate), rd->lengthInSamples - from);
+                    const int block = juce::jmax (1, (int) (rd->sampleRate * 0.1));   // 100 ms
+                    const int chans = (int) juce::jmin (2u, rd->numChannels);
+                    juce::AudioBuffer<float> b ((int) rd->numChannels, block);
+                    for (juce::int64 p = 0; p < len; p += block)
+                    {
+                        const int n = (int) juce::jmin ((juce::int64) block, len - p);
+                        rd->read (&b, 0, n, from + p, true, true);
+                        double ms = 0;
+                        for (int ch = 0; ch < chans; ++ch)
+                        {
+                            auto* d = b.getReadPointer (ch);
+                            for (int i = 0; i < n; ++i) { ms += (double) d[i] * d[i]; peak = juce::jmax (peak, std::abs (d[i])); }
+                        }
+                        ms /= (double) (n * chans);
+                        if (ms > 1.0e-6) { activeSum += ms * n; activeN += n; }   // quieter than -60 dBFS counts as silence
+                    }
+                }
+        StemLevel l;
+        if (activeN == 0) return l;
+        l.ok = true;
+        l.rmsDb = 10.0 * std::log10 (activeSum / (double) activeN);
+        l.peakDb = juce::Decibels::gainToDecibels (peak, -100.0f);
+        return l;
+    }
+    /** The track's input trim, if it has one (always first in the chain). */
+    static CDEffect* trimOf (te::AudioTrack& t)
+    {
+        for (auto* fx : chain (t)) if (juce::String (fx->kind()) == "trim") return fx;
+        return nullptr;
+    }
+
+    //==============================================================================
     /** Renders the whole session as you'd hear it (faders, pans, mutes and solos) to a WAV. Blocking.
         24-bit by default; 32 gives float, which never clips. */
     bool renderMix (const juce::File& out, int bitDepth = 24)
@@ -374,22 +483,23 @@ public:
     juce::Array<juce::File> references()
     {
         juce::Array<juce::File> out;
-        for (auto r : editPtr->state.getChildWithName (refsId)) out.add (juce::File (r[fileId].toString()));
+        for (auto r : editPtr->state.getChildWithName (refsId)) out.add (resolve (r[fileId].toString()));
         return out;
     }
     juce::File activeReference()
     {
         auto refs = editPtr->state.getChildWithName (refsId);
-        for (auto r : refs) if ((bool) r[activeId]) return juce::File (r[fileId].toString());
-        return refs.getNumChildren() > 0 ? juce::File (refs.getChild (0)[fileId].toString()) : juce::File();
+        for (auto r : refs) if ((bool) r[activeId]) return resolve (r[fileId].toString());
+        return refs.getNumChildren() > 0 ? resolve (refs.getChild (0)[fileId].toString()) : juce::File();
     }
-    bool addReference (const juce::File& f)
+    bool addReference (const juce::File& given)
     {
-        if (! isAudioFile (f) || ! f.existsAsFile()) return false;
+        if (! isAudioFile (given) || ! given.existsAsFile()) return false;
+        auto f = bringIn (given, "References");
         auto refs = editPtr->state.getOrCreateChildWithName (refsId, nullptr);
-        for (auto r : refs) if (juce::File (r[fileId].toString()) == f) { setActiveReference (f); return true; }
+        for (auto r : refs) if (resolve (r[fileId].toString()) == f) { setActiveReference (f); return true; }
         juce::ValueTree r (refId);
-        r.setProperty (fileId, f.getFullPathName(), nullptr);
+        r.setProperty (fileId, storedPath (f), nullptr);
         refs.appendChild (r, nullptr);
         setActiveReference (f);
         return true;
@@ -398,11 +508,11 @@ public:
     {
         auto refs = editPtr->state.getChildWithName (refsId);
         for (int i = refs.getNumChildren(); --i >= 0;)
-            if (juce::File (refs.getChild (i)[fileId].toString()) == f) refs.removeChild (i, nullptr);
+            if (resolve (refs.getChild (i)[fileId].toString()) == f) refs.removeChild (i, nullptr);
     }
     void setActiveReference (const juce::File& f)
     {
-        for (auto r : editPtr->state.getChildWithName (refsId)) r.setProperty (activeId, juce::File (r[fileId].toString()) == f, nullptr);
+        for (auto r : editPtr->state.getChildWithName (refsId)) r.setProperty (activeId, resolve (r[fileId].toString()) == f, nullptr);
     }
 
     //==============================================================================
@@ -499,6 +609,46 @@ private:
         editPtr->playInStopEnabled = true;
         editPtr->getTransport().ensureContextAllocated();
         if (onEditChanged) onEditChanged();
+    }
+
+    static inline const juce::Identifier savedFolderId { "cdProjectFolder" };
+    /** A project opened from somewhere else than it was saved (the folder moved): its stems move with it. */
+    void relocate()
+    {
+        if (! isProject()) return;
+        const juce::File was (editPtr->state[savedFolderId].toString()), now = projectFolder();
+        if (was == juce::File() || was == now) return;
+        for (auto* t : tracks())
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                {
+                    auto src = juce::File (w->getSourceFileReference().source.get());
+                    if (src.isAChildOf (was))
+                        w->getSourceFileReference().setToFile (now.getChildFile (src.getRelativePathFrom (was)), te::SourceFileReference::PathStyle::alwaysAbsolute, false);
+                }
+        editPtr->state.setProperty (savedFolderId, now.getFullPathName(), nullptr);
+        editPtr->getUndoManager().clearUndoHistory();
+    }
+    /** A path kept in the session: relative inside a project, absolute otherwise. */
+    juce::String storedPath (const juce::File& f) const
+    {
+        return isProject() && f.isAChildOf (projectFolder()) ? f.getRelativePathFrom (projectFolder()) : f.getFullPathName();
+    }
+    juce::File resolve (const juce::String& p) const
+    {
+        if (juce::File::isAbsolutePath (p)) return juce::File (p);
+        return projectFolder() != juce::File() ? projectFolder().getChildFile (p) : juce::File::getCurrentWorkingDirectory().getChildFile (p);
+    }
+    static juce::File makeProjectFolder (const juce::File& location, const juce::String& name)
+    {
+        auto clean = juce::File::createLegalFileName (name.trim());
+        if (clean.isEmpty()) clean = "Untitled";
+        if (! location.createDirectory()) return {};
+        auto folder = location.getChildFile (clean);
+        for (int n = 2; folder.exists(); ++n) folder = location.getChildFile (clean + " " + juce::String (n));
+        if (! folder.createDirectory()) return {};
+        for (auto sub : { "Audio", "References", "Bounces" }) folder.getChildFile (sub).createDirectory();
+        return folder;
     }
 
     std::unique_ptr<te::Edit> loadState (const juce::ValueTree& state)

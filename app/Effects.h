@@ -435,6 +435,32 @@ private:
     }
 };
 
+/** The input trim: the first thing on every track. Claude sets it so each stem reaches its chain at the same
+    healthy level (gain staging), so compressors and the other level-driven effects respond as they're set. */
+class TrimEffect : public CDEffect
+{
+public:
+    explicit TrimEffect (te::PluginCreationInfo i) : CDEffect (i, { { "gain_db", "Trim", -24, 24, 0, "dB" } }, 1.0f) {}
+    CDD_EFFECT (TrimEffect, "cdTrim", "Input Trim", "trim")
+private:
+    float g = 1.0f;
+    void prepare (const juce::dsp::ProcessSpec&) override { g = juce::Decibels::decibelsToGain (p ("gain_db")); }
+    void resetState() override {}
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float to = juce::Decibels::decibelsToGain (p ("gain_db"));
+        const int n = (int) blk.getNumSamples();
+        const float step = (to - g) / (float) juce::jmax (1, n);   // a change glides over one block, no click
+        for (size_t ch = 0; ch < blk.getNumChannels(); ++ch)
+        {
+            auto* d = blk.getChannelPointer (ch);
+            float gg = g;
+            for (int i = 0; i < n; ++i) { gg += step; d[i] *= gg; }
+        }
+        g = to;
+    }
+};
+
 class SaturationEffect : public CDEffect
 {
 public:
@@ -812,6 +838,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "chorus", "Chorus", ChorusEffect::xmlTypeName }, { "flanger", "Flanger", FlangerEffect::xmlTypeName },
         { "phaser", "Phaser", PhaserEffect::xmlTypeName },
         { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName },
+        { "trim", "Input Trim", TrimEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName } };
     return t;
 }
@@ -831,6 +858,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<DynamicEqEffect>();
     pm.createBuiltInType<DuckerEffect>();
     pm.createBuiltInType<DeEsserEffect>();
+    pm.createBuiltInType<TrimEffect>();
     pm.createBuiltInType<ResonanceEffect>();
 }
 

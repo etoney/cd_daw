@@ -26,7 +26,8 @@ public:
         return { "session", "new", "open", "save", "add-stems", "add-clip", "move-clip", "nudge-clip", "clip-to-track",
                  "delete-clip", "delete-track", "set-track", "transport", "render", "undo", "redo", "batch",
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
-                 "changes", "keep", "reject", "references", "versions" };
+                 "changes", "keep", "reject", "references", "versions",
+                 "projects", "new-project", "open-project", "save-as-project", "gain-stage" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -46,6 +47,34 @@ public:
         if (command == "transport") return transport (args);
         if (command == "render")    return render (args);
         if (command == "new")       { session.newSession(); return describe(); }
+        if (command == "projects")
+        {
+            juce::Array<juce::var> list;
+            for (auto& e : ProjectList::entries())
+                list.add (obj ({ { "name", e.name }, { "path", e.file.getFullPathName() }, { "missing", e.missing },
+                                 { "modified", e.missing ? juce::String() : e.modified.toISO8601 (true) }, { "tracks", e.tracks },
+                                 { "last_export", e.lastExport.getFullPathName() } }));
+            return obj ({ { "projects", list }, { "default_location", ProjectList::defaultLocation().getFullPathName() } });
+        }
+        if (command == "new-project" || command == "save-as-project")
+        {
+            const auto name = args.getProperty ("name", "").toString().trim();
+            if (name.isEmpty()) throw CommandError ("give the project a name");
+            const auto loc = args.getProperty ("location", "").toString();
+            const auto where = loc.isNotEmpty() ? absolute (loc) : ProjectList::defaultLocation();
+            const bool ok = command == "new-project" ? session.newProject (where, name, (bool) args.getProperty ("copy_audio", true))
+                                                     : session.saveAsProject (where, name);
+            if (! ok) throw CommandError ("couldn't make the project folder in " + where.getFullPathName().toStdString());
+            ProjectList::setLastLocation (where);
+            return describe();
+        }
+        if (command == "open-project")
+        {
+            const auto which = args.getProperty ("name", args.getProperty ("path", "")).toString();
+            auto f = ProjectList::find (which);
+            if (f == juce::File() || ! session.open (f)) throw CommandError ("no project called \"" + which.toStdString() + "\" (see projects)");
+            return describe();
+        }
         if (command == "open")
         {
             auto f = fileArg (args, "path");
@@ -74,12 +103,87 @@ public:
             {
                 const auto c = st.getProperty ("command", "").toString();
                 if (c == "batch" || c == "undo" || c == "redo") throw CommandError ("batch can't contain " + c.toStdString());
+                if (c == "gain-stage") { results.add (gainStage (st)); continue; }
                 results.add (recorded (c, st, args.getProperty ("reason", "").toString()));
             }
             return obj ({ { "results", results }, { "session", describe() } });
         }
+        if (command == "gain-stage") { auto g = gainStage (args); return obj ({ { "result", g }, { "session", describe() } }); }
         auto r = recorded (command, args, {});
         return obj ({ { "result", r }, { "session", describe() } });
+    }
+
+    /** Gain staging: each stem's input trim set so it reaches its chain at `target_db` (RMS of the parts that play,
+        default -18 dBFS) with peaks no higher than `peak_ceiling_db` (default -6). With keep_balance (default) each
+        fader moves the other way, so what you hear stays balanced while the effects see even levels.
+        Each trim is its own change in CLAUDE'S CHANGES, with its reason. */
+    juce::var gainStage (const juce::var& a)
+    {
+        const double target = (double) a.getProperty ("target_db", -18.0), ceiling = (double) a.getProperty ("peak_ceiling_db", -6.0);
+        const bool keep = (bool) a.getProperty ("keep_balance", true);
+        juce::Array<te::AudioTrack*> which;
+        if (auto* names = a.getProperty ("tracks", {}).getArray())
+            for (auto& n : *names) which.add (&track (obj ({ { "track", n } })));
+        else which = session.tracks();
+        struct Plan { te::AudioTrack* t; Session::StemLevel lvl; double trim, was; bool capped; CDEffect* existing; };
+        std::vector<Plan> plans;
+        juce::Array<juce::var> staged;
+        for (auto* t : which)
+        {
+            const auto lvl = Session::stemLevel (*t);
+            if (! lvl.ok) continue;
+            double trim = target - lvl.rmsDb;
+            const bool capped = lvl.peakDb + trim > ceiling;
+            if (capped) trim = ceiling - lvl.peakDb;
+            trim = juce::jlimit (-24.0, 24.0, std::round (trim * 10.0) / 10.0);
+            auto* existing = Session::trimOf (*t);
+            const double was = existing != nullptr ? existing->stored (existing->indexOf ("gain_db")) : 0.0;
+            plans.push_back ({ t, lvl, trim, was, capped, existing });
+            staged.add (obj ({ { "track", t->getName() }, { "rms_db", round3 (lvl.rmsDb) }, { "peak_db", round3 (lvl.peakDb) },
+                               { "trim_db", trim }, { "was_db", round3 (was) } }));
+        }
+        // the faders take the trims back; if one would go past its top (+6 dB), every fader comes down by
+        // the same amount instead, so the balance holds (the whole mix is a little quieter, nothing else changes)
+        double shift = 0;
+        if (keep)
+        {
+            const double top = 6.0;
+            double highest = -1000;
+            for (auto* t : session.tracks())
+            {
+                double v = Session::volumeDb (*t);
+                for (auto& p : plans) if (p.t == t) v -= p.trim - p.was;
+                highest = juce::jmax (highest, v);
+            }
+            if (highest > top) shift = top - highest;
+        }
+        for (auto& p : plans)
+        {
+            const double delta = p.trim - p.was;
+            if (std::abs (delta) < 0.1 && p.existing != nullptr) continue;
+            auto* t = p.t;
+            juce::String reason = t->getName() + " averages " + juce::String (p.lvl.rmsDb, 1) + " dBFS (peaks " + juce::String (p.lvl.peakDb, 1)
+                                  + "); a trim of " + (p.trim >= 0 ? "+" : "") + juce::String (p.trim, 1) + " dB brings it to "
+                                  + juce::String (p.lvl.rmsDb + p.trim, 1) + " dBFS before its effects, so the compressor and the other level-driven effects respond as they're set";
+            if (p.capped) reason << " (held to keep its peaks under " << juce::String (ceiling, 0) << " dBFS)";
+            const auto id = t->itemID.toString();
+            if (p.existing == nullptr)
+                recorded ("add-effect", obj ({ { "track", id }, { "type", "trim" }, { "position", 1 }, { "settings", obj ({ { "gain_db", p.trim } }) }, { "reason", reason } }), {});
+            else
+                recorded ("set-effect", obj ({ { "track", id }, { "effect", p.existing->itemID.toString() }, { "settings", obj ({ { "gain_db", p.trim } }) }, { "reason", reason } }), {});
+        }
+        if (keep)
+            for (auto* t : session.tracks())
+            {
+                double move = shift;
+                for (auto& p : plans) if (p.t == t) move -= p.trim - p.was;
+                if (std::abs (move) < 0.05) continue;
+                recorded ("set-track", obj ({ { "track", t->itemID.toString() }, { "change_db", move },
+                                             { "reason", shift != 0 ? "The faders take back the trims (all " + juce::String (-shift, 1)
+                                                                        + " dB lower so none goes past its top), so " + t->getName() + " sits where it was in the mix"
+                                                                    : "The fader takes back the trim, so " + t->getName() + " sits where it was in the mix" } }), {});
+            }
+        return obj ({ { "target_db", target }, { "peak_ceiling_db", ceiling }, { "keep_balance", keep }, { "fader_shift_db", round3 (shift) }, { "tracks", staged } });
     }
 
     //==============================================================================
@@ -106,12 +210,13 @@ public:
                            { "mute", t->isMuted (false) }, { "solo", t->isSolo (false) },
                            { "heard", ! t->isMuted (false) && (! anySolo || t->isSolo (false)) },
                            { "role", Session::role (*t) },
+                           { "trim_db", [t] { auto* tr = Session::trimOf (*t); return tr != nullptr ? juce::var (round3 (tr->stored (tr->indexOf ("gain_db")))) : juce::var(); }() },
                            { "chain", describeChain (*t) },
                            { "clips", cl } }));
         }
         auto& tp = session.transport();
-        return obj ({ { "app", "Castle Danger DAW" }, { "version", CD_DAW_VERSION },
-                      { "file", session.file().getFullPathName() }, { "saved", ! session.edit().hasChangedSinceSaved() },
+        return obj ({ { "app", appName }, { "version", CD_DAW_VERSION },
+                      { "file", session.file().getFullPathName() }, { "project", session.projectFolder().getFullPathName() }, { "saved", ! session.edit().hasChangedSinceSaved() },
                       { "length", round3 (session.length().inSeconds()) },
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
@@ -515,7 +620,8 @@ private:
         if (a.getProperty ("path", "").toString().isNotEmpty()) out = absolute (a["path"].toString()).withFileExtension (".wav");
         else
         {
-            auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Overlord").getChildFile ("Bounces");
+            auto dir = session.isProject() ? session.bouncesFolder()   // a project keeps its renders in Bounces/
+                                           : juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Overlord").getChildFile ("Bounces");
             dir.createDirectory();
             auto base = session.file() != juce::File() ? session.file().getFileNameWithoutExtension() : juce::String ("Mix");
             out = dir.getNonexistentChildFile (base + " " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S"), ".wav", false);
