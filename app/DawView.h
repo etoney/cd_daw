@@ -573,7 +573,7 @@ public:
         else
         {
             g.setColour (neo::textFaint); g.setFont (neo::font (12.0f));
-            g.drawText ("Add a song you'd like your mix to sound like. Press R (or HEAR REF) to switch between it and your mix, matched in loudness.",
+            g.drawText ("Add a song you'd like your mix to sound like. Hold REF (or R) to hear it in place of your mix, matched in loudness.",
                         lane.reduced (12, 0), juce::Justification::centredLeft, true);
         }
         g.restoreState();
@@ -611,6 +611,22 @@ private:
 };
 
 //==============================================================================
+/** A button that's on only while it's held down. */
+class HoldButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+    std::function<void (bool)> onHold;
+    void buttonStateChanged() override
+    {
+        juce::TextButton::buttonStateChanged();
+        const bool down = isDown();
+        if (down != wasDown) { wasDown = down; if (onHold) onHold (down); }
+    }
+private:
+    bool wasDown = false;
+};
+
 class DawView : public juce::Component,
                 public juce::FileDragAndDropTarget,
                 private juce::Timer,
@@ -672,18 +688,17 @@ public:
         };
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
-        refLane.onChanged = [this] { compareReady = false; if (comparing) stopCompare (false); };
-        for (auto* b : { &beforeBtn, &afterBtn, &refBtn, &versionsBtn }) addAndMakeVisible (*b);
+        refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); };
+        for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn, (juce::Component*) &versionsBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
-        afterBtn.setColour (juce::TextButton::buttonOnColourId, neo::teal.withAlpha (0.55f));
+        beforeBtn.setColour (juce::TextButton::buttonDown, neo::amber.withAlpha (0.55f));
         refBtn.setColour (juce::TextButton::buttonOnColourId, neo::magenta.withAlpha (0.55f));
-        beforeBtn.setTooltip ("BEFORE: the stems as they came in (no effects, every level at 0 dB, centred), matched in loudness. "
-                              "Switching is instant. B flips between BEFORE and AFTER; click again (or Esc) to go back to working.");
-        afterBtn.setTooltip ("AFTER: the mix, from the same spot. B flips between BEFORE and AFTER.");
-        refBtn.setTooltip ("REF: the reference song from the same spot, matched in loudness (R).");
-        beforeBtn.onClick = [this] { compareButton (ReferencePlayer::before); };
-        afterBtn.onClick = [this] { compareButton (ReferencePlayer::after); };
-        refBtn.onClick = [this] { compareButton (ReferencePlayer::reference); };
+        refBtn.setColour (juce::TextButton::buttonDown, neo::magenta.withAlpha (0.55f));
+        beforeBtn.setTooltip ("Hold to hear BEFORE: the stems as they came in (no effects, every level at 0 dB, centred), "
+                              "matched to the mix's loudness. Let go to hear the mix again. Hold B does the same.");
+        refBtn.setTooltip ("Hold to hear the reference song from the same spot, matched in loudness. Let go to hear the mix again. Hold R does the same.");
+        beforeBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::before, 0); else holdEnd (0); };
+        refBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::reference, 0); else holdEnd (0); };
         versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
         versionsBtn.onClick = [this] { showVersions(); };
 
@@ -720,13 +735,14 @@ public:
         neo::drawWell (g, clock, 6.0f);
         g.setColour (session.transport().isPlaying() ? neo::teal : neo::text);
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::bold)));
-        g.drawText (preparing ? juce::String ("PREPARING...") : timeString (session.transport().getPosition().inSeconds()), clockArea, juce::Justification::centred);
-        if (comparing && ! preparing)
+        g.drawText (timeString (session.transport().getPosition().inSeconds()), clockArea, juce::Justification::centred);
+        const auto w = refPlayer.hearing();
+        const bool waiting = heldWhich == ReferencePlayer::before && w != ReferencePlayer::before;
+        if (w != ReferencePlayer::live || waiting)
         {   // what you're hearing, under the clock
             g.setFont (neo::caps (8.5f));
-            const auto w = refPlayer.hearing();
-            g.setColour (w == ReferencePlayer::before ? neo::amber : w == ReferencePlayer::after ? neo::teal : neo::magenta);
-            g.drawText (w == ReferencePlayer::before ? "HEARING BEFORE" : w == ReferencePlayer::after ? "HEARING AFTER" : "HEARING THE REFERENCE",
+            g.setColour (w == ReferencePlayer::reference ? neo::magenta : neo::amber);
+            g.drawText (waiting ? "BEFORE IS STILL BEING MADE" : w == ReferencePlayer::before ? "HEARING BEFORE" : "HEARING THE REFERENCE",
                         clockArea.withTrimmedTop (clockArea.getHeight() - 11), juce::Justification::centred);
         }
 
@@ -784,8 +800,6 @@ public:
         top.removeFromRight (6);
         refBtn.setBounds (top.removeFromRight (50));
         top.removeFromRight (3);
-        afterBtn.setBounds (top.removeFromRight (62));
-        top.removeFromRight (3);
         beforeBtn.setBounds (top.removeFromRight (68));
         top.removeFromRight (10);
         clockArea = top.removeFromRight (124);
@@ -831,13 +845,15 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
-        if (k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') { compareButton (ReferencePlayer::reference); return true; }
-        if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B')
+        if (k.getModifiers().isCommandDown() == false)
         {
-            compareButton (comparing && refPlayer.hearing() == ReferencePlayer::before ? ReferencePlayer::after : ReferencePlayer::before);
-            return true;
+            const auto c = juce::CharacterFunctions::toUpperCase (k.getTextCharacter());
+            if (c == 'B' || c == 'R')
+            {   // held keys repeat: only the first press counts
+                if (heldKey == 0) holdStart (c == 'B' ? ReferencePlayer::before : ReferencePlayer::reference, k.getKeyCode());
+                return true;
+            }
         }
-        if (k == juce::KeyPress::escapeKey && comparing) { stopCompare (true); return true; }
         if (k == juce::KeyPress::homeKey || k == juce::KeyPress::returnKey) { session.transport().setPosition (0s); repaintAll(); return true; }
         if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveSession (false); return true; }
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { session.undo(); needsRefresh = true; return true; }
@@ -897,6 +913,13 @@ public:
         repaintAll();
     }
 
+    bool keyStateChanged (bool isKeyDown) override
+    {
+        if (! isKeyDown && heldKey != 0 && ! juce::KeyPress::isKeyCurrentlyDown (heldKey)) { holdEnd (heldKey); return true; }
+        return false;
+    }
+    void focusLost (FocusChangeType) override { if (heldKey != 0) holdEnd (heldKey); }
+
 private:
     void detach()
     {
@@ -904,7 +927,7 @@ private:
         watched = {};
         view.selected = nullptr;
         view.selectedTrack = nullptr;
-        if (comparing) stopCompare (false);
+        holdEnd (-1);
         chainPanel.showTrack (nullptr);
         area.clear();
     }
@@ -914,16 +937,17 @@ private:
         watched = session.edit().state;
         watched.addListener (this);
         view.selected = nullptr;
-        compareReady = false;
+        beforeDirty = true;
+        refPlayer.setReference (session.activeReference());
         refLane.refresh();
         side.refreshChanges();
         rebuild();
     }
     // a clip or track added, moved or removed anywhere (also by undo): the lanes follow
     void valueTreeChanged() override {}
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { triggerRebuild(); compareReady = false; }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { triggerRebuild(); compareReady = false; }
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { needsRefresh = true; compareReady = false; }
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { triggerRebuild(); beforeDirty = true; }
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { triggerRebuild(); beforeDirty = true; }
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { needsRefresh = true; beforeDirty = true; }
     void triggerRebuild() { needsRebuild = true; }
 
     void timerCallback() override
@@ -933,9 +957,12 @@ private:
         if (activityUntil > 0 && juce::Time::getMillisecondCounter() > activityUntil) { activityUntil = 0; repaint(); }
         const bool ai = aiNearby && aiNearby();
         if (ai != aiShown) { aiShown = ai; repaint(); }
-        if (comparing) session.transport().setPosition (te::TimePosition::fromSeconds (refPlayer.getPosition()));   // the playhead follows the comparison
-        playBtn.setButtonText ((comparing ? refPlayer.isPlaying() : session.transport().isPlaying()) ? "STOP" : "PLAY");
-        if (session.transport().isPlaying() || (comparing && refPlayer.isPlaying()))
+        if (beforeDirty) { beforeDirty = false; refPlayer.sessionChanged (session); }   // remade only if the clips changed
+        refPlayer.follow (session.transport().isPlaying(), session.transport().getPosition().inSeconds());
+        if (heldWhich == ReferencePlayer::before && refPlayer.hearing() == ReferencePlayer::live && refPlayer.beforeReady())
+            refPlayer.hold (ReferencePlayer::before);   // it was still being made when you pressed
+        playBtn.setButtonText (session.transport().isPlaying() ? "STOP" : "PLAY");
+        if (session.transport().isPlaying())
         {   // keep the playhead in view
             const double pos = session.transport().getPosition().inSeconds();
             const double vis = lanesWidth() / view.pps;
@@ -1003,80 +1030,40 @@ private:
 
     void togglePlay()
     {
-        if (comparing)
-        {
-            if (refPlayer.isPlaying()) refPlayer.stop(); else refPlayer.play (refPlayer.getPosition());
-            return;
-        }
+        startedByHold = false;   // play/stop now belongs to you
         auto& tr = session.transport();
         if (tr.isPlaying()) tr.stop (false, false);
         else tr.play (false);
     }
 
-    /** BEFORE / AFTER / REF: the first press gets the three ready (a few seconds, once per change to the mix);
-        after that every switch is instant. Pressing the one you're hearing goes back to working. */
-    void compareButton (ReferencePlayer::Which w)
+    /** Hold BEFORE or REF: you hear it from the playhead, in step, until you let go. If nothing was
+        playing, holding plays and letting go stops. `key` is the held key's code (0 for the mouse). */
+    void holdStart (ReferencePlayer::Which w, int key)
     {
-        if (comparing && refPlayer.hearing() == w) { stopCompare (true); updateCompareButtons(); return; }
-        if (w == ReferencePlayer::reference && ! session.activeReference().existsAsFile()) { updateCompareButtons(); browseReferences(); return; }
-        if (session.tracks().isEmpty()) { updateCompareButtons(); return; }
-        if (! comparing)
-        {
-            auto& tr = session.transport();
-            const bool wasPlaying = tr.isPlaying();
-            const double pos = tr.getPosition().inSeconds();
-            tr.stop (false, false);
-            if (! compareReady && ! prepareCompare()) { updateCompareButtons(); return; }
-            refPlayer.hear (w);
-            comparing = true;
-            if (wasPlaying) refPlayer.play (pos); else refPlayer.setPosition (pos);
-        }
-        else
-        {
-            if (w == ReferencePlayer::reference && ! refPlayer.has (ReferencePlayer::reference)) { compareReady = false; stopCompare (true); compareButton (w); return; }
-            refPlayer.hear (w);   // instant
-        }
-        refLane.listening = comparing && w == ReferencePlayer::reference;
-        updateCompareButtons();
+        if (w == ReferencePlayer::reference && ! session.activeReference().existsAsFile()) { browseReferences(); return; }
+        if (session.tracks().isEmpty()) return;
+        heldKey = key; heldWhich = w;
+        auto& tr = session.transport();
+        if (! tr.isPlaying()) { startedByHold = true; tr.play (false); }
+        refPlayer.follow (true, tr.getPosition().inSeconds());
+        if (w == ReferencePlayer::reference || refPlayer.beforeReady()) refPlayer.hold (w);
+        refLane.listening = w == ReferencePlayer::reference;
+        beforeBtn.setToggleState (w == ReferencePlayer::before, juce::dontSendNotification);
+        refBtn.setToggleState (w == ReferencePlayer::reference, juce::dontSendNotification);
         repaintAll(); refLane.repaint();
     }
-    bool prepareCompare()
+    /** Let go: straight back to the mix. -1 lets go of whatever is held. */
+    void holdEnd (int key)
     {
-        preparing = true; repaint();
-        if (auto* peer = getPeer()) peer->performAnyPendingRepaintsNow();
-        auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory);
-        auto afterFile = tmp.getChildFile ("cd_daw_after.wav"), beforeFile = tmp.getChildFile ("cd_daw_before.wav");
-        const bool ok = session.renderMix (afterFile, 32) && renderBefore (session, beforeFile);
-        preparing = false;
-        if (! ok) { repaint(); return false; }
-        const auto ref = session.activeReference();
-        const double la = loudnessOf (afterFile), lb = loudnessOf (beforeFile), lr = ref.existsAsFile() ? loudnessOf (ref) : la;
-        auto clampDb = [] (double d) { return juce::jlimit (-30.0, 30.0, d); };
-        refPlayer.load (beforeFile, afterFile, ref, { clampDb (la - lb), 0.0, clampDb (la - lr) });
-        compareReady = true;
-        repaint();
-        return true;
-    }
-    void stopCompare (bool carryOn)
-    {
-        const bool wasPlaying = refPlayer.isPlaying();
-        const double pos = refPlayer.getPosition();
-        refPlayer.stop();
-        comparing = false;
+        if (heldWhich == ReferencePlayer::live && refPlayer.hearing() == ReferencePlayer::live) return;
+        if (key != -1 && key != heldKey) return;
+        refPlayer.hold (ReferencePlayer::live);
+        heldKey = 0; heldWhich = ReferencePlayer::live;
+        if (startedByHold) { startedByHold = false; session.transport().stop (false, false); }
         refLane.listening = false;
-        if (carryOn)
-        {
-            session.transport().setPosition (te::TimePosition::fromSeconds (pos));
-            if (wasPlaying) session.transport().play (false);
-        }
-        updateCompareButtons();
+        beforeBtn.setToggleState (false, juce::dontSendNotification);
+        refBtn.setToggleState (false, juce::dontSendNotification);
         repaintAll(); refLane.repaint();
-    }
-    void updateCompareButtons()
-    {
-        beforeBtn.setToggleState (comparing && refPlayer.hearing() == ReferencePlayer::before, juce::dontSendNotification);
-        afterBtn.setToggleState (comparing && refPlayer.hearing() == ReferencePlayer::after, juce::dontSendNotification);
-        refBtn.setToggleState (comparing && refPlayer.hearing() == ReferencePlayer::reference, juce::dontSendNotification);
     }
     void browseReferences()
     {
@@ -1216,8 +1203,11 @@ private:
     juce::Viewport viewport;
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
-    juce::TextButton beforeBtn { "BEFORE" }, afterBtn { "AFTER" }, refBtn { "REF" }, versionsBtn { "VERSIONS" };
-    bool comparing = false, compareReady = false, preparing = false;
+    HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
+    juce::TextButton versionsBtn { "VERSIONS" };
+    ReferencePlayer::Which heldWhich = ReferencePlayer::live;
+    int heldKey = 0;
+    bool startedByHold = false, beforeDirty = true;
     juce::TextButton newBtn { "NEW" }, openBtn { "OPEN" }, saveBtn { "SAVE" }, exportBtn { "EXPORT MIX" }, audioBtn { "AUDIO" },
                      toStartBtn { "|<" }, playBtn { "PLAY" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
     juce::Rectangle<int> clockArea, aiArea;

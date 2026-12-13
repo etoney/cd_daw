@@ -585,12 +585,66 @@ int main (int argc, char** argv)
         const float bassOnly = juce::Decibels::gainToDecibels (b.buf.getRMSLevel (0, (int) (1.5 * b.sr), (int) (0.4 * b.sr)));
         check (std::abs (bassOnly - juce::Decibels::gainToDecibels (0.3f * 0.7071f / 1.4142f)) < 0.3f,
                "BEFORE has every stem at 0 dB and centred, with no effects (bass alone " + juce::String (bassOnly, 1) + " dB)");
-        cdd::ReferencePlayer cmp (engine);
-        check (cmp.load (before, ducked.buf.getNumSamples() > 0 ? kd.getChildFile ("ducked.wav") : juce::File(), juce::File(), { 1.0, 0.0, 0.0 })
-                 && cmp.has (cdd::ReferencePlayer::before) && cmp.has (cdd::ReferencePlayer::after) && ! cmp.has (cdd::ReferencePlayer::reference),
-               "the comparison player loads BEFORE and AFTER");
-        cmp.hear (cdd::ReferencePlayer::before);
-        check (cmp.hearing() == cdd::ReferencePlayer::before && std::abs (cmp.getMatchDb (cdd::ReferencePlayer::before) - 1.0) < 1e-9, "it switches what you hear");
+
+        // hold to hear: BEFORE and the reference play inside the output, in step, and swap in instantly
+        cdd::ReferencePlayer cmp (engine, false);
+        cmp.sessionChanged (s);
+        check (cmp.makingBefore(), "BEFORE is made in the background");
+        cmp.finishPending();
+        check (cmp.beforeReady(), "and is ready when that's done");
+        auto& o = cmp.output();
+        o.prepareToPlay (44100.0, 512);
+        juce::AudioBuffer<float> blk (2, 512);
+        juce::MidiBuffer midi;
+        auto liveBlock = [&] { for (int ch = 0; ch < 2; ++ch) juce::FloatVectorOperations::fill (blk.getWritePointer (ch), 0.25f, 512); o.processBlock (blk, midi); };
+        o.start (1.5);   // bass alone here
+        liveBlock();
+        check (blk.getSample (0, 0) == 0.25f && blk.getSample (1, 511) == 0.25f, "nothing held: the live mix passes untouched");
+        cmp.hold (cdd::ReferencePlayer::before);
+        liveBlock();
+        // what BEFORE.wav holds at this spot (1.5 s + one block)
+        const int at = (int) std::llround (1.5 * b.sr) + 512;
+        float worst = 0;
+        for (int i = 445; i < 512; ++i) worst = juce::jmax (worst, std::abs (blk.getSample (0, i) - b.buf.getSample (0, at + i)));
+        check (worst < 1.0e-4f, "holding BEFORE swaps it in within 10 ms, nothing of the mix left (" + juce::String (worst, 6) + ")");
+        liveBlock();
+        worst = 0;
+        for (int i = 0; i < 512; ++i) worst = juce::jmax (worst, std::abs (blk.getSample (1, i) - b.buf.getSample (1, at + 512 + i)));
+        check (worst < 1.0e-4f, "and it's the stems as they came in, sample for sample");
+        cmp.hold (cdd::ReferencePlayer::live);
+        liveBlock();
+        check (blk.getSample (0, 500) == 0.25f, "letting go is back on the mix within 10 ms");
+        check (std::abs (o.position() - (1.5 + 4 * 512 / 44100.0)) < 0.002, "BEFORE kept in step the whole time");
+        cmp.hold (cdd::ReferencePlayer::reference);
+        liveBlock();
+        check (blk.getSample (0, 500) == 0.25f, "holding REF with no reference loaded leaves the mix playing");
+        cmp.hold (cdd::ReferencePlayer::live);
+
+        // levels and effects don't remake BEFORE; clips and mutes do
+        runOk ("set-track", cdd::obj ({ { "track", "Bass" }, { "volume_db", -4 } }));
+        cmp.sessionChanged (s);
+        check (cmp.beforeReady() && ! cmp.makingBefore(), "a level change doesn't remake BEFORE");
+        runOk ("set-track", cdd::obj ({ { "track", "Kick" }, { "mute", true } }));
+        cmp.sessionChanged (s);
+        check (cmp.makingBefore(), "muting a track remakes it");
+        cmp.finishPending();
+        check (cmp.beforeReady(), "in the background");
+        runOk ("set-track", cdd::obj ({ { "track", "Kick" }, { "mute", false } }));
+
+        // loudness: BEFORE is turned to the mix over the last few seconds
+        o.start (0.0);
+        for (int b = 0; b < (int) (3.5 * 44100 / 512); ++b)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < 512; ++i) blk.setSample (ch, i, 0.5f * (float) std::sin (2 * juce::MathConstants<double>::pi * 200 * (b * 512 + i) / 44100.0));
+            o.processBlock (blk, midi);
+            if (b % 8 == 0) cmp.finishPending();
+        }
+        for (int k = 0; k < 30; ++k) cmp.finishPending();
+        const float want = o.liveMeter.recentDb - o.beforeMeter.recentDb;
+        check (std::abs (cmp.getMatchDb (cdd::ReferencePlayer::before) - want) < 0.5f && std::abs (want) > 3.0f,
+               "BEFORE is matched to the mix's loudness (" + juce::String (cmp.getMatchDb (cdd::ReferencePlayer::before), 1) + " dB)");
+        o.stop();
     }
 
     // de-esser and resonance suppressor

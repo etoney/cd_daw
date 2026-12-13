@@ -29,10 +29,11 @@ programs and keep their own terms.
 - **What's on each track** (Lead Vocal, Rhythm Guitar, Kick...): a first guess from the file name, changed in
   the dropdown. It tells Claude what the track should sound like.
 - **Reference lane** under the tracks: add songs you'd like the mix to sound like (never part of the mix).
-- **BEFORE / AFTER / REF**: hear the stems as they came in (no effects, all at 0 dB, centred), the mix, or the
-  reference, from the same spot. The first press gets them ready (a few seconds, once per change to the mix);
-  after that switching is instant, all three loudness-matched to the mix. B flips BEFORE/AFTER, R is the
-  reference, Esc (or pressing the lit button) goes back to working.
+- **Hold BEFORE / hold REF** (or hold B / R): while held you hear the stems as they came in (no effects, all at
+  0 dB, centred) or the reference song, from the playhead, in step; let go and you're back on the live mix, which
+  never stopped. The switch is instant. BEFORE is matched to the mix's loudness over the last few seconds, the
+  reference to the mix's loudness so far. BEFORE is remade in the background only when clips or mutes change.
+  If nothing is playing, holding plays and letting go stops.
 - **Claude's changes**: every change Claude makes waits in the **CLAUDE'S CHANGES** tab with its reason
   ("upper mids are 2.5 dB short of the reference"). Keep it, or reject it: that takes back just that change.
 - **Versions**: save the mix as a version (VERSIONS menu) and switch between versions to compare by ear.
