@@ -306,17 +306,22 @@ public:
     /** With `installOnOutput` false (tests) the processor isn't put on the audio device; drive it with `output()`. */
     explicit ReferencePlayer (te::Engine& e, bool installOnOutput = true) : engine (e), installed (installOnOutput)
     {
-        auto p = std::make_unique<CompareOutput>();
-        out = p.get();
-        if (installed) engine.getDeviceManager().setGlobalOutputAudioProcessor (std::move (p));
-        else owned = std::move (p);
+        owned = std::make_unique<CompareOutput>();
+        out = owned.get();
+        if (installed)
+        {   // the device owns only a small forwarder, so replacing it never deletes our processor
+            auto fw = std::make_unique<Forwarder> (*out);
+            forwarder = fw.get();
+            engine.getDeviceManager().setGlobalOutputAudioProcessor (std::move (fw));
+        }
         startTimerHz (10);
     }
     ~ReferencePlayer() override
     {
         stopTimer();
         pool.removeAllJobs (true, 10000);
-        if (installed) engine.getDeviceManager().setGlobalOutputAudioProcessor (nullptr);
+        if (installed && engine.getDeviceManager().getGlobalOutputAudioProcessor() == forwarder)
+            engine.getDeviceManager().setGlobalOutputAudioProcessor (nullptr);
     }
     CompareOutput& output() { return *out; }
 
@@ -369,8 +374,18 @@ public:
     void finishPending() { while (pool.getNumJobs() > 0) juce::Thread::sleep (5); poll(); }
 
 private:
+    /** What the audio device holds: passes everything to our CompareOutput. */
+    struct Forwarder : public CompareOutput
+    {
+        explicit Forwarder (CompareOutput& t) : target (t) {}
+        void prepareToPlay (double sr, int bs) override { target.prepareToPlay (sr, bs); }
+        void releaseResources() override { target.releaseResources(); }
+        void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override { target.processBlock (b, m); }
+        CompareOutput& target;
+    };
     te::Engine& engine;
     bool installed;
+    Forwarder* forwarder = nullptr;
     std::unique_ptr<CompareOutput> owned;
     CompareOutput* out = nullptr;
     juce::ThreadPool pool { 1 };

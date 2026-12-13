@@ -4,6 +4,7 @@
 #include "NeonTheme.h"
 #include "ChainPanel.h"
 #include "ReferencePlayer.h"
+#include "ProjectsScreen.h"
 #include "DawControl.h"
 
 namespace cdd
@@ -725,9 +726,9 @@ public:
         neo::drawMark (g, top.removeFromLeft (64).reduced (12));
         auto title = top.removeFromLeft (186);
         g.setColour (neo::text); g.setFont (neo::caps (15.0f));
-        g.drawText ("CASTLE DANGER", title.removeFromTop (38).toNearestInt(), juce::Justification::bottomLeft);
+        g.drawText ("CDMC CRUCIBLE", title.removeFromTop (38).toNearestInt(), juce::Justification::bottomLeft);
         g.setColour (neo::teal); g.setFont (neo::caps (10.5f));
-        g.drawText ("DAW  -  " + sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String()),
+        g.drawText (sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String()),
                     title.toNearestInt(), juce::Justification::topLeft, true);
 
         // the clock
@@ -880,6 +881,15 @@ public:
 
     /** Overlord's link: whether Claude is connected, for the AI lamp. */
     std::function<bool()> aiNearby;
+    std::function<void()> onShowProjects;   // the logo and title go back to the Projects screen
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.y < 64 && e.x < 250 && onShowProjects) onShowProjects();
+    }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (e.y < 64 && e.x < 250 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    }
     /** Claude just did something: shown in the top bar for a few seconds. */
     void showActivity (const juce::String& what, bool ok)
     {
@@ -1113,14 +1123,14 @@ private:
         });
     }
 
-    void newSession()
+    void newSession()   // NEW: a project, with its own folder
     {
         session.transport().stop (false, false);
-        session.newSession();
+        NewProjectFlow::run (this, session, false, chooser, [this] (bool) { repaint(); });
     }
     void openSession()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Open a session", lastFolder(), "*" + sessionExtension);
+        chooser = std::make_unique<juce::FileChooser> ("Open a project", lastFolder(), "*.crucible;*.cdsession");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc)
         {
@@ -1132,6 +1142,11 @@ private:
     void saveSession (bool forceChoose)
     {
         if (! forceChoose && session.save()) { repaint(); return; }
+        if (! forceChoose)   // never saved: it becomes a project, with its own folder
+        {
+            NewProjectFlow::run (this, session, true, chooser, [this] (bool) { repaint(); });
+            return;
+        }
         chooser = std::make_unique<juce::FileChooser> ("Save the session", lastFolder().getChildFile ("Untitled" + sessionExtension), "*" + sessionExtension);
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
                               [this] (const juce::FileChooser& fc)
@@ -1157,7 +1172,8 @@ private:
     void exportMix()
     {
         if (session.tracks().isEmpty()) return;
-        auto suggested = session.file() != juce::File() ? session.file().withFileExtension (".wav")
+        auto suggested = session.isProject() ? session.bouncesFolder().getNonexistentChildFile (session.file().getFileNameWithoutExtension(), ".wav", false)
+                       : session.file() != juce::File() ? session.file().withFileExtension (".wav")
                                                         : lastFolder().getChildFile ("Mix.wav");
         chooser = std::make_unique<juce::FileChooser> ("Export the mix", suggested, "*.wav");
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
@@ -1185,8 +1201,7 @@ private:
     }
     juce::File lastFolder() const
     {
-        return session.file() != juce::File() ? session.file().getParentDirectory()
-                                              : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+        return session.file() != juce::File() ? session.file().getParentDirectory() : ProjectList::defaultLocation();
     }
 
     te::Engine& engine;

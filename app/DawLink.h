@@ -34,7 +34,7 @@ private:
     void sendStatus (const juce::String& to)
     {
         auto m = cdlink::Endpoint::makeMessage ("status");
-        m->setProperty ("name", "Castle Danger DAW");
+        m->setProperty ("name", appName);
         m->setProperty ("version", CD_DAW_VERSION);
         m->setProperty ("params", juce::var (new juce::DynamicObject()));
         m->setProperty ("extra", obj ({ { "file", session.file().getFullPathName() },

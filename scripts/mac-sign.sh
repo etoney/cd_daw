@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Signs the app with your Developer ID and notarizes it, so it opens on any Mac with no warning.
-#   bash scripts/mac-sign.sh "<path to Castle Danger DAW.app>" <out.zip>
+#   bash scripts/mac-sign.sh "<path to CDMC Crucible.app>" <out.zip>
 # Secrets (the same as cd_mix_system): MACOS_CERT_APP_P12, MACOS_CERT_PASSWORD; to notarize also
 # NOTARY_KEY_P8, NOTARY_KEY_ID, NOTARY_ISSUER_ID. Without them the app is ad-hoc signed only.
 set -euo pipefail
 APP="$1"; OUT="$2"
-ENT="$(cd "$(dirname "$0")/.." && pwd)/app/CastleDangerDAW.entitlements"
+ENT="$(cd "$(dirname "$0")/.." && pwd)/app/Crucible.entitlements"
 if [ -z "${MACOS_CERT_APP_P12:-}" ]; then
   echo "::warning::No Apple signing secrets: the app is ad-hoc signed, so macOS asks before the first open."
   codesign --force --deep -s - "$APP"

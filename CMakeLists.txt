@@ -55,21 +55,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # the app
-juce_add_gui_app(CastleDangerDAW
-    PRODUCT_NAME "Castle Danger DAW"
-    COMPANY_NAME "Castle Danger"
-    BUNDLE_ID com.castledanger.daw
+juce_add_gui_app(Crucible
+    PRODUCT_NAME "CDMC Crucible"
+    COMPANY_NAME "Castle Danger Music Company"
+    BUNDLE_ID com.castledanger.crucible
+    DOCUMENT_EXTENSIONS crucible cdsession
     VERSION ${PROJECT_VERSION}
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Recording"
     NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE
     PLUGINHOST_AU TRUE)
-target_sources(CastleDangerDAW PRIVATE app/Main.cpp)
-target_include_directories(CastleDangerDAW PRIVATE app)
-target_compile_definitions(CastleDangerDAW PRIVATE ${DAW_DEFS})
-target_link_libraries(CastleDangerDAW PRIVATE ${DAW_LIBS})
+target_sources(Crucible PRIVATE app/Main.cpp)
+target_include_directories(Crucible PRIVATE app)
+target_compile_definitions(Crucible PRIVATE ${DAW_DEFS})
+target_link_libraries(Crucible PRIVATE ${DAW_LIBS})
 if(APPLE)
-    target_compile_options(CastleDangerDAW PRIVATE -fno-aligned-allocation)
+    target_compile_options(Crucible PRIVATE -fno-aligned-allocation)
 endif()
 
 # headless checks: sessions, alignment, render, save/open, and a picture of the window

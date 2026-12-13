@@ -1,6 +1,6 @@
-# Castle Danger DAW roadmap
+# CDMC Crucible roadmap
 
-The DAW is built so Claude can see and run everything. No mixer: everything happens on the tracks.
+Crucible is built so Claude can see and run everything. No mixer: everything happens on the tracks.
 Updated 2026-12-13.
 
 ## Done
@@ -13,7 +13,11 @@ Updated 2026-12-13.
   dynamics, pans for double guitars), every change with its reason in CLAUDE'S CHANGES to keep or reject on its own.
 - Reference lane; mix versions kept in the session.
 - Dynamic EQ and ducker that listen to another track (room for the vocal, bass ducking), set by Claude too.
-- Instant BEFORE / AFTER / REF comparison, loudness-matched.
+- Hold-to-hear BEFORE (the raw stems) and REF (the reference), played in step inside the live output and loudness-matched; let go for the mix.
+- De-esser and resonance suppressor, added by Claude when it fills chains.
+- Gain staging: an input trim first on every track, set by Claude from each stem's level (-18 dBFS, peaks under -6), faders take it back.
+- Projects: a folder per project (Audio, References, Bounces), stems copied in, a Projects screen at launch; Claude makes, lists and opens them.
+- Renamed CDMC Crucible.
 
 ## Planned, in order
 
@@ -26,7 +30,7 @@ Updated 2026-12-13.
 
 ### 2. Claude fills the chains to meet the reference (done, except comparing against parts of the reference, skipped for now)
 - Mix Bus's comparison of the mix against the reference says what each track needs; Claude adds and sets the effects.
-- Reference lane: reference songs on their own lane, switch between the mix and a reference with one key, loudness-matched.
+- Reference lane: reference songs on their own lane, hold REF (or R) to hear a reference in place of the mix, loudness-matched.
 - Accept or reject Claude's changes: a history panel where each change has its reason ("Lead vocal +1.5 dB: buried in the chorus vs the reference"), kept or rejected one by one.
 - Mix versions: Claude makes two or three takes (drier, wetter...); you pick by ear and can go back to any saved version.
 - Comparing against parts of the reference (stem separation): skipped for now.

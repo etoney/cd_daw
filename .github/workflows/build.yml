@@ -1,4 +1,4 @@
-name: Build Castle Danger DAW
+name: Build CDMC Crucible
 
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
           t=$(find "$PWD/build" -type f -name DawTests -perm -u+x | head -1)
           cd /tmp/mixsys/overlord && CD_DAW_TESTS="$t" /tmp/venv/bin/python -m pytest -q tests/test_daw_e2e.py -rs
       - name: Build the app
-        run: cmake --build build --config Release --parallel --target CastleDangerDAW
+        run: cmake --build build --config Release --parallel --target Crucible
       - name: Universal, signed and notarized (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -59,18 +59,18 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
-          app=$(find build -name "Castle Danger DAW.app" -maxdepth 5 | head -1)
-          archs=$(lipo -archs "$app/Contents/MacOS/Castle Danger DAW")
+          app=$(find build -name "CDMC Crucible.app" -maxdepth 5 | head -1)
+          archs=$(lipo -archs "$app/Contents/MacOS/CDMC Crucible")
           echo "$archs"
           [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "::error::not universal"; exit 1; }
-          mkdir -p out && bash scripts/mac-sign.sh "$app" "out/Castle Danger DAW-macOS.zip"
+          mkdir -p out && bash scripts/mac-sign.sh "$app" "out/CDMC Crucible-macOS.zip"
       - name: Collect (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          exe=$(find build -name "Castle Danger DAW.exe" | head -1)
+          exe=$(find build -name "CDMC Crucible.exe" | head -1)
           mkdir -p out/app && cp "$exe" out/app/ && cp LICENSE out/app/LICENSE.txt
-          (cd out && 7z a -tzip "Castle Danger DAW-Windows.zip" app > /dev/null)
+          (cd out && 7z a -tzip "CDMC Crucible-Windows.zip" app > /dev/null)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

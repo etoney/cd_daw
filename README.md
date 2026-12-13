@@ -1,14 +1,20 @@
-# Castle Danger DAW
+# CDMC Crucible
 
-Castle Danger Music Company's own DAW, built so AI can see and run everything in a session. It starts
-small: drop in stems, line them up, set levels and pans, play, save and export the mix.
+Castle Danger Music Company's own DAW, built so AI can see and run everything in a session. Drop in
+stems, line them up, build each track's chain, and let Claude mix toward a reference song.
 
 Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) and [JUCE](https://juce.com),
-both used under the GPLv3, so this DAW is GPLv3 too (see `LICENSE`). The Mix System plugins are separate
+both used under the GPLv3, so Crucible is GPLv3 too (see `LICENSE`). The Mix System plugins are separate
 programs and keep their own terms.
 
 ## What it does now
 
+- **Projects**: Crucible opens to the **Projects** screen: every project with when it changed, its track count
+  and its last export. **NEW PROJECT** asks for a name, then where to keep it, and makes a folder:
+  `<Name>/<Name>.crucible`, `Audio/` (stems are copied in, unless you untick that), `References/`, and
+  `Bounces/` (exports and Claude's renders). The folder can be moved; it still finds everything. Saving a
+  session that was never saved turns it into a project. Click the logo to get back to the Projects screen.
+  Right-click a project: show the folder, or take it off the list. Older `.cdsession` files still open.
 - **Drop stems** anywhere in the window (WAV, AIFF, FLAC, MP3, OGG, or a whole folder): each one gets its
   own track at 0:00, named after the file. One file dropped onto a track lands there, where you dropped it.
 - **Line them up**: drag a clip left or right (or up and down to another track). It snaps to 0:00, the
@@ -19,8 +25,13 @@ programs and keep their own terms.
   (double-click the name), right-click to delete.
 - **Play / stop** (Space), back to 0:00 (Home), click the ruler or an empty lane to move the playhead.
   Zoom with the slider or Ctrl/Cmd + mouse wheel; Shift + wheel scrolls.
+- **Gain staging**: before any processing, every stem gets an **input trim** (first in its chain). Claude sets
+  it from the stem's measured level so each one reaches its effects at -18 dBFS with peaks under -6, and every
+  compressor is hit evenly; the faders take the trims back, so the balance doesn't change.
 - **Track chains**: click a track to see its chain on the right. **+ ADD EFFECT** puts on an EQ, compressor,
-  gate, saturation, reverb, delay, chorus, flanger, phaser, **dynamic EQ** or **ducker**. A dynamic EQ or ducker
+  gate, saturation, reverb, delay, chorus, flanger, phaser, **dynamic EQ**, **ducker**, **de-esser** or
+  **resonance suppressor**. The de-esser turns down "s" sounds only while they happen (LISTEN plays what it
+  takes out); the resonance suppressor finds narrow peaks that ring out and cuts them only while they stick out. A dynamic EQ or ducker
   can listen to another track: guitars set to "make room for" the lead vocal dip their 2.5 kHz only while it
   sings; a bass set to "duck under" the kick dips its low end on each hit. Each one has an on/off, a **MIX** (so parallel
   tracks are never needed) and its settings; reorder with the arrows. The chain runs before the track's level
@@ -38,14 +49,14 @@ programs and keep their own terms.
   ("upper mids are 2.5 dB short of the reference"). Keep it, or reject it: that takes back just that change.
 - **Versions**: save the mix as a version (VERSIONS menu) and switch between versions to compare by ear.
   They're kept in the session file.
-- **Save / open** sessions (`.cdsession`), **export the mix** to a WAV (faster than real time).
+- **Save / open** projects, **export the mix** to a WAV (faster than real time; into the project's Bounces).
 - **Audio** picks the audio interface.
 
 ## AI: Claude runs it
 
-The DAW is on Castle Danger Link (the same local connection as the Mix System plugins), so Overlord, the
+Crucible is on Castle Danger Link (the same local connection as the Mix System plugins), so Overlord, the
 MCP server in cd_mix_system, runs it directly: no Mackie surface, no menus, no waiting for bounces.
-Claude can see the whole session, add stems, move and nudge clips, set levels, pans, mutes and solos,
+Claude can see the whole session, make, list and open projects, add stems, gain stage them, move and nudge clips, set levels, pans, mutes and solos,
 build each track's chain (add, set, reorder and remove effects) and set what's on each track,
 fill the chains to move the mix toward a reference song (Overlord's `daw_fill_chains`), keep versions,
 play, export the mix in seconds and measure it, save and open sessions. Every change Claude makes is one
@@ -60,7 +71,7 @@ build: Claude's side adds stems, lines them up, mixes, renders, undoes, saves an
 
 ```sh
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target CastleDangerDAW DawTests
+cmake --build build --target Crucible DawTests
 build/DawTests_artefacts/Release/DawTests shots   # the checks, plus pictures of the window in shots/
 ```
 

@@ -906,6 +906,25 @@ int main (int argc, char** argv)
             pump (400);
             snapshot (v, shots.getChildFile ("daw_changes.png"));
         }
+        {   // the Projects screen, with a few projects on it
+            cdd::ProjectList::listFile().deleteFile();
+            auto pw = dir.getChildFile ("shot projects");
+            for (auto n : { "Diary Remix", "Far Behind Cover", "Happy Pills" })
+            {
+                s.newProject (pw, n);
+                s.addStems ({ writeWav (dir.getChildFile (juce::String (n) + " Gtr.wav"), 1.0, 0.5),
+                              writeWav (dir.getChildFile (juce::String (n) + " Vox.wav"), 1.0, 0.5) });
+                s.save();
+                if (juce::String (n) == "Happy Pills") s.renderMix (s.bouncesFolder().getChildFile ("Happy Pills mix 1.wav"));
+            }
+            cdd::CrucibleRoot<cdd::DawView> root (engine, s);
+            root.setSize (1400, 820);
+            root.showProjects (true);
+            pump (200);
+            check (root.showingProjects(), "Crucible opens to the Projects screen");
+            snapshot (root, shots.getChildFile ("crucible_projects.png"));
+            cdd::ProjectList::listFile().deleteFile();
+        }
     }
 
     std::printf ("\n%d passed, %d failed\n", passes, fails);
