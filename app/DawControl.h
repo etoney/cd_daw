@@ -24,7 +24,8 @@ public:
     static juce::StringArray commands()
     {
         return { "session", "new", "open", "save", "add-stems", "add-clip", "move-clip", "nudge-clip", "clip-to-track",
-                 "delete-clip", "delete-track", "set-track", "transport", "render", "undo", "redo", "batch" };
+                 "delete-clip", "delete-track", "set-track", "transport", "render", "undo", "redo", "batch",
+                 "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -34,6 +35,7 @@ public:
             throw CommandError ("unknown command '" + command.toStdString() + "'. Commands: "
                                 + commands().joinIntoString (", ").toStdString());
         if (command == "session")   return describe();
+        if (command == "effect-types") return describeTypes();
         if (command == "undo")      { auto ok = session.undo(); return obj ({ { "undone", ok }, { "session", describe() } }); }
         if (command == "redo")      { auto ok = session.redo(); return obj ({ { "redone", ok }, { "session", describe() } }); }
         if (command == "transport") return transport (args);
@@ -98,6 +100,8 @@ public:
                            { "volume_db", round3 (Session::volumeDb (*t)) }, { "pan", round3 (Session::pan (*t)) },
                            { "mute", t->isMuted (false) }, { "solo", t->isSolo (false) },
                            { "heard", ! t->isMuted (false) && (! anySolo || t->isSolo (false)) },
+                           { "role", Session::role (*t) },
+                           { "chain", describeChain (*t) },
                            { "clips", cl } }));
         }
         auto& tp = session.transport();
@@ -109,9 +113,80 @@ public:
                       { "tracks", tr } });
     }
 
+    static juce::var describeEffect (CDEffect& fx, int number)
+    {
+        auto* settings = new juce::DynamicObject();
+        auto& defs = fx.getParamDefs();
+        for (int i = 0; i < (int) defs.size(); ++i)
+            if (juce::String (defs[(size_t) i].id) != "mix") settings->setProperty (defs[(size_t) i].id, round3 (fx.stored (i)));
+        return obj ({ { "number", number }, { "id", fx.itemID.toString() }, { "type", juce::String (fx.kind()) },
+                      { "on", fx.isEnabled() }, { "mix", round3 (fx.stored (fx.indexOf ("mix"))) }, { "settings", juce::var (settings) } });
+    }
+    static juce::var describeChain (te::AudioTrack& t)
+    {
+        juce::Array<juce::var> out;
+        int n = 0;
+        for (auto* fx : Session::chain (t)) out.add (describeEffect (*fx, ++n));
+        return out;
+    }
+    juce::var describeTypes()
+    {
+        // the settings of each type, read from a real one (made and dropped, outside the undo history)
+        juce::Array<juce::var> out;
+        for (auto& et : effectTypes())
+        {
+            auto plugin = session.edit().getPluginCache().createNewPlugin (et.xml, {});
+            auto* fx = dynamic_cast<CDEffect*> (plugin.get());
+            if (fx == nullptr) continue;
+            juce::Array<juce::var> ps;
+            for (auto& d : fx->getParamDefs())
+                ps.add (obj ({ { "name", juce::String (d.id) }, { "label", juce::String (d.name) }, { "min", d.min }, { "max", d.max },
+                               { "default", d.def }, { "unit", juce::String (d.unit) } }));
+            out.add (obj ({ { "type", juce::String (et.kind) }, { "label", juce::String (et.display) }, { "settings", ps } }));
+        }
+        return obj ({ { "types", out }, { "roles", juce::var (trackRoles()) },
+                      { "note", "Every effect has mix (0 = dry .. 1 = all effect). Effects run in chain order, before the track's level and pan." } });
+    }
+
 private:
     juce::var change (const juce::String& command, const juce::var& a)
     {
+        if (command == "add-effect")
+        {
+            auto& t = track (a);
+            const auto type = a.getProperty ("type", "").toString();
+            auto* fx = Session::addEffect (t, type, a.hasProperty ("position") ? (int) a["position"] - 1 : -1);
+            if (fx == nullptr)
+            {
+                juce::StringArray kinds; for (auto& et : effectTypes()) kinds.add (et.kind);
+                throw CommandError ("no effect type '" + type.toStdString() + "'. Types: " + kinds.joinIntoString (", ").toStdString());
+            }
+            applyEffectSettings (*fx, a);
+            return describeEffect (*fx, Session::chain (t).indexOf (fx) + 1);
+        }
+        if (command == "set-effect")
+        {
+            auto& t = track (a);
+            auto& fx = effect (t, a);
+            applyEffectSettings (fx, a);
+            return describeEffect (fx, Session::chain (t).indexOf (&fx) + 1);
+        }
+        if (command == "remove-effect")
+        {
+            auto& t = track (a);
+            auto& fx = effect (t, a);
+            const juce::String k (fx.kind());
+            Session::removeEffect (fx);
+            return obj ({ { "removed", k }, { "track", t.getName() } });
+        }
+        if (command == "move-effect")
+        {
+            auto& t = track (a);
+            auto& fx = effect (t, a);
+            if (! a.hasProperty ("position")) throw CommandError ("move-effect needs position (1 = first in the chain)");
+            Session::moveEffect (t, fx, (int) a["position"] - 1);
+            return describeChain (t);
+        }
         if (command == "add-stems")
         {
             juce::StringArray paths;
@@ -177,8 +252,16 @@ private:
             if (a.hasProperty ("mute")) Session::setMute (t, (bool) a["mute"]);
             if (a.hasProperty ("solo")) Session::setSolo (t, (bool) a["solo"]);
             if (a.hasProperty ("name")) t.setName (a["name"].toString());
+            if (a.hasProperty ("role"))
+            {
+                auto r = a["role"].toString();
+                int i = trackRoles().indexOf (r, true);
+                if (i < 0) throw CommandError ("role is one of: " + trackRoles().joinIntoString (", ").toStdString());
+                Session::setRole (t, trackRoles()[i]);
+            }
             return obj ({ { "track", t.getName() }, { "volume_db", round3 (Session::volumeDb (t)) },
-                          { "pan", round3 (Session::pan (t)) }, { "mute", t.isMuted (false) }, { "solo", t.isSolo (false) } });
+                          { "pan", round3 (Session::pan (t)) }, { "mute", t.isMuted (false) }, { "solo", t.isSolo (false) },
+                          { "role", Session::role (t) } });
         }
         throw CommandError ("'" + command.toStdString() + "' can't be used here");
     }
@@ -282,6 +365,50 @@ private:
         if (hits.size() == 1) return *hits[0];
         throw CommandError (hits.isEmpty() ? "no clip called '" + s.toStdString() + "'"
                                            : "'" + s.toStdString() + "' matches more than one clip: use its id");
+    }
+
+    /** An effect in a track's chain: its number (1 = first), its id, or its type if there's only one of it. */
+    CDEffect& effect (te::AudioTrack& t, const juce::var& a)
+    {
+        auto c = Session::chain (t);
+        const auto v = a.getProperty ("effect", {});
+        if (c.isEmpty()) throw CommandError ("track '" + t.getName().toStdString() + "' has no effects");
+        if (v.isInt() || v.isInt64() || v.isDouble())
+        {
+            const int i = (int) v;
+            if (i >= 1 && i <= c.size()) return *c[i - 1];
+            throw CommandError ("there's no effect " + std::to_string (i) + " on '" + t.getName().toStdString() + "' (it has " + std::to_string (c.size()) + ")");
+        }
+        const auto s = v.toString().trim();
+        if (s.isEmpty())
+        {
+            if (c.size() == 1) return *c[0];
+            throw CommandError ("say which effect (its number in the chain, its type, or its id)");
+        }
+        for (auto* fx : c) if (fx->itemID.toString() == s) return *fx;
+        juce::Array<CDEffect*> same;
+        for (auto* fx : c) if (s.equalsIgnoreCase (fx->kind()) || s.equalsIgnoreCase (fx->getName())) same.add (fx);
+        if (same.size() == 1) return *same[0];
+        if (s.containsOnly ("0123456789")) return effect (t, obj ({ { "effect", s.getIntValue() } }));
+        throw CommandError (same.isEmpty() ? "no " + s.toStdString() + " on '" + t.getName().toStdString() + "'"
+                                           : "there's more than one " + s.toStdString() + " on '" + t.getName().toStdString() + "': use its number");
+    }
+    static void applyEffectSettings (CDEffect& fx, const juce::var& a)
+    {
+        if (auto* o = a.getProperty ("settings", {}).getDynamicObject())
+            for (auto& nv : o->getProperties())
+            {
+                const int i = fx.indexOf (nv.name.toString());
+                if (i < 0)
+                {
+                    juce::StringArray names; for (auto& d : fx.getParamDefs()) names.add (d.id);
+                    throw CommandError (std::string (fx.kind()) + " has no setting '" + nv.name.toString().toStdString()
+                                        + "'. Settings: " + names.joinIntoString (", ").toStdString());
+                }
+                fx.set (i, (float) (double) nv.value);
+            }
+        if (a.hasProperty ("mix")) fx.set (fx.indexOf ("mix"), (float) (double) a["mix"]);
+        if (a.hasProperty ("on")) fx.setOn ((bool) a["on"]);
     }
 
     static juce::var clipInfo (te::Clip& c)

@@ -3,6 +3,7 @@
 // No window code here, so the tests (and later Overlord) use exactly what the app uses.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <tracktion_engine/tracktion_engine.h>
+#include "Effects.h"
 
 namespace cdd
 {
@@ -48,7 +49,9 @@ struct DawUIBehaviour : public te::UIBehaviour
 /** The engine the app and the tests use. */
 inline std::unique_ptr<te::Engine> makeEngine (const juce::String& name)
 {
-    return std::make_unique<te::Engine> (name, std::make_unique<DawUIBehaviour>(), nullptr);
+    auto e = std::make_unique<te::Engine> (name, std::make_unique<DawUIBehaviour>(), nullptr);
+    registerEffects (*e);
+    return e;
 }
 
 class Session
@@ -112,6 +115,7 @@ public:
             if (track == nullptr) continue;
             track->setName (f.getFileNameWithoutExtension());
             track->setColour (trackColour (tracks().size() - 1));
+            track->state.setProperty (roleId, guessRole (f.getFileNameWithoutExtension()), nullptr);
             if (auto* c = addClip (*track, f, start)) made.add (c);
         }
         return made;
@@ -161,11 +165,67 @@ public:
     void syncFromState()
     {
         for (auto* t : tracks())
+        {
             if (auto* vp = t->getVolumePlugin())
             {
                 vp->setVolumeDb ((float) volumeDb (*t));
                 vp->setPan ((float) pan (*t));
             }
+            for (auto* fx : chain (*t)) fx->syncFromState();
+        }
+    }
+
+    //==============================================================================
+    // What's on the track, and its chain of effects (before its level and pan)
+    static inline const juce::Identifier roleId { "cdRole" };
+    static juce::String role (te::AudioTrack& t)
+    {
+        auto r = t.state.getProperty (roleId).toString();
+        return r.isNotEmpty() ? r : guessRole (t.getName());
+    }
+    static void setRole (te::AudioTrack& t, const juce::String& r) { t.state.setProperty (roleId, r, &t.edit.getUndoManager()); }
+
+    static juce::Array<CDEffect*> chain (te::AudioTrack& t)
+    {
+        juce::Array<CDEffect*> out;
+        for (auto* p : t.pluginList.getPlugins())
+            if (auto* fx = dynamic_cast<CDEffect*> (p)) out.add (fx);
+        return out;
+    }
+    /** Adds an effect to the track's chain at `position` (0 = first; -1 = last). Returns it, or nullptr for an unknown kind. */
+    static CDEffect* addEffect (te::AudioTrack& t, const juce::String& kind, int position = -1)
+    {
+        const EffectType* type = nullptr;
+        for (auto& et : effectTypes()) if (kind.equalsIgnoreCase (et.kind) || kind.equalsIgnoreCase (et.display)) type = &et;
+        if (type == nullptr) return nullptr;
+        auto existing = chain (t);
+        int index;
+        if (position >= 0 && position < existing.size()) index = t.pluginList.indexOf (existing[position]);
+        else if (auto* vp = t.getVolumePlugin()) index = t.pluginList.indexOf (vp);   // after the others, before level and pan
+        else index = -1;
+        auto plugin = t.edit.getPluginCache().createNewPlugin (type->xml, {});
+        if (plugin == nullptr) return nullptr;
+        t.pluginList.insertPlugin (plugin, index, nullptr);
+        return dynamic_cast<CDEffect*> (plugin.get());
+    }
+    static void removeEffect (CDEffect& fx) { fx.deleteFromParent(); }
+    static void moveEffect (te::AudioTrack& t, CDEffect& fx, int position)
+    {
+        auto c = chain (t);
+        if (! c.contains (&fx)) return;
+        position = juce::jlimit (0, c.size() - 1, position);
+        auto parent = fx.state.getParent();
+        const int to = parent.indexOf (c[position]->state);
+        parent.moveChild (parent.indexOf (fx.state), to, &t.edit.getUndoManager());
+    }
+    /** The longest ring-out of any effect that's heard (reverb, delay): the render goes on that long. */
+    double tailSeconds()
+    {
+        double tail = 0;
+        for (auto* t : tracks())
+            for (auto* fx : chain (*t))
+                if (fx->isEnabled()) tail = juce::jmax (tail, fx->tailSeconds());
+        return tail;
     }
     bool undo() { const bool ok = editPtr->getUndoManager().undo(); syncFromState(); return ok; }
     bool redo() { const bool ok = editPtr->getUndoManager().redo(); syncFromState(); return ok; }
@@ -217,7 +277,7 @@ public:
         const double sr = engine.getDeviceManager().getSampleRate();
         p.sampleRateForAudio = sr > 0 ? sr : 44100.0;
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
-        p.time = { 0s, te::toPosition (len) };
+        p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };   // reverb and echo tails ring out
         p.usePlugins = true;
         p.useMasterPlugins = true;
         p.canRenderInMono = false;

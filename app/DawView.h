@@ -2,6 +2,7 @@
 // The window: drop stems in, line them up, play, set levels, save and export the mix.
 #include "Session.h"
 #include "NeonTheme.h"
+#include "ChainPanel.h"
 
 namespace cdd
 {
@@ -13,6 +14,7 @@ struct View
     double pps = 40.0;             // pixels per second
     bool snap = true;
     te::Clip* selected = nullptr;
+    te::AudioTrack* selectedTrack = nullptr;   // its chain shows on the right
     std::function<void()> changed;
 
     int x (double t) const { return (int) std::round ((t - start) * pps); }
@@ -111,6 +113,7 @@ public:
         if (e.mods.isPopupMenu()) { showMenu(); return; }
         dragStart = clip->getPosition().getStart().inSeconds();
         dragging = false;
+        clip->edit.getUndoManager().beginNewTransaction ("Move clip");
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -221,8 +224,8 @@ public:
         solo.setColour (juce::TextButton::textColourOnId, neo::cyan);
         mute.setToggleState (t.isMuted (false), juce::dontSendNotification);
         solo.setToggleState (t.isSolo (false), juce::dontSendNotification);
-        mute.onClick = [this] { Session::setMute (*track, mute.getToggleState()); if (onMuteSolo) onMuteSolo(); };
-        solo.onClick = [this] { Session::setSolo (*track, solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        mute.onClick = [this] { track->edit.getUndoManager().beginNewTransaction ("Mute"); Session::setMute (*track, mute.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        solo.onClick = [this] { track->edit.getUndoManager().beginNewTransaction ("Solo"); Session::setSolo (*track, solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
         mute.setTooltip ("Mute"); solo.setTooltip ("Solo");
 
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -244,6 +247,8 @@ public:
         volume.setValue (Session::volumeDb (t), juce::dontSendNotification);
         pan.setValue (Session::pan (t), juce::dontSendNotification);
         pan.updateText();
+        volume.onDragStart = [this] { track->edit.getUndoManager().beginNewTransaction ("Level"); };
+        pan.onDragStart = [this] { track->edit.getUndoManager().beginNewTransaction ("Pan"); };
         volume.onValueChange = [this] { Session::setVolumeDb (*track, volume.getValue()); };
         pan.onValueChange = [this] { Session::setPan (*track, pan.getValue()); };
         addAndMakeVisible (volume);
@@ -262,15 +267,22 @@ public:
     }
     std::function<void(te::AudioTrack&)> onDelete;
     std::function<void()> onMuteSolo;
+    std::function<void(te::AudioTrack&)> onSelect;
+    bool selected = false;
 
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced (4.0f, 2.0f);
         neo::drawPanel (g, r, 7.0f);
+        if (selected) { g.setColour (track->getColour().withAlpha (0.9f)); g.drawRoundedRectangle (r, 7.0f, 1.5f); }
         g.setColour (track->getColour()); g.fillRoundedRectangle (r.removeFromLeft (5.0f).reduced (0, 6.0f), 2.0f);
-        g.setColour (neo::textFaint); g.setFont (neo::caps (9.5f));
         auto rows = getLocalBounds().reduced (16, 6);
         rows.removeFromTop (24);
+        const int fx = Session::chain (*track).size();
+        g.setColour (neo::teal.withAlpha (0.8f)); g.setFont (neo::caps (9.5f));
+        g.drawText (Session::role (*track).toUpperCase() + (fx > 0 ? "   " + juce::String (fx) + (fx == 1 ? " EFFECT" : " EFFECTS") : juce::String()),
+                    rows.removeFromTop (16), juce::Justification::centredLeft, true);
+        g.setColour (neo::textFaint);
         g.drawText ("VOL", rows.removeFromTop (22).removeFromLeft (30), juce::Justification::centredLeft);
         g.drawText ("PAN", rows.removeFromTop (22).removeFromLeft (30), juce::Justification::centredLeft);
     }
@@ -278,6 +290,7 @@ public:
     {
         auto r = getLocalBounds().reduced (16, 6);
         auto top = r.removeFromTop (24);
+        r.removeFromTop (16);   // what's on it, and its effects
         solo.setBounds (top.removeFromRight (24).reduced (1));
         top.removeFromRight (3);
         mute.setBounds (top.removeFromRight (24).reduced (1));
@@ -287,6 +300,7 @@ public:
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (onSelect) onSelect (*track);
         if (! e.mods.isPopupMenu()) return;
         juce::PopupMenu m;
         m.addItem (1, "Rename");
@@ -312,7 +326,7 @@ private:
 class Lanes : public juce::Component
 {
 public:
-    static constexpr int rowH = 84;
+    static constexpr int rowH = 100;
     Lanes (Session& s, View& v) : session (s), view (v) {}
 
     void rebuild()
@@ -455,16 +469,22 @@ public:
                 });
             };
             h->onMuteSolo = [this] { lanes.repaintClips(); };
+            h->onSelect = [this] (te::AudioTrack& tr) { if (onSelectTrack) onSelectTrack (tr); };
             addAndMakeVisible (h);
         }
         lanes.rebuild();
         resized();
     }
     void clear() { headers.clear(); lanes.clear(); }
-    void refresh() { for (auto* h : headers) h->refresh(); lanes.resized(); lanes.repaintClips(); }
+    void refresh() { for (auto* h : headers) { h->refresh(); h->repaint(); } lanes.resized(); lanes.repaintClips(); }
     int contentHeight() const { return headers.size() * Lanes::rowH; }
     Lanes& getLanes() { return lanes; }
     std::function<void()> onTracksChanged;
+    std::function<void(te::AudioTrack&)> onSelectTrack;
+    void markSelected (te::AudioTrack* t)
+    {
+        for (auto* h : headers) { const bool s = &h->getTrack() == t; if (s != h->selected) { h->selected = s; h->repaint(); } }
+    }
 
     void resized() override
     {
@@ -530,6 +550,8 @@ public:
         hbar.addListener (this);
         addAndMakeVisible (hbar);
         area.onTracksChanged = [this] { rebuild(); };
+        area.onSelectTrack = [this] (te::AudioTrack& t) { selectTrack (&t); };
+        addAndMakeVisible (chainPanel);
 
         setWantsKeyboardFocus (true);
         attach();
@@ -622,8 +644,9 @@ public:
         top.removeFromRight (6);
         toStartBtn.setBounds (top.removeFromRight (44));
 
+        chainPanel.setBounds (r.removeFromRight (ChainPanel::width));
         hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
-        auto rul = r.removeFromTop (28);
+        auto rul = r.removeFromTop (28);   // (the chain panel is already off the right)
         ruler.setBounds (rul.withTrimmedLeft (TracksArea::headerW));
         viewport.setBounds (r);
         layoutArea();
@@ -695,9 +718,19 @@ public:
     // for the tests and the snapshot
     Session& getSession() { return session; }
     View& getView() { return view; }
+    void selectTrack (te::AudioTrack* t)
+    {
+        view.selectedTrack = t;
+        area.markSelected (t);
+        chainPanel.showTrack (t);
+    }
     void rebuild()
     {
         area.rebuild();
+        auto all = session.tracks();
+        if (! all.contains (view.selectedTrack)) view.selectedTrack = all.isEmpty() ? nullptr : all[0];
+        selectTrack (view.selectedTrack);
+        chainPanel.setVisible (! all.isEmpty());
         viewport.setVisible (! session.tracks().isEmpty());   // empty: the drop hint shows instead
         layoutArea();
         repaintAll();
@@ -709,6 +742,8 @@ private:
         if (watched.isValid()) watched.removeListener (this);
         watched = {};
         view.selected = nullptr;
+        view.selectedTrack = nullptr;
+        chainPanel.showTrack (nullptr);
         area.clear();
     }
     void attach()
@@ -729,7 +764,7 @@ private:
     void timerCallback() override
     {
         if (needsRebuild) { needsRebuild = false; needsRefresh = false; rebuild(); }
-        if (needsRefresh) { needsRefresh = false; area.refresh(); setStart (view.start); }
+        if (needsRefresh) { needsRefresh = false; area.refresh(); chainPanel.refresh(); setStart (view.start); }
         if (activityUntil > 0 && juce::Time::getMillisecondCounter() > activityUntil) { activityUntil = 0; repaint(); }
         const bool ai = aiNearby && aiNearby();
         if (ai != aiShown) { aiShown = ai; repaint(); }
@@ -746,7 +781,7 @@ private:
     }
     void scrollBarMoved (juce::ScrollBar*, double newStart) override { setStart (newStart); }
 
-    int lanesWidth() const { return juce::jmax (1, getWidth() - TracksArea::headerW - viewport.getScrollBarThickness()); }
+    int lanesWidth() const { return juce::jmax (1, viewport.getWidth() - TracksArea::headerW - viewport.getScrollBarThickness()); }
     void setZoom (double pps, int anchorX)
     {
         const double anchorT = view.t (anchorX);
@@ -889,6 +924,7 @@ private:
     View view;
     Ruler ruler;
     TracksArea area;
+    ChainPanel chainPanel;
     juce::Viewport viewport;
     juce::ScrollBar hbar { false };
     juce::Slider zoom;

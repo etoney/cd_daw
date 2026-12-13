@@ -7,10 +7,12 @@ Updated 2026-12-13.
 - Drop stems (files or folders), one track each at 0:00; drag and snap clips to line them up; nudge, level, pan, mute, solo.
 - Play, save / open sessions, export the mix faster than real time.
 - Claude runs it over Castle Danger Link (Overlord's `daw_*` tools): every change is one undo step, and the CLAUDE light shows what it did.
+- Track chains of separate effects (EQ, compressor, gate, saturation, reverb, delay, chorus, flanger, phaser), each with a mix and on/off,
+  in the panel on the right and for Claude; reverb and delay tails ring out; what's on each track (role) with a first guess from the name.
 
 ## Planned, in order
 
-### 1. Track chains and separate effects
+### 1. Track chains and separate effects (mostly done: still to come, other companies' plugins with the DAW's own mix knob)
 - Every track has a chain of separate effects: compressor, EQ, gate, reverb, delay, flanger, phaser, chorus, saturation...
   Tracktion's built-ins to start, replaced over time by Castle Danger versions (Afterlife reverb, The Freak dynamic EQ, Cutthroat clipper...).
 - Every effect has a mix knob, so parallel tracks are never needed. Other companies' plugins get the DAW's own mix knob around them.

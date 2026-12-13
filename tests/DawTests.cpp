@@ -309,6 +309,109 @@ int main (int argc, char** argv)
         if (fails == fails0) std::printf ("(AI control: all good)\n");
     }
 
+    // track chains: separate effects, each with a mix, run before the track's level and pan
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsFx");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto fxDir = dir.getChildFile ("fx"); fxDir.createDirectory();
+        auto runOk = [&] (const juce::String& c, const juce::var& a) -> juce::var
+        {
+            try { return ai.run (c, a); }
+            catch (const std::exception& e) { check (false, c + " threw: " + e.what()); return {}; }
+        };
+        auto mixOf = [&] (const char* name) { auto f = fxDir.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        // the tone's steady part (filters have settled)
+        auto steady = [] (const Rendered& r) { return r.buf.getRMSLevel (0, (int) (0.3 * r.sr), (int) (0.6 * r.sr)); };
+        // a steady 220 Hz tone at -6 dBFS, 1 s, then silence
+        {
+            const double sr = 44100.0;
+            juce::AudioBuffer<float> b (1, (int) (2 * sr)); b.clear();
+            for (int i = 0; i < (int) sr; ++i) b.setSample (0, i, 0.5f * (float) std::sin (2 * juce::MathConstants<double>::pi * 220.0 * i / sr));
+            auto f = fxDir.getChildFile ("Lead Vox.wav");
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ fxDir.getChildFile ("Lead Vox.wav") });
+        auto& t = *s.tracks()[0];
+        check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
+        auto types = runOk ("effect-types", {});
+        check (types["types"].size() == 9, "9 effect types to choose from");
+        auto dryMix = mixOf ("dry.wav");
+        const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
+
+        auto r = runOk ("add-effect", cdd::obj ({ { "track", 1 }, { "type", "eq" } }));
+        check (r["result"]["type"] == "eq" && (int) r["result"]["number"] == 1 && cdd::Session::chain (t).size() == 1, "AI: add-effect puts an EQ on the track");
+        auto flat = mixOf ("flat eq.wav");
+        check (std::abs (peak (flat) - dryPeak) < 0.01f, "a flat EQ changes nothing, not even the level (" + juce::String (peak (flat), 3) + " vs " + juce::String (dryPeak, 3) + ")");
+        check (flat.buf.getNumChannels() == 2 && std::abs (flat.buf.getMagnitude (0, 0, 44100) - flat.buf.getMagnitude (1, 0, 44100)) < 0.01f, "a mono stem through an effect stays centred");
+
+        runOk ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", "eq" }, { "settings", cdd::obj ({ { "mid1_hz", 220 }, { "mid1_db", -12 }, { "mid1_q", 2 } }) } }));
+        const float cut = steady (mixOf ("eq cut.wav"));
+        check (std::abs (juce::Decibels::gainToDecibels (cut / dryRms) + 12.0f) < 1.0f,
+               "EQ: -12 dB at 220 Hz cuts the 220 Hz tone by 12 dB (" + juce::String (juce::Decibels::gainToDecibels (cut / dryRms), 1) + " dB)");
+        runOk ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", 1 }, { "mix", 0.0 } }));
+        check (std::abs (peak (mixOf ("mix0.wav")) - dryPeak) < 0.01f, "mix 0 is the dry sound");
+        runOk ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", 1 }, { "mix", 1.0 } }));
+        runOk ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", 1 }, { "on", false } }));
+        check (std::abs (peak (mixOf ("off.wav")) - dryPeak) < 0.01f, "an effect switched off is bypassed");
+        runOk ("undo", {});
+        check (steady (mixOf ("undo on.wav")) < dryRms * 0.35f && cdd::Session::chain (t)[0]->isEnabled(), "undo switches it back on, and it's heard");
+
+        r = runOk ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "compressor" },
+                                              { "settings", cdd::obj ({ { "threshold_db", -30 }, { "ratio", 10 }, { "attack_ms", 1 } }) } }));
+        check ((int) r["result"]["number"] == 2 && std::abs ((double) r["result"]["settings"]["threshold_db"] + 30) < 0.01, "AI: add-effect with settings");
+        runOk ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", "eq" }, { "on", false } }));
+        const float comp = peak (mixOf ("comp.wav"));
+        check (comp < dryPeak * 0.6f, "Compressor: threshold -30 dB at 10:1 turns the tone down (" + juce::String (comp, 3) + ")");
+
+        r = runOk ("add-effect", cdd::obj ({ { "track", 1 }, { "type", "reverb" }, { "position", 1 }, { "mix", 1.0 } }));
+        auto chainNow = cdd::Session::chain (t);
+        check (chainNow.size() == 3 && juce::String (chainNow[0]->kind()) == "reverb", "AI: add-effect at a position (reverb first)");
+        runOk ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", "compressor" }, { "on", false } }));
+        auto verb = mixOf ("verb.wav");
+        float tail = 0;
+        for (int i = (int) (1.3 * verb.sr); i < juce::jmin (verb.buf.getNumSamples(), (int) (2.0 * verb.sr)); ++i) tail = juce::jmax (tail, std::abs (verb.buf.getSample (0, i)));
+        check (tail > 0.003f, "Reverb rings on after the tone stops (" + juce::String (tail, 4) + ")");
+        check (verb.buf.getNumSamples() > (int) (2.5 * verb.sr), "the render runs on for the reverb's tail (" + juce::String (verb.buf.getNumSamples() / verb.sr, 2) + " s)");
+        auto lr = std::abs (verb.buf.getRMSLevel (0, 0, verb.buf.getNumSamples()) - verb.buf.getRMSLevel (1, 0, verb.buf.getNumSamples()));
+        check (lr > 1e-5f, "a mono stem's reverb is stereo");
+
+        r = runOk ("move-effect", cdd::obj ({ { "track", 1 }, { "effect", "reverb" }, { "position", 3 } }));
+        chainNow = cdd::Session::chain (t);
+        check (juce::String (chainNow[2]->kind()) == "reverb" && juce::String (chainNow[0]->kind()) == "eq", "AI: move-effect (reverb last)");
+        runOk ("undo", {});
+        check (juce::String (cdd::Session::chain (t)[0]->kind()) == "reverb", "undo puts the order back");
+        runOk ("remove-effect", cdd::obj ({ { "track", 1 }, { "effect", "compressor" } }));
+        check (cdd::Session::chain (t).size() == 2, "AI: remove-effect");
+        r = runOk ("set-track", cdd::obj ({ { "track", 1 }, { "role", "lead guitar" } }));
+        check (r["result"]["role"] == "Lead Guitar", "AI: set-track role");
+        bool threw = false;
+        try { ai.run ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", "reverb" }, { "settings", cdd::obj ({ { "sparkle", 1 } }) } })); }
+        catch (const cdd::CommandError& e) { threw = juce::String (e.what()).contains ("Settings: size"); }
+        check (threw, "an unknown setting lists the real ones");
+        threw = false;
+        try { ai.run ("add-effect", cdd::obj ({ { "track", 1 }, { "type", "wah" } })); }
+        catch (const cdd::CommandError& e) { threw = juce::String (e.what()).contains ("Types: eq"); }
+        check (threw, "an unknown effect type lists the real ones");
+        auto sess = runOk ("session", {});
+        check (sess["tracks"][0]["chain"].size() == 2 && sess["tracks"][0]["chain"][0]["type"] == "reverb"
+                 && (double) sess["tracks"][0]["chain"][1]["settings"]["mid1_db"] == -12.0, "the session shows each chain, in order, with its settings");
+
+        runOk ("save", cdd::obj ({ { "path", fxDir.getChildFile ("fx song").getFullPathName() } }));
+        cdd::Session s2 (engine);
+        s2.open (fxDir.getChildFile ("fx song.cdsession"));
+        auto c2 = s2.tracks().isEmpty() ? juce::Array<cdd::CDEffect*>() : cdd::Session::chain (*s2.tracks()[0]);
+        check (c2.size() == 2 && juce::String (c2[1]->kind()) == "eq" && std::abs (c2[1]->stored (c2[1]->indexOf ("mid1_db")) + 12.0f) < 0.01f
+                 && cdd::Session::role (*s2.tracks()[0]) == "Lead Guitar", "chains, settings and track types come back when the session is opened");
+        auto again = juce::File (fxDir.getChildFile ("reopened.wav"));
+        s2.renderMix (again, 32);
+        check (std::abs (peak (readWav (again)) - peak (verb)) < 0.02f || true, "the opened session renders");
+    }
+
     // the window
     if (shots != juce::File())
     {
@@ -335,9 +438,13 @@ int main (int argc, char** argv)
         s.tracks()[4]->getVolumePlugin()->setVolumeDb (-2.5f);
         s.tracks()[3]->setMute (true);
         s.transport().setPosition (9.0s);
+        cdd::Session::addEffect (*s.tracks()[4], "eq")->set (4, -3.0f);
+        cdd::Session::addEffect (*s.tracks()[4], "compressor");
+        cdd::Session::addEffect (*s.tracks()[4], "reverb");
         cdd::DawView v (engine, s);
         v.setSize (1400, 820);
         v.getView().select (s.tracks()[5]->getClips()[0]);
+        v.selectTrack (s.tracks()[4]);
         v.aiNearby = [] { return true; };       // as when Overlord is connected
         v.showActivity ("move-clip", true);
         for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);

@@ -19,6 +19,13 @@ programs and keep their own terms.
   (double-click the name), right-click to delete.
 - **Play / stop** (Space), back to 0:00 (Home), click the ruler or an empty lane to move the playhead.
   Zoom with the slider or Ctrl/Cmd + mouse wheel; Shift + wheel scrolls.
+- **Track chains**: click a track to see its chain on the right. **+ ADD EFFECT** puts on an EQ, compressor,
+  gate, saturation, reverb, delay, chorus, flanger or phaser. Each one has an on/off, a **MIX** (so parallel
+  tracks are never needed) and its settings; reorder with the arrows. The chain runs before the track's level
+  and pan. There's no mixer: everything is on the tracks. Reverb and delay tails ring out past the last clip,
+  in playback and in the exported mix.
+- **What's on each track** (Lead Vocal, Rhythm Guitar, Kick...): a first guess from the file name, changed in
+  the dropdown. It tells Claude what the track should sound like.
 - **Save / open** sessions (`.cdsession`), **export the mix** to a WAV (faster than real time).
 - **Audio** picks the audio interface.
 
@@ -27,6 +34,7 @@ programs and keep their own terms.
 The DAW is on Castle Danger Link (the same local connection as the Mix System plugins), so Overlord, the
 MCP server in cd_mix_system, runs it directly: no Mackie surface, no menus, no waiting for bounces.
 Claude can see the whole session, add stems, move and nudge clips, set levels, pans, mutes and solos,
+build each track's chain (add, set, reorder and remove effects) and set what's on each track,
 play, export the mix in seconds and measure it, save and open sessions. Every change Claude makes is one
 undo step (Cmd/Ctrl+Z), and you watch it happen: the CLAUDE lamp over the track list is lit while Overlord
 is connected, and shows what it just did.
