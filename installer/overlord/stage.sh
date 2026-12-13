@@ -21,7 +21,7 @@ if [ "$OS" = macos ]; then
 else
   cp "$HERE/windows/overlord.ps1" "$O/bin/"
   curl -fsSL -o "$t/uv.zip" "$URL/uv-x86_64-pc-windows-msvc.zip"
-  (cd "$t" && unzip -q uv.zip)
+  (cd "$t" && python -c "import zipfile; zipfile.ZipFile('uv.zip').extractall('.')")
   cp "$t/uv.exe" "$O/bin/uv.exe"
   UVX="$O/bin/uv.exe"
 fi
