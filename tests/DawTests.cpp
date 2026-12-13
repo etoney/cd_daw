@@ -1273,6 +1273,11 @@ int main (int argc, char** argv)
         check (s.tracks().size() == 7, "stages: seven stems in (" + names().joinIntoString (", ") + ")");
         check (cdd::AutoMix::isDi ("04 BassDI") && cdd::AutoMix::isDi ("Gtr DI") && cdd::AutoMix::isDi ("bass_di") && ! cdd::AutoMix::isDi ("Diary")
                && ! cdd::AutoMix::isDi ("Radio"), "DI tracks are known by their names");
+        check (s.tracks()[0]->getColour().getRed() > 200 && s.tracks()[0]->getColour().getGreen() < 80, "a kick is red (drums)");
+        check (s.tracks()[6]->getColour().getRed() > 200 && s.tracks()[6]->getColour().getGreen() > 150 && s.tracks()[6]->getColour().getBlue() < 80, "a lead vocal is yellow");
+        cdd::Session::setRole (*s.tracks()[6], "Synth");
+        check (s.tracks()[6]->getColour().getGreen() > s.tracks()[6]->getColour().getRed(), "changing the type changes the colour (a synth is green)");
+        cdd::Session::setRole (*s.tracks()[6], "Lead Vocal");
         check (cdd::AutoMix::sideOf ("05 Gtr L") == -1 && cdd::AutoMix::sideOf ("OH_Right") == 1 && cdd::AutoMix::sideOf ("Lead Vox") == 0, "left and right by name");
         check (cdd::AutoMix::isDouble ("LeadVox2DT1") && cdd::AutoMix::isDouble ("Vox Dbl") && ! cdd::AutoMix::isDouble ("Lead Vox"), "doubles by name");
 

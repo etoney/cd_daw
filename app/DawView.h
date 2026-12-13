@@ -208,6 +208,71 @@ private:
 };
 
 //==============================================================================
+/** The track's type, under its name: click it to pick another (the colour and Claude's starting chain follow it). */
+class RoleTag : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit RoleTag (te::AudioTrack& t) : track (&t)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setTooltip ("What's on this track: click to change it. Its colour, and the chain Claude and MIX start it with, follow it.");
+    }
+    std::function<void()> onChanged;
+    int idealWidth() const
+    {
+        return juce::GlyphArrangement::getStringWidthInt (neo::caps (9.5f), Session::role (*track).toUpperCase()) + 18;
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        const auto col = track->getColour();
+        if (isMouseOver() || open) { g.setColour (col.withAlpha (0.16f)); g.fillRoundedRectangle (r, 3.0f); }
+        g.setColour (col.brighter (0.2f)); g.setFont (neo::caps (9.5f));
+        g.drawText (Session::role (*track).toUpperCase(), r.withTrimmedLeft (3).withTrimmedRight (13).toNearestInt(), juce::Justification::centredLeft, false);
+        juce::Path arrow;   // the menu arrow
+        const float ax = r.getRight() - 9.0f, ay = r.getCentreY();
+        arrow.addTriangle (ax - 3.0f, ay - 1.5f, ax + 3.0f, ay - 1.5f, ax, ay + 2.0f);
+        g.fillPath (arrow);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override  { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override  { showMenu (this); }
+    /** The menu of track types, grouped; `target` is where it opens. */
+    void showMenu (juce::Component* target)
+    {
+        const auto now = Session::role (*track);
+        juce::PopupMenu m;
+        int id = 1;
+        juce::StringArray order;
+        auto group = [&] (const char* title, std::initializer_list<const char*> roles)
+        {
+            m.addSectionHeader (title);
+            for (auto* r : roles) { order.add (r); m.addItem (id++, r, true, now == r); }
+        };
+        group ("Drums", { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" });
+        group ("Guitars", { "Lead Guitar", "Rhythm Guitar", "Acoustic Guitar" });
+        group ("Bass", { "Bass" });
+        group ("Vocals", { "Lead Vocal", "Backing Vocal" });
+        group ("Keys and synths", { "Keys", "Piano", "Synth", "Strings" });
+        group ("Other", { "FX", "Other" });
+        open = true; repaint();
+        juce::Component::SafePointer<RoleTag> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [safe, order] (int r)
+        {
+            if (safe == nullptr) return;
+            safe->open = false; safe->repaint();
+            if (r <= 0 || order[r - 1] == Session::role (*safe->track)) return;
+            safe->track->edit.getUndoManager().beginNewTransaction ("Track type");
+            Session::setRole (*safe->track, order[r - 1]);
+            if (safe->onChanged) safe->onChanged();
+        });
+    }
+private:
+    te::AudioTrack::Ptr track;
+    bool open = false;
+};
+
+//==============================================================================
 class TrackHeader : public juce::Component
 {
 public:
@@ -218,6 +283,8 @@ public:
         name.setFont (neo::font (13.0f, true));
         name.onTextChange = [this] { track->setName (name.getText()); };
         addAndMakeVisible (name);
+        addAndMakeVisible (roleTag);
+        roleTag.onChanged = [this] { refresh(); resized(); if (onRoleChanged) onRoleChanged (*track); };
         for (auto* b : { &mute, &solo })
         {
             b->setClickingTogglesState (true);
@@ -271,10 +338,14 @@ public:
         solo.setToggleState (track->isSolo (false), juce::dontSendNotification);
         if (! volume.isMouseButtonDown()) volume.setValue (Session::volumeDb (*track), juce::dontSendNotification);
         if (! pan.isMouseButtonDown()) pan.setValue (Session::pan (*track), juce::dontSendNotification);
+        volume.getProperties().set ("accent0", (juce::int64) track->getColour().getARGB());
+        roleTag.setBounds (roleTag.getBounds().withWidth (juce::jmin (getWidth() - 92, roleTag.idealWidth())));
+        volume.repaint(); roleTag.repaint();
     }
     std::function<void(te::AudioTrack&)> onDelete;
     std::function<void()> onMuteSolo;
     std::function<void(te::AudioTrack&)> onSelect;
+    std::function<void(te::AudioTrack&)> onRoleChanged;
     bool selected = false;
 
     void paint (juce::Graphics& g) override
@@ -286,9 +357,11 @@ public:
         auto rows = getLocalBounds().reduced (16, 6);
         rows.removeFromTop (24);
         const int fx = Session::chain (*track).size();
-        g.setColour (neo::teal.withAlpha (0.8f)); g.setFont (neo::caps (9.5f));
-        g.drawText (Session::role (*track).toUpperCase() + (fx > 0 ? "   " + juce::String (fx) + (fx == 1 ? " EFFECT" : " EFFECTS") : juce::String()),
-                    rows.removeFromTop (16), juce::Justification::centredLeft, true);
+        g.setColour (neo::textDim); g.setFont (neo::caps (9.5f));
+        if (fx > 0)   // the type is the tag (a menu); its effects follow it
+            g.drawText (juce::String (fx) + (fx == 1 ? " EFFECT" : " EFFECTS"),
+                        rows.removeFromTop (16).withTrimmedLeft (roleTag.getRight() - rows.getX() + 6), juce::Justification::centredLeft, true);
+        else rows.removeFromTop (16);
         g.setColour (neo::textFaint);
         g.drawText ("VOL", rows.removeFromTop (22).removeFromLeft (30), juce::Justification::centredLeft);
         g.drawText ("PAN", rows.removeFromTop (22).removeFromLeft (30), juce::Justification::centredLeft);
@@ -297,7 +370,8 @@ public:
     {
         auto r = getLocalBounds().reduced (16, 6);
         auto top = r.removeFromTop (24);
-        r.removeFromTop (16);   // what's on it, and its effects
+        auto typeRow = r.removeFromTop (16);   // what's on it (a menu), and its effects
+        roleTag.setBounds (typeRow.withWidth (juce::jmin (typeRow.getWidth() - 60, roleTag.idealWidth())).translated (-3, 0));
         solo.setBounds (top.removeFromRight (24).reduced (1));
         top.removeFromRight (3);
         mute.setBounds (top.removeFromRight (24).reduced (1));
@@ -311,12 +385,14 @@ public:
         if (! e.mods.isPopupMenu()) return;
         juce::PopupMenu m;
         m.addItem (1, "Rename");
+        m.addItem (3, "Track type...");
         m.addItem (2, "Delete track");
         juce::Component::SafePointer<TrackHeader> safe (this);
         m.showMenuAsync ({}, [safe] (int r)
         {
             if (safe == nullptr) return;
             if (r == 1) safe->name.showEditor();
+            if (r == 3) safe->roleTag.showMenu (&safe->roleTag);
             if (r == 2 && safe->onDelete) safe->onDelete (*safe->track);
         });
     }
@@ -324,6 +400,7 @@ public:
 private:
     te::AudioTrack::Ptr track;
     juce::Label name;
+    RoleTag roleTag { *track };
     juce::TextButton mute { "M" }, solo { "S" };
     juce::Slider volume, pan;
 };
@@ -477,6 +554,7 @@ public:
             };
             h->onMuteSolo = [this] { lanes.repaintClips(); };
             h->onSelect = [this] (te::AudioTrack& tr) { if (onSelectTrack) onSelectTrack (tr); };
+            h->onRoleChanged = [this] (te::AudioTrack& tr) { lanes.repaintClips(); if (onSelectTrack) onSelectTrack (tr); };
             addAndMakeVisible (h);
         }
         lanes.rebuild();
