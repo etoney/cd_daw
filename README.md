@@ -49,4 +49,4 @@ GitHub Actions builds the Mac app (universal) and the Windows app on every push 
 
 ## Next
 
-Plugins on tracks (the Mix System first, so Claude can set them too), then recording and editing.
+See `ROADMAP.md`.

@@ -1,0 +1,45 @@
+# Castle Danger DAW roadmap
+
+The DAW is built so Claude can see and run everything. No mixer: everything happens on the tracks.
+Updated 2026-12-13.
+
+## Done
+- Drop stems (files or folders), one track each at 0:00; drag and snap clips to line them up; nudge, level, pan, mute, solo.
+- Play, save / open sessions, export the mix faster than real time.
+- Claude runs it over Castle Danger Link (Overlord's `daw_*` tools): every change is one undo step, and the CLAUDE light shows what it did.
+
+## Planned, in order
+
+### 1. Track chains and separate effects
+- Every track has a chain of separate effects: compressor, EQ, gate, reverb, delay, flanger, phaser, chorus, saturation...
+  Tracktion's built-ins to start, replaced over time by Castle Danger versions (Afterlife reverb, The Freak dynamic EQ, Cutthroat clipper...).
+- Every effect has a mix knob, so parallel tracks are never needed. Other companies' plugins get the DAW's own mix knob around them.
+- Add an effect to a whole track from the track.
+- A dropdown on each track for what's on it: Lead Guitar, Rhythm Guitar, Lead Vocal, Kick, Snare, Bass... Claude can suggest it from the name or the sound.
+
+### 2. Claude fills the chains to meet the reference
+- Mix Bus's comparison of the mix against the reference says what each track needs; Claude adds and sets the effects.
+- Reference lane: reference songs on their own lane, switch between the mix and a reference with one key, loudness-matched.
+- Accept or reject Claude's changes: a history panel where each change has its reason ("Lead vocal +1.5 dB: buried in the chorus vs the reference"), kept or rejected one by one.
+- Mix versions: Claude makes two or three takes (drier, wetter...); you pick by ear and can go back to any saved version.
+- Comparing against parts of the reference: separate a reference into vocals, drums, bass and the rest so Claude matches your guitar to their guitar.
+
+### 3. Effects on a highlighted section
+- Highlight part of a track, right-click, pick an effect from a dropdown (reverb, delay, flanger, phaser...).
+- Only the highlighted part is fed into the effect, which keeps running, so tails ring out naturally.
+
+### 4. Song sections and directions
+- Label sections (intro, verse, chorus, bridge, solo...).
+- Give directions per section ("chorus +2 dB", "bridge: more delay on the lead"), by you or Claude.
+- Notes on the timeline: click a spot or highlight a range and type "too harsh here"; Claude fixes just that part.
+
+### 5. Clean-up and sync
+- Find and silence gaps: stretches below a level (amp hiss, noise between phrases) silenced with short fades; adjustable threshold.
+- Auto sync (both meanings, to be confirmed): line up stems that are slightly out of time by matching shared sound (drum bleed),
+  and find the song's tempo so the grid lines up with it.
+
+### Also planned
+- Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
+- Guitar-first recording: record a clean DI along with the amp sound, so the amp tone can be chosen or changed later and re-amped without playing again; a tuner built in.
+- Crash protection: other companies' plugins run separately from the DAW so a crashing plugin can't take the session down; frequent auto-saves.
+- Genre templates: start from tracks, track types and chains already set up (for example "Metal: 2 rhythm guitars, lead, bass, drums, vocal"). No pop.
