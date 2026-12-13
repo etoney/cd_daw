@@ -351,7 +351,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 14, "14 effect types to choose from");
+        check (types["types"].size() == 20, "20 effect types to choose from");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -631,6 +631,33 @@ int main (int argc, char** argv)
         check (blk.getSample (0, 500) == 0.25f, "holding REF with no reference loaded leaves the mix playing");
         cmp.hold (cdd::ReferencePlayer::live);
 
+        // the meters read what you hear
+        {
+            for (int b = 0; b < 40; ++b)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float v = 0.5f * (float) std::sin (2 * juce::MathConstants<double>::pi * 1000 * (b * 512 + i) / 44100.0);
+                    blk.setSample (0, i, v); blk.setSample (1, i, v);
+                }
+                o.processBlock (blk, midi);
+            }
+            check (std::abs (o.truePeakDb.load() + 6.02f) < 0.3f && std::abs (o.peakHoldDb.load() + 6.02f) < 0.3f,
+                   "Meters: true peak of a -6 dBFS tone reads " + juce::String (o.truePeakDb.load(), 2));
+            check (o.correlation.load() > 0.99f, "the stereo meter reads +1 for mono");
+            for (int b = 0; b < 120; ++b)   // the meter averages over 0.3 s
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float v = 0.5f * (float) std::sin (2 * juce::MathConstants<double>::pi * 1000 * (b * 512 + i) / 44100.0);
+                    blk.setSample (0, i, v); blk.setSample (1, i, -v);
+                }
+                o.processBlock (blk, midi);
+            }
+            check (o.correlation.load() < -0.95f, "and -1 when the sides cancel (" + juce::String (o.correlation.load(), 3) + ")");
+            o.resetPeakHold();
+        }
+
         // levels and effects don't remake BEFORE; clips and mutes do
         runOk ("set-track", cdd::obj ({ { "track", "Bass" }, { "volume_db", -4 } }));
         cmp.sessionChanged (s);
@@ -778,6 +805,245 @@ int main (int argc, char** argv)
             cdd::Session::addEffect (*t, "compressor")->set (0, -24.0f);
         auto again = ai.run ("gain-stage", {});
         check (s.changes.size() == 4, "staging again changes nothing when the levels are already right");
+    }
+
+    // the master, headroom, transient shaper, multiband compressor, phase alignment
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsShaping");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto sd = dir.getChildFile ("shaping"); sd.createDirectory();
+        const double sr = 44100.0;
+        auto write = [&] (const char* name, std::function<float(int)> gen, double seconds)
+        {
+            juce::AudioBuffer<float> b (1, (int) (seconds * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i));
+            auto f = sd.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto rmsDb = [] (const Rendered& r, double a, double b)
+        {
+            const int i0 = (int) (a * r.sr), n = juce::jmin ((int) ((b - a) * r.sr), r.buf.getNumSamples() - i0);
+            return n > 0 ? juce::Decibels::gainToDecibels (r.buf.getRMSLevel (0, i0, n), -200.0f) : -200.0f;
+        };
+        // a drum: a noise hit every half second that rings out
+        juce::Random rnd (3);
+        std::vector<float> noise ((size_t) (2.0 * sr));
+        for (auto& v : noise) v = rnd.nextFloat() * 2 - 1;
+        auto drum = write ("Snare.wav", [&] (int i)
+        {
+            const double t = std::fmod (i / sr, 0.5);
+            return 0.5f * noise[(size_t) i] * (float) std::exp (-t / 0.08);
+        }, 2.0);
+        s.addStems ({ drum });
+        auto mixOf = [&] (const char* name) { auto f = sd.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        auto dry = mixOf ("drum dry.wav");
+        auto r = ai.run ("add-effect", cdd::obj ({ { "track", "Snare" }, { "type", "transient" }, { "settings", cdd::obj ({ { "attack_db", 9 }, { "sustain_db", -9 } }) } }));
+        auto shaped = mixOf ("drum shaped.wav");
+        const float hitUp = rmsDb (shaped, 0.5, 0.505) - rmsDb (dry, 0.5, 0.505);
+        const float ringDown = rmsDb (shaped, 0.6, 0.75) - rmsDb (dry, 0.6, 0.75);
+        check (hitUp > 3.0f, "Transient shaper: the start of each hit comes up (" + juce::String (hitUp, 1) + " dB)");
+        check (ringDown < -3.0f, "and the ring after it comes down (" + juce::String (ringDown, 1) + " dB)");
+        ai.run ("remove-effect", cdd::obj ({ { "track", "Snare" }, { "effect", "transient" } }));
+
+        // multiband: flat when it does nothing; holds the lows down without touching the mids
+        auto both = write ("Bass Gtr.wav", [&] (int i)
+        {
+            const double t = i / sr;
+            return 0.5f * (float) std::sin (2 * juce::MathConstants<double>::pi * 60 * t) + 0.1f * (float) std::sin (2 * juce::MathConstants<double>::pi * 1000 * t);
+        }, 2.0);
+        ai.run ("set-track", cdd::obj ({ { "track", "Snare" }, { "mute", true } }));
+        s.addStems ({ both });
+        auto plain = mixOf ("mb plain.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Bass Gtr" }, { "type", "multiband" }, { "settings", cdd::obj ({ { "low_ratio", 1 } }) } }));
+        auto flat = mixOf ("mb flat.wav");
+        check (std::abs (rmsDb (flat, 0.5, 1.9) - rmsDb (plain, 0.5, 1.9)) < 0.2f, "Multiband: with nothing to do, it's flat");
+        ai.run ("set-effect", cdd::obj ({ { "track", "Bass Gtr" }, { "effect", "multiband" }, { "settings", cdd::obj ({ { "low_ratio", 6 }, { "low_threshold_db", -30 } }) } }));
+        auto held = mixOf ("mb held.wav");
+        auto band = [&] (const Rendered& x, double lo, double hi)
+        {
+            juce::IIRFilter a1, a2, b1, b2;
+            a1.setCoefficients (juce::IIRCoefficients::makeHighPass (x.sr, lo)); a2.setCoefficients (juce::IIRCoefficients::makeHighPass (x.sr, lo));
+            b1.setCoefficients (juce::IIRCoefficients::makeLowPass (x.sr, hi)); b2.setCoefficients (juce::IIRCoefficients::makeLowPass (x.sr, hi));
+            double sum = 0; int n = 0;
+            for (int i = 0; i < (int) (1.9 * x.sr) && i < x.buf.getNumSamples(); ++i)
+            {
+                const float y = b2.processSingleSampleRaw (b1.processSingleSampleRaw (a2.processSingleSampleRaw (a1.processSingleSampleRaw (x.buf.getSample (0, i)))));
+                if (i > (int) (0.5 * x.sr)) { sum += (double) y * y; ++n; }
+            }
+            return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-20);
+        };
+        const double lowDown = band (held, 30, 120) - band (plain, 30, 120), midSame = band (held, 600, 1600) - band (plain, 600, 1600);
+        check (lowDown < -6.0, "Multiband: the lows are held down (" + juce::String (lowDown, 1) + " dB)");
+        check (std::abs (midSame) < 0.5, "and the mids stay (" + juce::String (midSame, 2) + " dB)");
+        ai.run ("delete-track", cdd::obj ({ { "track", "Bass Gtr" } }));
+        ai.run ("set-track", cdd::obj ({ { "track", "Snare" }, { "mute", false } }));
+
+        // phase: a close mic and an overhead 1.5 ms later with the polarity flipped
+        const int lagS = (int) std::round (0.0015 * sr);
+        auto oh = write ("Overheads.wav", [&] (int i)
+        {
+            const int j = i - lagS;
+            if (j < 0) return 0.0f;
+            const double t = std::fmod (j / sr, 0.5);
+            return -0.3f * noise[(size_t) j] * (float) std::exp (-t / 0.08);
+        }, 2.0);
+        s.addStems ({ oh });
+        auto apart = mixOf ("phase apart.wav");
+        r = ai.run ("align", cdd::obj ({ { "track", "Snare" }, { "to", "Overheads" } }));
+        auto res = r["result"];
+        check ((bool) res["aligned"] && std::abs ((double) res["offset_ms"] + 1.5) < 0.05,
+               "Align finds the overhead 1.5 ms behind the close mic (" + res["offset_ms"].toString() + " ms)");
+        check (res["polarity_flipped"].toString() == "Snare" && (double) res["correlation_after"] > 0.95,
+               "and the flipped polarity (agreement " + res["correlation_before"].toString() + " -> " + res["correlation_after"].toString() + ")");
+        auto together = mixOf ("phase together.wav");
+        const float gained = rmsDb (together, 0.2, 1.9) - rmsDb (apart, 0.2, 1.9);
+        // apart they don't line up (powers add: 0.5^2 + 0.3^2); lined up they add in phase ((0.5 + 0.3)^2): +2.75 dB
+        check (std::abs (gained - 2.75f) < 0.4f, "lined up, the two add up in phase (+" + juce::String (gained, 1) + " dB, +2.75 expected)");
+
+        // the master: a chain for every track summed, and the mix ending at -6 dBFS true peak
+        r = ai.run ("add-effect", cdd::obj ({ { "track", "master" }, { "type", "compressor" }, { "settings", cdd::obj ({ { "threshold_db", -12 }, { "ratio", 2 } }) },
+                                              { "reason", "Glue." } }));
+        check (s.masterChain().size() == 1 && ai.run ("session", {})["master"]["chain"].size() == 1, "the master has its own chain");
+        r = ai.run ("headroom", {});
+        auto hr = r["result"];
+        auto finalMix = sd.getChildFile ("final.wav");
+        s.renderMix (finalMix, 32);
+        const double tp = cdd::truePeakDb (finalMix);
+        check (std::abs (tp + 6.0) < 0.15, "Headroom: the mix ends at -6 dBFS true peak (" + juce::String (tp, 2) + ", master " + hr["master_db"].toString() + " dB)");
+        check (s.changes.getLast().what.contains ("set-master") && s.changes.getLast().reason.contains ("headroom for mastering"), "with its reason in Claude's changes");
+        ai.run ("reject", cdd::obj ({ { "change", juce::String (s.changes.getLast().id) } }));
+        check (std::abs (s.masterVolumeDb() - (double) hr["master_was_db"]) < 0.05, "rejecting it puts the master level back");
+        ai.run ("remove-effect", cdd::obj ({ { "track", "master" }, { "effect", "compressor" } }));
+        check (s.masterChain().isEmpty(), "master effects come off again");
+    }
+
+    // width and mono bass, the level rider, noise and hum removal, more EQ bands
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsMore");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto md = dir.getChildFile ("more"); md.createDirectory();
+        const double sr = 44100.0;
+        const double twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const char* name, int chans, std::function<float(int, int)> gen, double seconds)
+        {
+            juce::AudioBuffer<float> b (chans, (int) (seconds * sr));
+            for (int c = 0; c < chans; ++c) for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (c, i, gen (c, i));
+            auto f = md.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (chans).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto mixOf = [&] (const char* name) { auto f = md.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        auto bandDb = [] (const Rendered& x, int ch, double lo, double hi, double a, double b)
+        {
+            juce::IIRFilter f1, f2, f3, f4;
+            f1.setCoefficients (juce::IIRCoefficients::makeHighPass (x.sr, lo)); f2.setCoefficients (juce::IIRCoefficients::makeHighPass (x.sr, lo));
+            f3.setCoefficients (juce::IIRCoefficients::makeLowPass (x.sr, hi)); f4.setCoefficients (juce::IIRCoefficients::makeLowPass (x.sr, hi));
+            double sum = 0; int n = 0;
+            for (int i = 0; i < (int) (b * x.sr) && i < x.buf.getNumSamples(); ++i)
+            {
+                const float y = f4.processSingleSampleRaw (f3.processSingleSampleRaw (f2.processSingleSampleRaw (f1.processSingleSampleRaw (x.buf.getSample (ch, i)))));
+                if (i >= (int) (a * x.sr)) { sum += (double) y * y; ++n; }
+            }
+            return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-20);
+        };
+        auto sideDb = [] (const Rendered& x, double a, double b)
+        {
+            double sum = 0; int n = 0;
+            for (int i = (int) (a * x.sr); i < (int) (b * x.sr) && i < x.buf.getNumSamples(); ++i, ++n)
+            { const float d = 0.5f * (x.buf.getSample (0, i) - x.buf.getSample (1, i)); sum += (double) d * d; }
+            return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-20);
+        };
+
+        // width: a stereo stem whose 60 Hz and 1 kHz are both spread wide (opposite in each side)
+        auto wide = write ("Synth Pad.wav", 2, [&] (int c, int i)
+        {
+            const double t = i / sr, side = c == 0 ? 1.0 : -1.0;
+            return (float) (0.2 * std::sin (twoPi * 300 * t) + side * (0.2 * std::sin (twoPi * 60 * t) + 0.1 * std::sin (twoPi * 1000 * t)));
+        }, 2.0);
+        s.addStems ({ wide });
+        auto plain = mixOf ("width plain.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Synth Pad" }, { "type", "width" }, { "settings", cdd::obj ({ { "width", 0 } }) } }));
+        auto mono = mixOf ("width mono.wav");
+        check (sideDb (mono, 0.3, 1.9) < sideDb (plain, 0.3, 1.9) - 60, "Width 0%: the track is mono");
+        ai.run ("set-effect", cdd::obj ({ { "track", "Synth Pad" }, { "effect", "width" }, { "settings", cdd::obj ({ { "width", 100 }, { "mono_below_hz", 150 } }) } }));
+        auto monoBass = mixOf ("width monobass.wav");
+        auto diffBand = [&] (const Rendered& x, double lo, double hi)
+        {   // the side signal in a band
+            Rendered d; d.sr = x.sr; d.buf.setSize (1, x.buf.getNumSamples());
+            for (int i = 0; i < x.buf.getNumSamples(); ++i) d.buf.setSample (0, i, 0.5f * (x.buf.getSample (0, i) - x.buf.getSample (1, i)));
+            return bandDb (d, 0, lo, hi, 0.3, 1.9);
+        };
+        const double lowSide = diffBand (monoBass, 40, 90) - diffBand (plain, 40, 90), highSide = diffBand (monoBass, 700, 1500) - diffBand (plain, 700, 1500);
+        check (lowSide < -12.0, "Mono below 150 Hz: the 60 Hz spread is gone from the sides (" + juce::String (lowSide, 1) + " dB)");
+        check (std::abs (highSide) < 1.0, "and 1 kHz stays wide (" + juce::String (highSide, 2) + " dB)");
+        ai.run ("set-effect", cdd::obj ({ { "track", "Synth Pad" }, { "effect", "width" }, { "settings", cdd::obj ({ { "width", 200 }, { "mono_below_hz", 0 } }) } }));
+        auto wider = mixOf ("width wider.wav");
+        check (std::abs (sideDb (wider, 0.3, 1.9) - sideDb (plain, 0.3, 1.9) - 6.02) < 0.3, "Width 200%: the sides are twice as loud");
+        ai.run ("delete-track", cdd::obj ({ { "track", "Synth Pad" } }));
+
+        // rider: phrases 20 dB apart come closer together
+        auto vox = write ("Lead Vox.wav", 1, [&] (int, int i)
+        {
+            const double t = i / sr;
+            const double amp = std::fmod (t, 2.0) < 1.0 ? 0.3 : 0.03;   // loud line, quiet line
+            return (float) (amp * std::sin (twoPi * 220 * t));
+        }, 8.0);
+        s.addStems ({ vox });
+        auto raw = mixOf ("rider raw.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "rider" }, { "settings", cdd::obj ({ { "target_db", -20 }, { "range_db", 10 }, { "speed_ms", 150 } }) } }));
+        auto ridden = mixOf ("rider ridden.wav");
+        auto lvl = [] (const Rendered& x, double a, double b) { return juce::Decibels::gainToDecibels (x.buf.getRMSLevel (0, (int) (a * x.sr), (int) ((b - a) * x.sr))); };
+        const float before = lvl (raw, 4.5, 4.95) - lvl (raw, 5.5, 5.95), after = lvl (ridden, 4.5, 4.95) - lvl (ridden, 5.5, 5.95);
+        check (std::abs (before - 20.0f) < 0.5f && after < 6.0f, "Level rider: lines 20 dB apart end up " + juce::String (after, 1) + " dB apart");
+        ai.run ("delete-track", cdd::obj ({ { "track", "Lead Vox" } }));
+
+        // noise removal: a guitar note with gaps, hiss under everything, and 60 Hz hum
+        juce::Random rnd (11);
+        auto gtr = write ("Gtr DI.wav", 1, [&] (int, int i)
+        {
+            const double t = i / sr;
+            const bool playing = (t > 1.0 && t < 2.0) || (t > 3.0 && t < 4.0);
+            float x = (float) (playing ? 0.25 * std::sin (twoPi * 440 * t) : 0.0);
+            x += 0.004f * (rnd.nextFloat() * 2 - 1);                                        // hiss, about -50 dBFS
+            for (int h = 1; h <= 4; ++h) x += (float) (0.01 / h * std::sin (twoPi * 60 * h * t));  // hum
+            return x;
+        }, 6.0);
+        s.addStems ({ gtr });
+        auto noisy = mixOf ("noise raw.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Gtr DI" }, { "type", "denoise" }, { "settings", cdd::obj ({ { "hum", 0 }, { "hiss_db", 0 } }) } }));
+        auto through = mixOf ("noise through.wav");
+        check (std::abs (lvl (through, 1.2, 1.8) - lvl (noisy, 1.2, 1.8)) < 0.1f, "Noise removal switched to nothing passes the sound untouched");
+        ai.run ("set-effect", cdd::obj ({ { "track", "Gtr DI" }, { "effect", "denoise" }, { "settings", cdd::obj ({ { "hum", 2 }, { "hiss_db", 18 } }) } }));
+        auto clean = mixOf ("noise clean.wav");
+        const double hissDown = bandDb (clean, 0, 2000, 12000, 4.6, 5.8) - bandDb (noisy, 0, 2000, 12000, 4.6, 5.8);
+        const double humDown = bandDb (clean, 0, 50, 70, 4.6, 5.8) - bandDb (noisy, 0, 50, 70, 4.6, 5.8);
+        const double noteKept = bandDb (clean, 0, 380, 500, 3.3, 3.9) - bandDb (noisy, 0, 380, 500, 3.3, 3.9);
+        check (hissDown < -10.0, "Noise removal: the hiss between notes comes down (" + juce::String (hissDown, 1) + " dB)");
+        check (humDown < -15.0, "and the 60 Hz hum is gone (" + juce::String (humDown, 1) + " dB)");
+        check (std::abs (noteKept) < 1.0, "while the note stays (" + juce::String (noteKept, 2) + " dB)");
+        check (std::abs (cdd::Session::chain (*s.tracks()[0])[0]->getLatencySeconds() - 2048.0 / s.edit().engine.getDeviceManager().getSampleRate()) < 1e-6
+               || cdd::Session::chain (*s.tracks()[0])[0]->getLatencySeconds() > 0.03, "and tells the engine its delay, so every track stays in time");
+        ai.run ("delete-track", cdd::obj ({ { "track", "Gtr DI" } }));
+
+        // EQ: four mid bands now
+        auto tone = write ("Tone.wav", 1, [&] (int, int i) { return (float) (0.2 * std::sin (twoPi * 2000 * i / sr)); }, 1.0);
+        s.addStems ({ tone });
+        auto t0 = mixOf ("eq flat.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Tone" }, { "type", "eq" }, { "settings", cdd::obj ({ { "mid3_hz", 2000 }, { "mid3_db", -12 } }) } }));
+        auto t1 = mixOf ("eq mid3.wav");
+        const float cut = lvl (t1, 0.3, 0.9) - lvl (t0, 0.3, 0.9);
+        check (std::abs (cut + 12.0f) < 0.3f, "EQ: the new mid bands cut where they're set (" + juce::String (cut, 1) + " dB at 2 kHz)");
     }
 
     // de-esser and resonance suppressor

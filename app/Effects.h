@@ -83,6 +83,9 @@ public:
         if (keyed() && ins != nullptr) ins->add ("Key");
     }
     virtual double tailSeconds() const { return 0.0; }
+    /** Samples the effect's output lags its input (the engine lines every track up for it). */
+    virtual int latencySamples() const { return 0; }
+    double getLatencySeconds() override { return sampleRate > 0 ? latencySamples() / sampleRate : 0.0; }
 
     //==============================================================================
     int getNumOutputChannelsGivenInputs (int) override { return 2; }
@@ -97,6 +100,8 @@ public:
         mixSmoothed.reset (sampleRate, 0.03);
         mixSmoothed.setCurrentAndTargetValue (get (indexOf ("mix")));
         prepare ({ sampleRate, (juce::uint32) maxBlock, 2 });
+        for (auto& r : dryRing) r.assign ((size_t) juce::jmax (1, latencySamples()), 0.0f);
+        ringPos = 0;
     }
     void deinitialise() override {}
     void reset() override { resetState(); }
@@ -116,14 +121,23 @@ public:
             juce::dsp::AudioBlock<float> block (b.getArrayOfWritePointers(), (size_t) chans, (size_t) (start + pos), (size_t) len);
             process (block);
             mixSmoothed.setTargetValue (get (indexOf ("mix")));
+            const int lat = latencySamples();
             for (int i = 0; i < len; ++i)
             {
                 const float m = mixSmoothed.getNextValue();
                 for (int c = 0; c < chans; ++c)
                 {
                     auto* w = b.getWritePointer (c, start + pos);
-                    w[i] = dry.getSample (c, i) * (1.0f - m) + w[i] * m;
+                    float d = dry.getSample (c, i);
+                    if (lat > 0 && (int) dryRing[c].size() == lat)   // the dry sound waits as long as the effect does
+                    {
+                        const float delayed = dryRing[c][(size_t) ringPos];
+                        dryRing[c][(size_t) ringPos] = d;
+                        d = delayed;
+                    }
+                    w[i] = d * (1.0f - m) + w[i] * m;
                 }
+                if (lat > 0) ringPos = (ringPos + 1) % lat;
             }
         }
         te::sanitiseValues (b, start, n, 4.0f);
@@ -142,6 +156,8 @@ protected:
     virtual void resetState() {}
     float p (const char* id) const { return get (indexOf (id)); }
 
+    std::vector<float> dryRing[2];
+    int ringPos = 0;
     const float* keyData = nullptr;   // the key track's sound for this block (keyed effects; null: no key)
     double sampleRate = 44100.0;
     int maxBlock = 512;
@@ -176,6 +192,12 @@ public:
         { "mid2_hz", "Mid 2 freq", 500, 16000, 3000, "Hz", 3000 },
         { "mid2_db", "Mid 2", -18, 18, 0, "dB" },
         { "mid2_q", "Mid 2 width (Q)", 0.3f, 8, 1, "", 1.2f },
+        { "mid3_hz", "Mid 3 freq", 40, 16000, 250, "Hz", 900 },
+        { "mid3_db", "Mid 3", -18, 18, 0, "dB" },
+        { "mid3_q", "Mid 3 width (Q)", 0.3f, 16, 4, "", 2.0f },
+        { "mid4_hz", "Mid 4 freq", 40, 16000, 5000, "Hz", 3000 },
+        { "mid4_db", "Mid 4", -18, 18, 0, "dB" },
+        { "mid4_q", "Mid 4 width (Q)", 0.3f, 16, 4, "", 2.0f },
         { "high_hz", "High freq", 2000, 16000, 8000, "Hz", 6000 },
         { "high_db", "High", -18, 18, 0, "dB" },
         { "lowpass_hz", "Low-pass", 1000, 20000, 20000, "Hz", 8000 } }, 1.0f) {}
@@ -183,36 +205,45 @@ public:
 private:
     using F = juce::dsp::IIR::Filter<float>;
     using C = juce::dsp::IIR::Coefficients<float>;
-    F f[6][2];
-    float last[12] {};
+    static constexpr int bands = 8;
+    static constexpr int nv = 18;
+    F f[bands][2];
+    float last[nv] {};
+    bool used[bands] {};
     void prepare (const juce::dsp::ProcessSpec&) override { for (auto& b : f) for (auto& x : b) x.reset(); std::fill (std::begin (last), std::end (last), -1.0f); }
     void resetState() override { for (auto& b : f) for (auto& x : b) x.reset(); }
     void update()
     {
-        float now[12];
-        for (int i = 0; i < 12; ++i) now[i] = get (i);
-        if (std::equal (std::begin (now), std::end (now), std::begin (last))) return;
-        std::copy (std::begin (now), std::end (now), std::begin (last));
+        static const char* ids[nv] { "highpass_hz", "low_hz", "low_db", "mid1_hz", "mid1_db", "mid1_q", "mid2_hz", "mid2_db", "mid2_q",
+                                     "mid3_hz", "mid3_db", "mid3_q", "mid4_hz", "mid4_db", "mid4_q", "high_hz", "high_db", "lowpass_hz" };
+        float v[nv];
+        for (int i = 0; i < nv; ++i) v[i] = p (ids[i]);
+        if (std::equal (std::begin (v), std::end (v), std::begin (last))) return;
+        std::copy (std::begin (v), std::end (v), std::begin (last));
         const double sr = sampleRate, nyq = sr * 0.49;
         auto g = [] (float db) { return juce::Decibels::decibelsToGain (db); };
-        C::Ptr c[6] = {
-            C::makeHighPass (sr, juce::jmin ((double) now[0], nyq)),
-            C::makeLowShelf (sr, juce::jmin ((double) now[1], nyq), 0.71f, g (now[2])),
-            C::makePeakFilter (sr, juce::jmin ((double) now[3], nyq), now[5], g (now[4])),
-            C::makePeakFilter (sr, juce::jmin ((double) now[6], nyq), now[8], g (now[7])),
-            C::makeHighShelf (sr, juce::jmin ((double) now[9], nyq), 0.71f, g (now[10])),
-            C::makeLowPass (sr, juce::jmin ((double) now[11], nyq)) };
-        for (int b = 0; b < 6; ++b) for (auto& x : f[b]) *x.coefficients = *c[b];
+        auto hz = [nyq] (float x) { return juce::jmin ((double) x, nyq); };
+        C::Ptr c[bands] = {
+            C::makeHighPass (sr, hz (v[0])),
+            C::makeLowShelf (sr, hz (v[1]), 0.71f, g (v[2])),
+            C::makePeakFilter (sr, hz (v[3]), v[5], g (v[4])),
+            C::makePeakFilter (sr, hz (v[6]), v[8], g (v[7])),
+            C::makePeakFilter (sr, hz (v[9]), v[11], g (v[10])),
+            C::makePeakFilter (sr, hz (v[12]), v[14], g (v[13])),
+            C::makeHighShelf (sr, hz (v[15]), 0.71f, g (v[16])),
+            C::makeLowPass (sr, hz (v[17])) };
+        for (int b = 0; b < bands; ++b) for (auto& x : f[b]) *x.coefficients = *c[b];
+        const bool u[bands] = { v[0] > 20.5f, std::abs (v[2]) > 0.01f, std::abs (v[4]) > 0.01f, std::abs (v[7]) > 0.01f,
+                                std::abs (v[10]) > 0.01f, std::abs (v[13]) > 0.01f, std::abs (v[16]) > 0.01f, v[17] < 19990.0f };
+        std::copy (std::begin (u), std::end (u), std::begin (used));
     }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         update();
-        const bool used[6] = { last[0] > 20.5f, std::abs (last[2]) > 0.01f, std::abs (last[4]) > 0.01f,
-                               std::abs (last[7]) > 0.01f, std::abs (last[10]) > 0.01f, last[11] < 19990.0f };
         for (size_t ch = 0; ch < blk.getNumChannels(); ++ch)
         {
             auto* d = blk.getChannelPointer (ch);
-            for (int b = 0; b < 6; ++b)
+            for (int b = 0; b < bands; ++b)
                 if (used[b])
                     for (size_t i = 0; i < blk.getNumSamples(); ++i) d[i] = f[b][ch].processSample (d[i]);
         }
@@ -432,6 +463,398 @@ private:
         ph.setFeedback (p ("feedback")); ph.setMix (1.0f);
         juce::dsp::ProcessContextReplacing<float> ctx (blk);
         ph.process (ctx);
+    }
+};
+
+/** A transient shaper: turns the start of each hit (attack) and what rings after it (sustain) up or down,
+    whatever the level, so drums get more snap or less ring without a compressor changing the tone. */
+class TransientEffect : public CDEffect
+{
+public:
+    explicit TransientEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "attack_db", "Attack", -12, 12, 0, "dB" },
+        { "sustain_db", "Sustain", -12, 12, 0, "dB" },
+        { "speed_ms", "Hit length", 5, 60, 20, "ms", 20 } }, 1.0f) {}
+    CDD_EFFECT (TransientEffect, "cdTransient", "Transient Shaper", "transient")
+private:
+    float fast = 0, slow = 0, hold = 0, gainDb = 0;
+    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
+    void resetState() override { fast = slow = hold = 0; gainDb = 0; }
+    static float coef (double sr, double ms) { return (float) std::exp (-1.0 / (sr * ms * 0.001)); }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float atk = p ("attack_db"), sus = p ("sustain_db"), len = p ("speed_ms");
+        const float fA = coef (sampleRate, 0.3), fR = coef (sampleRate, len);          // follows the hit closely
+        const float sA = coef (sampleRate, len), sR = coef (sampleRate, len);            // lags behind the start of each hit
+        const float hA = coef (sampleRate, 0.3), hR = coef (sampleRate, len * 12.0);     // holds on through the ring
+        const float smooth = coef (sampleRate, 1.0);
+        const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
+        for (int i = 0; i < n; ++i)
+        {
+            float x = 0;
+            for (int ch = 0; ch < chans; ++ch) x = juce::jmax (x, std::abs (blk.getSample (ch, i)));
+            fast = x > fast ? fA * fast + (1 - fA) * x : fR * fast + (1 - fR) * x;
+            slow = x > slow ? sA * slow + (1 - sA) * x : sR * slow + (1 - sR) * x;
+            hold = x > hold ? hA * hold + (1 - hA) * x : hR * hold + (1 - hR) * x;
+            const float dF = juce::Decibels::gainToDecibels (fast + 1.0e-9f), dS = juce::Decibels::gainToDecibels (slow + 1.0e-9f),
+                        dH = juce::Decibels::gainToDecibels (hold + 1.0e-9f);
+            const bool heard = fast > 1.0e-4f;   // nothing to shape in silence
+            const float onset = heard ? juce::jlimit (0.0f, 1.0f, (dF - dS) / 6.0f) : 0.0f;
+            const float ring  = heard ? juce::jlimit (0.0f, 1.0f, (dH - dF) / 6.0f) : 0.0f;
+            const float want = atk * onset + sus * ring;
+            gainDb = want + (gainDb - want) * smooth;
+            const float g = juce::Decibels::decibelsToGain (gainDb);
+            for (int ch = 0; ch < chans; ++ch) blk.setSample (ch, i, blk.getSample (ch, i) * g);
+        }
+    }
+};
+
+/** A 3-band compressor: the lows, mids and highs each get their own compressor, so a booming bass note
+    or chugging low end is held down without squashing the rest. All ratios at 1 and gains at 0 is flat. */
+class MultibandEffect : public CDEffect
+{
+public:
+    explicit MultibandEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "low_hz", "Low / mid", 40, 600, 150, "Hz", 150 },
+        { "high_hz", "Mid / high", 800, 12000, 3000, "Hz", 3000 },
+        { "low_threshold_db", "Low threshold", -60, 0, -20, "dB" },
+        { "low_ratio", "Low ratio", 1, 10, 3, "x", 3 },
+        { "low_gain_db", "Low gain", -12, 12, 0, "dB" },
+        { "mid_threshold_db", "Mid threshold", -60, 0, -20, "dB" },
+        { "mid_ratio", "Mid ratio", 1, 10, 1, "x", 3 },
+        { "mid_gain_db", "Mid gain", -12, 12, 0, "dB" },
+        { "high_threshold_db", "High threshold", -60, 0, -20, "dB" },
+        { "high_ratio", "High ratio", 1, 10, 1, "x", 3 },
+        { "high_gain_db", "High gain", -12, 12, 0, "dB" },
+        { "attack_ms", "Attack", 0.5f, 100, 10, "ms", 10 },
+        { "release_ms", "Release", 20, 1000, 150, "ms", 150 } }, 1.0f) {}
+    CDD_EFFECT (MultibandEffect, "cdMultiband", "Multiband Compressor", "multiband")
+    std::atomic<float> reductionDb[3] {};
+private:
+    using LR = juce::dsp::LinkwitzRileyFilter<float>;
+    LR lp1, hp1, ap2, lp2, hp2;
+    juce::dsp::Compressor<float> comp[3];
+    juce::AudioBuffer<float> band[3];
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        for (auto* f : { &lp1, &hp1, &ap2, &lp2, &hp2 }) f->prepare (s);
+        lp1.setType (LR::Type::lowpass); hp1.setType (LR::Type::highpass); ap2.setType (LR::Type::allpass);
+        lp2.setType (LR::Type::lowpass); hp2.setType (LR::Type::highpass);
+        for (auto& c : comp) c.prepare (s);
+        for (auto& b : band) b.setSize ((int) s.numChannels, (int) s.maximumBlockSize);
+    }
+    void resetState() override { for (auto* f : { &lp1, &hp1, &ap2, &lp2, &hp2 }) f->reset(); for (auto& c : comp) c.reset(); }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float f1 = juce::jlimit (20.0f, (float) (sampleRate * 0.2), p ("low_hz"));
+        const float f2 = juce::jlimit (f1 * 1.5f, (float) (sampleRate * 0.45), p ("high_hz"));
+        lp1.setCutoffFrequency (f1); hp1.setCutoffFrequency (f1);
+        ap2.setCutoffFrequency (f2); lp2.setCutoffFrequency (f2); hp2.setCutoffFrequency (f2);
+        const char* names[3] { "low", "mid", "high" };
+        for (int b = 0; b < 3; ++b)
+        {
+            const juce::String n (names[b]);
+            comp[b].setThreshold (p ((n + "_threshold_db").toRawUTF8())); comp[b].setRatio (p ((n + "_ratio").toRawUTF8()));
+            comp[b].setAttack (p ("attack_ms")); comp[b].setRelease (p ("release_ms"));
+        }
+        const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
+        if (n > band[0].getNumSamples() || chans > band[0].getNumChannels()) return;
+        for (int ch = 0; ch < chans; ++ch)
+        {
+            auto* in = blk.getChannelPointer ((size_t) ch);
+            auto* lo = band[0].getWritePointer (ch); auto* mi = band[1].getWritePointer (ch); auto* hi = band[2].getWritePointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = in[i];
+                lo[i] = ap2.processSample (ch, lp1.processSample (ch, x));   // the allpass keeps the three bands summing flat
+                const float rest = hp1.processSample (ch, x);
+                mi[i] = lp2.processSample (ch, rest);
+                hi[i] = hp2.processSample (ch, rest);
+            }
+        }
+        const char* gains[3] { "low_gain_db", "mid_gain_db", "high_gain_db" };
+        for (int b = 0; b < 3; ++b)
+        {
+            juce::dsp::AudioBlock<float> bb (band[b].getArrayOfWritePointers(), (size_t) chans, (size_t) n);
+            float before = 0, after = 0;
+            for (int ch = 0; ch < chans; ++ch) before += band[b].getRMSLevel (ch, 0, n);
+            if (p (b == 0 ? "low_ratio" : b == 1 ? "mid_ratio" : "high_ratio") > 1.001f)
+            {
+                juce::dsp::ProcessContextReplacing<float> ctx (bb);
+                comp[b].process (ctx);
+            }
+            for (int ch = 0; ch < chans; ++ch) after += band[b].getRMSLevel (ch, 0, n);
+            reductionDb[b] = before > 1.0e-6f ? juce::Decibels::gainToDecibels (after / before) : 0.0f;
+            bb.multiplyBy (juce::Decibels::decibelsToGain (p (gains[b])));
+        }
+        blk.clear();
+        for (int b = 0; b < 3; ++b)
+            for (int ch = 0; ch < chans; ++ch)
+                juce::FloatVectorOperations::add (blk.getChannelPointer ((size_t) ch), band[b].getReadPointer (ch), n);
+    }
+};
+
+/** Phase: flips the polarity and/or delays the track by a fraction of a millisecond, to line up
+    microphones on the same source (close drums against overheads, a guitar DI against its amp). */
+class PhaseEffect : public CDEffect
+{
+public:
+    explicit PhaseEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "invert", "Polarity flip", 0, 1, 0, "" },
+        { "delay_ms", "Delay", 0, 20, 0, "ms", 2 } }, 1.0f) {}
+    CDD_EFFECT (PhaseEffect, "cdPhase", "Phase", "phase")
+private:
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> delay { 4096 };
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        delay.setMaximumDelayInSamples ((int) std::ceil (s.sampleRate * 0.021) + 8);
+        delay.prepare (s);
+    }
+    void resetState() override { delay.reset(); }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float d = (float) (p ("delay_ms") * 0.001 * sampleRate);
+        const float sign = p ("invert") >= 0.5f ? -1.0f : 1.0f;
+        delay.setDelay (d);
+        const int n = (int) blk.getNumSamples();
+        for (size_t ch = 0; ch < blk.getNumChannels(); ++ch)
+        {
+            auto* x = blk.getChannelPointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                delay.pushSample ((int) ch, x[i]);
+                x[i] = sign * delay.popSample ((int) ch);
+            }
+        }
+    }
+};
+
+/** Stereo width: narrower (0% is mono) or wider (up to 200%), and the low end kept in mono below a frequency,
+    so the bass and kick stay solid in the centre. */
+class WidthEffect : public CDEffect
+{
+public:
+    explicit WidthEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "width", "Width", 0, 200, 100, "%" },
+        { "mono_below_hz", "Mono below", 0, 300, 0, "Hz", 100 } }, 1.0f) {}
+    CDD_EFFECT (WidthEffect, "cdWidth", "Stereo Width", "width")
+private:
+    juce::dsp::IIR::Filter<float> sideHp, sideHp2;
+    float lastHz = -1;
+    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
+    void resetState() override { sideHp.reset(); sideHp2.reset(); lastHz = -1; }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        if (blk.getNumChannels() < 2) return;
+        const float w = p ("width") / 100.0f, hz = p ("mono_below_hz");
+        if (hz != lastHz && hz >= 20.0f)
+        {
+            lastHz = hz;
+            auto c = juce::dsp::IIR::Coefficients<float>::makeHighPass (sampleRate, hz, 0.7071f);
+            *sideHp.coefficients = *c; *sideHp2.coefficients = *c;
+        }
+        auto* l = blk.getChannelPointer (0); auto* r = blk.getChannelPointer (1);
+        for (size_t i = 0; i < blk.getNumSamples(); ++i)
+        {
+            const float m = 0.5f * (l[i] + r[i]);
+            float sd = 0.5f * (l[i] - r[i]) * w;
+            if (hz >= 20.0f) sd = sideHp2.processSample (sideHp.processSample (sd));   // no stereo spread below hz
+            l[i] = m + sd; r[i] = m - sd;
+        }
+    }
+};
+
+/** A level rider: rides the track's level toward a target, phrase by phrase, within a set range: quiet lines
+    come up and loud ones come down, smoother than a compressor. Below the gate (breaths, silence) it holds. */
+class RiderEffect : public CDEffect
+{
+public:
+    explicit RiderEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "target_db", "Target", -40, 0, -18, "dB" },
+        { "range_db", "Range", 0, 12, 6, "dB" },
+        { "speed_ms", "Speed", 50, 2000, 300, "ms", 300 },
+        { "gate_db", "Gate", -70, -20, -45, "dB" } }, 1.0f) {}
+    CDD_EFFECT (RiderEffect, "cdRider", "Level Rider", "rider")
+    std::atomic<float> rideDb { 0.0f };
+private:
+    double ms = 0; float gDb = 0;
+    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
+    void resetState() override { ms = 0; gDb = 0; }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float target = p ("target_db"), range = p ("range_db"), gate = p ("gate_db");
+        const double a = std::exp (-1.0 / (sampleRate * 0.05));                          // the level, over 50 ms
+        const float follow = (float) std::exp (-1.0 / (sampleRate * p ("speed_ms") * 0.001));
+        const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
+        for (int i = 0; i < n; ++i)
+        {
+            double x2 = 0;
+            for (int ch = 0; ch < chans; ++ch) x2 += (double) blk.getSample (ch, i) * blk.getSample (ch, i);
+            ms = a * ms + (1 - a) * x2 / chans;
+            const float lvl = (float) (10.0 * std::log10 (ms + 1e-12));
+            if (lvl > gate)
+            {
+                const float want = juce::jlimit (-range, range, target - lvl);
+                gDb = want + (gDb - want) * follow;
+            }
+            const float g = juce::Decibels::decibelsToGain (gDb);
+            for (int ch = 0; ch < chans; ++ch) blk.setSample (ch, i, blk.getSample (ch, i) * g);
+        }
+        rideDb = gDb;
+    }
+};
+
+/** Noise and hum removal: notches out mains hum (50 or 60 Hz and its harmonics), and turns down the steady hiss
+    under the playing. It learns the noise floor by itself from the quiet moments, so sustain and palm mutes stay. */
+class DenoiseEffect : public CDEffect
+{
+public:
+    explicit DenoiseEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "hum", "Hum (0 off, 1 = 50 Hz, 2 = 60 Hz)", 0, 2, 0, "" },
+        { "hiss_db", "Hiss reduction", 0, 30, 12, "dB" },
+        { "sensitivity_db", "Above the noise by", 0, 12, 6, "dB" } }, 1.0f) {}
+    CDD_EFFECT (DenoiseEffect, "cdDenoise", "Noise Removal", "denoise")
+    int latencySamples() const override { return N; }
+private:
+    static constexpr int order = 11, N = 1 << order, hop = N / 4, harmonics = 6;
+    juce::dsp::FFT fft { order };
+    std::vector<float> win, in[2], out[2], work, floorMag, gainS, mag, psd, subMin;
+    std::array<std::vector<float>, 6> history;   // 6 stretches of ~0.75 s
+    int subCount = 0, histPos = 0, histFilled = 0, framesSeen = 0;
+    static constexpr int subLen = 64;
+    int count = 0;
+    bool learnt = false;
+    juce::dsp::IIR::Filter<float> notch[harmonics][2];
+    int lastHum = -1;
+    void prepare (const juce::dsp::ProcessSpec&) override
+    {
+        win.resize (N);
+        for (int i = 0; i < N; ++i) win[(size_t) i] = std::sqrt (0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * i / N));
+        for (int c = 0; c < 2; ++c) { in[c].assign (N, 0.0f); out[c].assign (N, 0.0f); }
+        work.assign ((size_t) N * 2, 0.0f);
+        floorMag.assign (N / 2 + 1, 0.0f); gainS.assign (N / 2 + 1, 1.0f); mag.assign (N / 2 + 1, 0.0f); psd.assign (N / 2 + 1, 0.0f);
+        subMin.assign (N / 2 + 1, 1.0e30f);
+        for (auto& h : history) h.assign (N / 2 + 1, 1.0e30f);
+        resetState();
+    }
+    void resetState() override
+    {
+        for (int c = 0; c < 2; ++c) { std::fill (in[c].begin(), in[c].end(), 0.0f); std::fill (out[c].begin(), out[c].end(), 0.0f); }
+        std::fill (floorMag.begin(), floorMag.end(), 0.0f); std::fill (gainS.begin(), gainS.end(), 1.0f);
+        count = 0; learnt = false; lastHum = -1; subCount = 0; histPos = 0; histFilled = 0; framesSeen = 0;
+        std::fill (subMin.begin(), subMin.end(), 1.0e30f);
+        for (auto& h : notch) for (auto& f : h) f.reset();
+    }
+    void frame (int chans)
+    {
+        const int bins = N / 2 + 1;
+        const float minGain = juce::Decibels::decibelsToGain (-p ("hiss_db"));
+        const float sens = juce::Decibels::decibelsToGain (p ("sensitivity_db"));
+        // the level in each bin, both channels together
+        std::fill (mag.begin(), mag.end(), 0.0f);
+        std::vector<std::vector<float>> spec ((size_t) chans);
+        for (int c = 0; c < chans; ++c)
+        {
+            std::fill (work.begin(), work.end(), 0.0f);
+            for (int i = 0; i < N; ++i) work[(size_t) i] = in[c][(size_t) i] * win[(size_t) i];
+            fft.performRealOnlyForwardTransform (work.data(), false);   // the full spectrum: the inverse needs both halves
+            spec[(size_t) c] = work;
+            for (int k = 0; k < bins; ++k) mag[(size_t) k] += std::hypot (work[(size_t) (2 * k)], work[(size_t) (2 * k + 1)]) / (float) chans;
+        }
+        // each bin's level averaged over a few looks, and the noise floor under it: drops quickly to the
+        // quietest the bin gets, creeps back up slowly (so it follows a changing noise, never the playing)
+        for (int k = 0; k < bins; ++k)
+        {
+            float& ps = psd[(size_t) k];
+            const float m2 = mag[(size_t) k] * mag[(size_t) k];
+            ps = (learnt && ps > 1.0e-20f) ? 0.75f * ps + 0.25f * m2 : m2;
+            // the lowest it has been over the last few seconds (silence aside): that's the noise
+            float& cur = subMin[(size_t) k];
+            if (ps > 1.0e-20f && framesSeen > N / hop + 8) cur = juce::jmin (cur, ps);   // not while sound is still arriving
+        }
+        learnt = true;
+        {   // frames only count once there's been sound for a while (the start of a render is part silence)
+            float e = 0; for (int k = 1; k < bins; ++k) e += mag[(size_t) k];
+            framesSeen = e > 1.0e-6f ? framesSeen + 1 : 0;
+        }
+        if (++subCount >= subLen)
+        {   // a new stretch: remember this one's lows, forget the oldest
+            subCount = 0;
+            history[(size_t) histPos] = subMin;
+            histPos = (histPos + 1) % (int) history.size();
+            histFilled = juce::jmin ((int) history.size(), histFilled + 1);
+            std::fill (subMin.begin(), subMin.end(), 1.0e30f);
+        }
+        for (int k = 0; k < bins; ++k)
+        {
+            float m = subMin[(size_t) k];
+            for (int h = 0; h < histFilled; ++h) m = juce::jmin (m, history[(size_t) h][(size_t) k]);
+            floorMag[(size_t) k] = m < 1.0e29f ? m * 2.0f : 0.0f;   // the lows of a noisy bin sit about 3 dB under its average
+        }
+        // how much of each bin is noise (Wiener-style); smoothed in time and across neighbours so it doesn't warble
+        for (int k = 0; k < bins; ++k)
+        {
+            const float ps = psd[(size_t) k], noise = floorMag[(size_t) k] * sens * sens;
+            float g = ps > 1e-18f ? juce::jlimit (minGain, 1.0f, 1.0f - noise / ps) : minGain;
+            float& gs = gainS[(size_t) k];
+            gs = g > gs ? 0.5f * gs + 0.5f * g : 0.85f * gs + 0.15f * g;   // opens quickly, closes slowly
+        }
+        for (int c = 0; c < chans; ++c)
+        {
+            auto& w = spec[(size_t) c];
+            for (int k = 0; k < bins; ++k)
+            {
+                const float g = (gainS[(size_t) juce::jmax (0, k - 1)] + gainS[(size_t) k] + gainS[(size_t) juce::jmin (bins - 1, k + 1)]) / 3.0f;
+                w[(size_t) (2 * k)] *= g; w[(size_t) (2 * k + 1)] *= g;
+                if (k > 0 && k < N / 2) { w[(size_t) (2 * (N - k))] *= g; w[(size_t) (2 * (N - k) + 1)] *= g; }   // its mirror
+            }
+            fft.performRealOnlyInverseTransform (w.data());
+            std::memmove (out[c].data(), out[c].data() + hop, sizeof (float) * (size_t) (N - hop));
+            std::fill (out[c].begin() + (N - hop), out[c].end(), 0.0f);
+            for (int i = 0; i < N; ++i) out[c][(size_t) i] += w[(size_t) i] * win[(size_t) i] * 0.5f;   // sqrt-Hann twice at 75% overlap sums to 2
+            std::memmove (in[c].data(), in[c].data() + hop, sizeof (float) * (size_t) (N - hop));
+        }
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const int chans = juce::jmin (2, (int) blk.getNumChannels()), n = (int) blk.getNumSamples();
+        const int hum = juce::roundToInt (p ("hum"));
+        if (hum != lastHum)
+        {
+            lastHum = hum;
+            const double base = hum == 1 ? 50.0 : 60.0;
+            for (int h = 0; h < harmonics; ++h)
+                if (hum > 0 && base * (h + 1) < sampleRate * 0.45)
+                {
+                    auto c = juce::dsp::IIR::Coefficients<float>::makeNotch (sampleRate, base * (h + 1), 45.0f);   // narrow, so notes near the hum keep their level
+                    for (auto& f : notch[h]) *f.coefficients = *c;
+                }
+        }
+        const bool hissOn = p ("hiss_db") > 0.05f;
+        for (int i = 0; i < n; ++i)
+        {
+            for (int c = 0; c < chans; ++c)
+            {
+                float x = blk.getSample (c, i);
+                if (hum > 0)
+                    for (int h = 0; h < harmonics; ++h)
+                        if ((hum == 1 ? 50.0 : 60.0) * (h + 1) < sampleRate * 0.45) x = notch[h][c].processSample (x);
+                in[c][(size_t) (N - hop + count)] = x;
+                blk.setSample (c, i, out[c][(size_t) count]);
+            }
+            if (++count == hop)
+            {
+                count = 0;
+                if (hissOn) frame (chans);
+                else
+                    for (int c = 0; c < chans; ++c)
+                    {   // no hiss reduction: the sound passes through the same delay, untouched
+                        std::memmove (out[c].data(), out[c].data() + hop, sizeof (float) * (size_t) (N - hop));
+                        std::memcpy (out[c].data() + (N - hop), in[c].data(), sizeof (float) * (size_t) hop);
+                        std::memmove (in[c].data(), in[c].data() + hop, sizeof (float) * (size_t) (N - hop));
+                    }
+            }
+        }
     }
 };
 
@@ -839,6 +1262,12 @@ inline const std::vector<EffectType>& effectTypes()
         { "phaser", "Phaser", PhaserEffect::xmlTypeName },
         { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName },
         { "trim", "Input Trim", TrimEffect::xmlTypeName },
+        { "transient", "Transient Shaper", TransientEffect::xmlTypeName },
+        { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
+        { "phase", "Phase", PhaseEffect::xmlTypeName },
+        { "width", "Stereo Width", WidthEffect::xmlTypeName },
+        { "rider", "Level Rider", RiderEffect::xmlTypeName },
+        { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName } };
     return t;
 }
@@ -859,6 +1288,12 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<DuckerEffect>();
     pm.createBuiltInType<DeEsserEffect>();
     pm.createBuiltInType<TrimEffect>();
+    pm.createBuiltInType<TransientEffect>();
+    pm.createBuiltInType<MultibandEffect>();
+    pm.createBuiltInType<PhaseEffect>();
+    pm.createBuiltInType<WidthEffect>();
+    pm.createBuiltInType<RiderEffect>();
+    pm.createBuiltInType<DenoiseEffect>();
     pm.createBuiltInType<ResonanceEffect>();
 }
 

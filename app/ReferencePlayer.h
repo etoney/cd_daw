@@ -197,6 +197,14 @@ public:
 
     LoudnessMeter liveMeter, beforeMeter;
 
+    // meters of what you hear (the mix, before BEFORE or REF are swapped in)
+    std::atomic<float> truePeakDb { -100.0f }, peakHoldDb { -100.0f }, correlation { 1.0f };
+    static constexpr int scopeSize = 4096;
+    std::array<float, scopeSize> scope {};   // the last samples (mono), for the spectrum
+    std::atomic<int> scopePos { 0 };
+    void resetPeakHold() { peakHoldDb = -100.0f; }
+    double getRate() const { return rate; }
+
     //==============================================================================
     void prepareToPlay (double sr, int blockSize) override
     {
@@ -205,6 +213,10 @@ public:
         if (blockSize <= 0) blockSize = 512;
         rate = sr; block = blockSize; prepared = true;
         tmp[0].setSize (2, juce::jmax (blockSize, 8192)); tmp[1].setSize (2, juce::jmax (blockSize, 8192));
+        meterBuf.setSize (2, juce::jmax (blockSize, 8192));
+        oversampler = std::make_unique<juce::dsp::Oversampling<float>> (2, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, false, false);
+        oversampler->initProcessing ((size_t) juce::jmax (blockSize, 8192));
+        corrA = 1.0 - std::exp (-1.0 / (sr * 0.3));
         for (auto& f : feeds) if (f.tp) f.tp->prepareToPlay (blockSize, sr);
         liveMeter.prepare (sr); beforeMeter.prepare (sr);
     }
@@ -216,6 +228,7 @@ public:
         if (n <= 0 || chans <= 0) return;
         if (! liveMeterArmed.exchange (true)) liveMeter.reset();
         liveMeter.add (buf.getReadPointer (0), chans > 1 ? buf.getReadPointer (1) : nullptr, n);
+        meter (buf, n, chans);
         const int want = holding.load();
         const juce::ScopedTryLock sl (lock);
         if (! sl.isLocked() || n > tmp[0].getNumSamples()) { glideTo (live, n, nullptr); return; }
@@ -260,6 +273,36 @@ private:
     double rate = 44100; int block = 512;
     bool prepared = false, running = false;
 
+    juce::AudioBuffer<float> meterBuf;
+    std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
+    double corrA = 0.001, sLR = 0, sLL = 0, sRR = 0;   // double: the slow averages drift in float
+    float peakDecay = -100.0f;
+    void meter (const juce::AudioBuffer<float>& buf, int n, int chans)
+    {
+        if (oversampler == nullptr || n > meterBuf.getNumSamples()) return;
+        const auto* l = buf.getReadPointer (0);
+        const auto* r = chans > 1 ? buf.getReadPointer (1) : l;
+        int sp = scopePos.load();
+        for (int i = 0; i < n; ++i)
+        {
+            sLR += corrA * ((double) l[i] * r[i] - sLR); sLL += corrA * ((double) l[i] * l[i] - sLL); sRR += corrA * ((double) r[i] * r[i] - sRR);
+            scope[(size_t) sp] = 0.5f * (l[i] + r[i]);
+            sp = (sp + 1) % scopeSize;
+        }
+        scopePos = sp;
+        correlation = (sLL > 1e-9 && sRR > 1e-9) ? (float) juce::jlimit (-1.0, 1.0, sLR / std::sqrt (sLL * sRR)) : 1.0f;
+        // true peak: 4x oversampled
+        meterBuf.copyFrom (0, 0, l, n); meterBuf.copyFrom (1, 0, r, n);
+        juce::dsp::AudioBlock<float> blk (meterBuf.getArrayOfWritePointers(), 2, (size_t) n);
+        auto up = oversampler->processSamplesUp (blk);
+        float pk = 0;
+        for (size_t c = 0; c < up.getNumChannels(); ++c)
+            for (size_t i = 0; i < up.getNumSamples(); ++i) pk = juce::jmax (pk, std::abs (up.getSample ((int) c, (int) i)));
+        const float db = juce::Decibels::gainToDecibels (pk, -100.0f);
+        peakDecay = juce::jmax (db, peakDecay - 20.0f * (float) n / (float) rate);   // falls back 20 dB a second
+        truePeakDb = peakDecay;
+        if (db > peakHoldDb.load()) peakHoldDb = db;
+    }
     double otherPosition (Which w) const
     {
         for (int i = 1; i < 3; ++i) if (i != (int) w && feeds[(size_t) i].tp) return feeds[(size_t) i].tp->getCurrentPosition();

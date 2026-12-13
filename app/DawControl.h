@@ -27,7 +27,8 @@ public:
                  "delete-clip", "delete-track", "set-track", "transport", "render", "undo", "redo", "batch",
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
-                 "projects", "new-project", "open-project", "save-as-project", "gain-stage" };
+                 "projects", "new-project", "open-project", "save-as-project", "gain-stage",
+                 "set-master", "headroom", "align" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -104,13 +105,120 @@ public:
                 const auto c = st.getProperty ("command", "").toString();
                 if (c == "batch" || c == "undo" || c == "redo") throw CommandError ("batch can't contain " + c.toStdString());
                 if (c == "gain-stage") { results.add (gainStage (st)); continue; }
+                if (c == "headroom")   { results.add (headroom (st)); continue; }
+                if (c == "align")      { results.add (align (st)); continue; }
                 results.add (recorded (c, st, args.getProperty ("reason", "").toString()));
             }
             return obj ({ { "results", results }, { "session", describe() } });
         }
         if (command == "gain-stage") { auto g = gainStage (args); return obj ({ { "result", g }, { "session", describe() } }); }
+        if (command == "headroom")   { auto h = headroom (args);  return obj ({ { "result", h }, { "session", describe() } }); }
+        if (command == "align")      { auto h = align (args);     return obj ({ { "result", h }, { "session", describe() } }); }
         auto r = recorded (command, args, {});
         return obj ({ { "result", r }, { "session", describe() } });
+    }
+
+    /** Phase alignment: lines `track` up with `to` (two mics on the same source: a close drum and the overheads,
+        a guitar DI and its amp). Finds the offset (up to max_ms, default 10) and polarity where they agree most,
+        then delays whichever one is early and flips polarity if they're opposed, with a Phase effect first in its chain. */
+    juce::var align (const juce::var& a)
+    {
+        auto& t = track (a);
+        auto& ref = track (obj ({ { "track", a.getProperty ("to", {}) } }));
+        if (&t == &ref) throw CommandError ("align a track to a different track");
+        const double rate = Session::stemRate (t);
+        if (rate <= 0 || std::abs (Session::stemRate (ref) - rate) > 1.0) throw CommandError ("both tracks need stems at the same sample rate");
+        const double maxMs = juce::jlimit (0.5, 20.0, (double) a.getProperty ("max_ms", 10.0));
+        const int L = (int) std::ceil (maxMs * 0.001 * rate);
+        // the loudest 4 seconds of the reference track, where both are playing
+        const double len = session.length().inSeconds();
+        auto whole = Session::stemMono (ref, 0, len, rate);
+        const int win = (int) juce::jmin ((double) whole.size(), 4.0 * rate), hop = (int) (0.5 * rate);
+        double best = -1; int bestAt = 0;
+        for (int s0 = 0; s0 + win <= (int) whole.size(); s0 += juce::jmax (1, hop))
+        {
+            double e = 0; for (int i = 0; i < win; i += 8) e += (double) whole[(size_t) (s0 + i)] * whole[(size_t) (s0 + i)];
+            if (e > best) { best = e; bestAt = s0; }
+        }
+        if (win < 2 * L || best <= 0) throw CommandError ("not enough sound on '" + ref.getName().toStdString() + "' to compare");
+        const double from = bestAt / rate - L / rate;
+        auto x = Session::stemMono (t, juce::jmax (0.0, from), (win + 2 * L) / rate, rate);
+        auto r = Session::stemMono (ref, juce::jmax (0.0, from), (win + 2 * L) / rate, rate);
+        const int off = from < 0 ? (int) std::llround (-from * rate) : 0;   // window starts at 0:00: shift what we index
+        auto at = [&] (const std::vector<float>& v, int i) { i -= off; return i >= 0 && i < (int) v.size() ? v[(size_t) i] : 0.0f; };
+        double ex = 0, er = 0;
+        for (int i = L; i < L + win; ++i) { ex += (double) at (x, i) * at (x, i); er += (double) at (r, i) * at (r, i); }
+        if (ex <= 0 || er <= 0) throw CommandError ("one of the tracks is silent where they'd be compared");
+        // lag > 0: `track` is late against `to`
+        std::vector<double> c ((size_t) (2 * L + 1));
+        for (int lag = -L; lag <= L; ++lag)
+        {
+            double acc = 0;
+            for (int i = L; i < L + win; ++i) acc += (double) at (r, i) * at (x, i + lag);
+            c[(size_t) (lag + L)] = acc / std::sqrt (ex * er);
+        }
+        int k = 0;
+        for (int i = 1; i < (int) c.size(); ++i) if (std::abs (c[(size_t) i]) > std::abs (c[(size_t) k])) k = i;
+        double frac = 0;   // between samples
+        if (k > 0 && k < (int) c.size() - 1)
+        {
+            const double y0 = std::abs (c[(size_t) k - 1]), y1 = std::abs (c[(size_t) k]), y2 = std::abs (c[(size_t) k + 1]);
+            const double d = y0 - 2 * y1 + y2;
+            if (std::abs (d) > 1e-12) frac = juce::jlimit (-0.5, 0.5, 0.5 * (y0 - y2) / d);
+        }
+        const double lagSamples = (k - L) + frac, lagMs = lagSamples / rate * 1000.0;
+        const double corrNow = c[(size_t) L], corrBest = c[(size_t) k];
+        const bool flip = corrBest < 0;
+        if (std::abs (corrBest) < 0.2)
+            return obj ({ { "aligned", false }, { "correlation", round3 (corrBest) },
+                          { "why", "the two tracks have too little in common to line up (they may not share a source)" } });
+        // delay the early one; flip the moved one if they're opposed
+        auto& early = lagMs > 0 ? ref : t;
+        auto& flipOn = t;
+        const double delayMs = std::abs (lagMs);
+        auto setPhase = [&] (te::AudioTrack& on, double ms, bool inv, const juce::String& reason)
+        {
+            const auto id = on.itemID.toString();
+            if (auto* fx = Session::firstOfKind (on, "phase"))
+                recorded ("set-effect", obj ({ { "track", id }, { "effect", fx->itemID.toString() }, { "settings", obj ({ { "delay_ms", ms }, { "invert", inv ? 1 : 0 } }) }, { "reason", reason } }), {});
+            else
+                recorded ("add-effect", obj ({ { "track", id }, { "type", "phase" }, { "position", 1 }, { "settings", obj ({ { "delay_ms", ms }, { "invert", inv ? 1 : 0 } }) }, { "reason", reason } }), {});
+        };
+        const juce::String why = t.getName() + " and " + ref.getName() + " agree only " + juce::String (corrNow, 2) + " as they are; "
+                               + (delayMs >= 0.01 ? early.getName() + " arrives " + juce::String (delayMs, 2) + " ms early" : juce::String ("they're in time"))
+                               + (flip ? " and the polarity is opposed" : "") + ". Lined up they agree " + juce::String (std::abs (corrBest), 2)
+                               + ", so they add up instead of cancelling (a fuller, punchier sound)";
+        if (delayMs >= 0.01) setPhase (early, delayMs, &early == &flipOn ? flip : (Session::firstOfKind (early, "phase") ? (Session::firstOfKind (early, "phase")->stored (0) >= 0.5f) : false), why);
+        if (flip && &early != &flipOn) setPhase (flipOn, Session::firstOfKind (flipOn, "phase") ? Session::firstOfKind (flipOn, "phase")->stored (Session::firstOfKind (flipOn, "phase")->indexOf ("delay_ms")) : 0.0, true, why);
+        if (flip && delayMs < 0.01) setPhase (flipOn, 0.0, true, why);
+        return obj ({ { "aligned", true }, { "track", t.getName() }, { "to", ref.getName() }, { "offset_ms", round3 (lagMs) },
+                      { "delayed", delayMs >= 0.01 ? juce::var (early.getName()) : juce::var() }, { "polarity_flipped", flip ? juce::var (flipOn.getName()) : juce::var() },
+                      { "correlation_before", round3 (corrNow) }, { "correlation_after", round3 (std::abs (corrBest)) } });
+    }
+
+    /** The end of a mix: the master level set so the mix's true peak lands at `peak_db` (default -6 dBFS),
+        headroom for a mastering chain later. Renders the mix to measure it; one change with its reason. */
+    juce::var headroom (const juce::var& a)
+    {
+        if (session.tracks().isEmpty()) throw CommandError ("the session is empty: add stems first");
+        const double target = (double) a.getProperty ("peak_db", -6.0);
+        auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("crucible_headroom", ".wav", false);
+        if (! session.renderMix (tmp, 32)) throw CommandError ("the mix couldn't be rendered to measure it");
+        const double peak = truePeakDb (tmp);
+        tmp.deleteFile();
+        if (peak <= -99.0) throw CommandError ("the mix is silent");
+        const double was = session.masterVolumeDb();
+        const double wanted = was + (target - peak);
+        const double now = juce::jlimit (-60.0, 6.0, std::round (wanted * 10.0) / 10.0);
+        const double expected = peak + (now - was);
+        juce::String reason = "The mix peaks at " + juce::String (peak, 1) + " dBFS (true peak); the master level goes from "
+                              + juce::String (was, 1) + " to " + juce::String (now, 1) + " dB so it ends at " + juce::String (expected, 1)
+                              + " dBFS, leaving headroom for mastering";
+        if (std::abs (wanted - now) > 0.15) reason << " (the master level can't go past +6 dB; the tracks need to come up)";
+        if (std::abs (now - was) >= 0.05)
+            recorded ("set-master", obj ({ { "volume_db", now }, { "reason", reason } }), {});
+        return obj ({ { "true_peak_db", round3 (peak) }, { "master_was_db", round3 (was) }, { "master_db", round3 (now) },
+                      { "peak_now_db", round3 (expected) }, { "target_db", target } });
     }
 
     /** Gain staging: each stem's input trim set so it reaches its chain at `target_db` (RMS of the parts that play,
@@ -224,6 +332,7 @@ public:
                       { "active_reference", session.activeReference().getFullPathName() },
                       { "versions", juce::var (session.versions()) }, { "current_version", session.currentVersion() },
                       { "pending_changes", session.pendingChanges() },
+                      { "master", obj ({ { "volume_db", round3 (session.masterVolumeDb()) }, { "chain", describeChainOf (session.masterChain()) } }) },
                       { "tracks", tr } });
     }
 
@@ -242,11 +351,12 @@ public:
         }
         return r;
     }
-    static juce::var describeChain (te::AudioTrack& t)
+    static juce::var describeChain (te::AudioTrack& t) { return describeChainOf (Session::chain (t)); }
+    static juce::var describeChainOf (const juce::Array<CDEffect*>& c)
     {
         juce::Array<juce::var> out;
         int n = 0;
-        for (auto* fx : Session::chain (t)) out.add (describeEffect (*fx, ++n));
+        for (auto* fx : c) out.add (describeEffect (*fx, ++n));
         return out;
     }
     juce::var describeTypes()
@@ -332,14 +442,13 @@ private:
             }
             if (command == "set-effect")
             {
-                auto& t = track (a);
-                auto& fx = effect (t, a);
+                auto& fx = effect (a);
                 auto* settings = new juce::DynamicObject();
                 if (auto* so = a.getProperty ("settings", {}).getDynamicObject())
                     for (auto& nv : so->getProperties())
                         if (int i = fx.indexOf (nv.name.toString()); i >= 0) settings->setProperty (nv.name, fx.stored (i));
                 auto* o = new juce::DynamicObject();
-                o->setProperty ("command", "set-effect"); o->setProperty ("track", t.itemID.toString()); o->setProperty ("effect", fx.itemID.toString());
+                o->setProperty ("command", "set-effect"); o->setProperty ("track", ownerId (fx)); o->setProperty ("effect", fx.itemID.toString());
                 o->setProperty ("settings", juce::var (settings));
                 if (a.hasProperty ("mix")) o->setProperty ("mix", fx.stored (fx.indexOf ("mix")));
                 if (a.hasProperty ("on")) o->setProperty ("on", fx.isEnabled());
@@ -348,24 +457,24 @@ private:
             }
             if (command == "remove-effect")
             {
-                auto& t = track (a);
-                auto& fx = effect (t, a);
+                auto& fx = effect (a);
                 auto* settings = new juce::DynamicObject();
                 for (int i = 0; i < (int) fx.getParamDefs().size(); ++i)
                     if (juce::String (fx.getParamDefs()[(size_t) i].id) != "mix") settings->setProperty (fx.getParamDefs()[(size_t) i].id, fx.stored (i));
-                auto step = obj ({ { "command", "add-effect" }, { "track", t.itemID.toString() }, { "type", juce::String (fx.kind()) },
-                                   { "position", Session::chain (t).indexOf (&fx) + 1 }, { "settings", juce::var (settings) },
+                auto step = obj ({ { "command", "add-effect" }, { "track", ownerId (fx) }, { "type", juce::String (fx.kind()) },
+                                   { "position", Session::chainOf (fx).indexOf (&fx) + 1 }, { "settings", juce::var (settings) },
                                    { "mix", fx.stored (fx.indexOf ("mix")) }, { "on", fx.isEnabled() } });
                 if (fx.keyed()) step.getDynamicObject()->setProperty ("key", Session::keyOf (fx) ? juce::var (Session::keyOf (fx)->itemID.toString()) : juce::var ("none"));
                 return juce::Array<juce::var> { step };
             }
             if (command == "move-effect")
             {
-                auto& t = track (a);
-                auto& fx = effect (t, a);
-                return juce::Array<juce::var> { obj ({ { "command", "move-effect" }, { "track", t.itemID.toString() }, { "effect", fx.itemID.toString() },
-                                                       { "position", Session::chain (t).indexOf (&fx) + 1 } }) };
+                auto& fx = effect (a);
+                return juce::Array<juce::var> { obj ({ { "command", "move-effect" }, { "track", ownerId (fx) }, { "effect", fx.itemID.toString() },
+                                                       { "position", Session::chainOf (fx).indexOf (&fx) + 1 } }) };
             }
+            if (command == "set-master")
+                return juce::Array<juce::var> { obj ({ { "command", "set-master" }, { "volume_db", round3 (session.masterVolumeDb()) } }) };
             if (command == "move-clip" || command == "nudge-clip" || command == "clip-to-track")
             {
                 auto& c = clip (a);
@@ -385,8 +494,8 @@ private:
     {
         if (command == "add-effect")
             if (auto fx = te::findPluginForID (session.edit(), te::EditItemID::fromString (result["id"].toString())); fx != nullptr)
-                if (auto* t = fx->getOwnerTrack())
-                    return juce::Array<juce::var> { obj ({ { "command", "remove-effect" }, { "track", t->itemID.toString() }, { "effect", result["id"] } }) };
+                return juce::Array<juce::var> { obj ({ { "command", "remove-effect" }, { "track", fx->getOwnerTrack() ? fx->getOwnerTrack()->itemID.toString() : juce::String ("master") },
+                                                       { "effect", result["id"] } }) };
         if (command == "add-clip")
             return juce::Array<juce::var> { obj ({ { "command", "delete-clip" }, { "clip", result["clip"] } }) };
         if (command == "add-stems")
@@ -487,39 +596,44 @@ private:
     {
         if (command == "add-effect")
         {
-            auto& t = track (a);
             const auto type = a.getProperty ("type", "").toString();
-            auto* fx = Session::addEffect (t, type, a.hasProperty ("position") ? (int) a["position"] - 1 : -1);
+            const int pos = a.hasProperty ("position") ? (int) a["position"] - 1 : -1;
+            auto* fx = isMaster (a) ? session.addMasterEffect (type, pos) : Session::addEffect (track (a), type, pos);
             if (fx == nullptr)
             {
                 juce::StringArray kinds; for (auto& et : effectTypes()) kinds.add (et.kind);
                 throw CommandError ("no effect type '" + type.toStdString() + "'. Types: " + kinds.joinIntoString (", ").toStdString());
             }
             applyEffectSettings (*fx, a);
-            return describeEffect (*fx, Session::chain (t).indexOf (fx) + 1);
+            return describeEffect (*fx, Session::chainOf (*fx).indexOf (fx) + 1);
         }
         if (command == "set-effect")
         {
-            auto& t = track (a);
-            auto& fx = effect (t, a);
+            auto& fx = effect (a);
             applyEffectSettings (fx, a);
-            return describeEffect (fx, Session::chain (t).indexOf (&fx) + 1);
+            return describeEffect (fx, Session::chainOf (fx).indexOf (&fx) + 1);
         }
         if (command == "remove-effect")
         {
-            auto& t = track (a);
-            auto& fx = effect (t, a);
+            auto& fx = effect (a);
             const juce::String k (fx.kind());
+            const auto who = isMaster (a) ? juce::String ("master") : track (a).getName();
             Session::removeEffect (fx);
-            return obj ({ { "removed", k }, { "track", t.getName() } });
+            return obj ({ { "removed", k }, { "track", who } });
         }
         if (command == "move-effect")
         {
-            auto& t = track (a);
-            auto& fx = effect (t, a);
+            auto& fx = effect (a);
             if (! a.hasProperty ("position")) throw CommandError ("move-effect needs position (1 = first in the chain)");
-            Session::moveEffect (t, fx, (int) a["position"] - 1);
-            return describeChain (t);
+            Session::moveEffect (fx, (int) a["position"] - 1);
+            return describeChainOf (Session::chainOf (fx));
+        }
+        if (command == "set-master")
+        {
+            if (a.hasProperty ("volume_db")) session.setMasterVolumeDb ((double) a["volume_db"]);
+            else if (a.hasProperty ("change_db")) session.setMasterVolumeDb (session.masterVolumeDb() + (double) a["change_db"]);
+            else throw CommandError ("set-master needs volume_db or change_db");
+            return obj ({ { "volume_db", round3 (session.masterVolumeDb()) } });
         }
         if (command == "add-stems")
         {
@@ -705,12 +819,17 @@ private:
                                            : "'" + s.toStdString() + "' matches more than one clip: use its id");
     }
 
-    /** An effect in a track's chain: its number (1 = first), its id, or its type if there's only one of it. */
-    CDEffect& effect (te::AudioTrack& t, const juce::var& a)
+    /** "master" names the master's chain. */
+    static bool isMaster (const juce::var& a) { return a.getProperty ("track", {}).toString().trim().equalsIgnoreCase ("master"); }
+    juce::Array<CDEffect*> chainFor (const juce::var& a) { return isMaster (a) ? session.masterChain() : Session::chain (track (a)); }
+    static juce::String ownerId (CDEffect& fx) { if (auto* t = fx.getOwnerTrack()) return t->itemID.toString(); return "master"; }
+    /** An effect in a track's (or the master's) chain: its number (1 = first), its id, or its type if there's only one of it. */
+    CDEffect& effect (const juce::var& a)
     {
-        auto c = Session::chain (t);
+        auto c = chainFor (a);
+        struct Owner { juce::String n; juce::String getName() const { return n; } } t { isMaster (a) ? juce::String ("the master") : track (a).getName() };
         const auto v = a.getProperty ("effect", {});
-        if (c.isEmpty()) throw CommandError ("track '" + t.getName().toStdString() + "' has no effects");
+        if (c.isEmpty()) throw CommandError ("'" + t.getName().toStdString() + "' has no effects");
         if (v.isInt() || v.isInt64() || v.isDouble())
         {
             const int i = (int) v;
@@ -727,7 +846,7 @@ private:
         juce::Array<CDEffect*> same;
         for (auto* fx : c) if (s.equalsIgnoreCase (fx->kind()) || s.equalsIgnoreCase (fx->getName())) same.add (fx);
         if (same.size() == 1) return *same[0];
-        if (s.containsOnly ("0123456789")) return effect (t, obj ({ { "effect", s.getIntValue() } }));
+        if (s.containsOnly ("0123456789")) { auto b = a.clone(); b.getDynamicObject()->setProperty ("effect", s.getIntValue()); return effect (b); }
         throw CommandError (same.isEmpty() ? "no " + s.toStdString() + " on '" + t.getName().toStdString() + "'"
                                            : "there's more than one " + s.toStdString() + " on '" + t.getName().toStdString() + "': use its number");
     }

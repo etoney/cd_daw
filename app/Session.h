@@ -102,6 +102,33 @@ inline double loudnessOf (const juce::File& f)
     return n > 0 && sum > 0 ? -0.691 + 10.0 * std::log10 (sum / (double) n) : -100.0;
 }
 
+/** True peak (dBFS): the highest point between samples too, measured 4x oversampled, as meters for mastering do. */
+inline double truePeakDb (const juce::File& f)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+    if (rd == nullptr || rd->lengthInSamples <= 0) return -100.0;
+    const int chans = (int) juce::jmin (2u, rd->numChannels), block = 8192;
+    juce::dsp::Oversampling<float> os ((size_t) chans, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, false);
+    os.initProcessing ((size_t) block);
+    juce::AudioBuffer<float> b ((int) rd->numChannels, block);
+    float peak = 0;
+    for (juce::int64 pos = 0; pos < rd->lengthInSamples + block; pos += block)   // one extra block flushes the filter
+    {
+        b.clear();
+        if (pos < rd->lengthInSamples)
+            rd->read (&b, 0, (int) juce::jmin ((juce::int64) block, rd->lengthInSamples - pos), pos, true, true);
+        juce::dsp::AudioBlock<float> blk (b.getArrayOfWritePointers(), (size_t) chans, (size_t) block);
+        auto up = os.processSamplesUp (blk);
+        for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
+        {
+            auto* d = up.getChannelPointer (ch);
+            for (size_t i = 0; i < up.getNumSamples(); ++i) peak = juce::jmax (peak, std::abs (d[i]));
+        }
+    }
+    return juce::Decibels::gainToDecibels ((double) peak, -100.0);
+}
+
 class Session
 {
 public:
@@ -285,6 +312,8 @@ public:
             }
             for (auto* fx : chain (*t)) fx->syncFromState();
         }
+        for (auto* fx : masterChain()) fx->syncFromState();
+        if (auto vp = editPtr->getMasterVolumePlugin()) vp->setVolumeDb ((float) masterVolumeDb());
     }
 
     //==============================================================================
@@ -297,27 +326,61 @@ public:
     }
     static void setRole (te::AudioTrack& t, const juce::String& r) { t.state.setProperty (roleId, r, &t.edit.getUndoManager()); }
 
-    static juce::Array<CDEffect*> chain (te::AudioTrack& t)
+    static juce::Array<CDEffect*> chainIn (te::PluginList& list)
     {
         juce::Array<CDEffect*> out;
-        for (auto* p : t.pluginList.getPlugins())
+        for (auto* p : list.getPlugins())
             if (auto* fx = dynamic_cast<CDEffect*> (p)) out.add (fx);
         return out;
+    }
+    static juce::Array<CDEffect*> chain (te::AudioTrack& t) { return chainIn (t.pluginList); }
+    /** The master's chain: every track summed runs through it, then the master level. */
+    juce::Array<CDEffect*> masterChain() { return chainIn (editPtr->getMasterPluginList()); }
+    static bool onMaster (CDEffect& fx) { return fx.getOwnerTrack() == nullptr; }
+    /** The chain an effect is in (its track's or the master's). */
+    static juce::Array<CDEffect*> chainOf (CDEffect& fx)
+    {
+        if (auto* t = dynamic_cast<te::AudioTrack*> (fx.getOwnerTrack())) return chain (*t);
+        return chainIn (fx.edit.getMasterPluginList());
+    }
+    CDEffect* addMasterEffect (const juce::String& kind, int position = -1)
+    {
+        return addEffectIn (editPtr->getMasterPluginList(), *editPtr, kind, position, nullptr);
+    }
+    /** The master level (dB), undoable. */
+    void setMasterVolumeDb (double db)
+    {
+        if (auto vp = editPtr->getMasterVolumePlugin())
+        {
+            const float v = (float) juce::jlimit (-60.0, 6.0, db);
+            vp->state.setProperty (te::IDs::volume, te::decibelsToVolumeFaderPosition (v), &editPtr->getUndoManager());
+            vp->setVolumeDb (v);
+        }
+    }
+    double masterVolumeDb() const
+    {
+        if (auto vp = editPtr->getMasterVolumePlugin())
+            return te::volumeFaderPositionToDB ((float) vp->state.getProperty (te::IDs::volume, te::decibelsToVolumeFaderPosition (0.0f)));
+        return 0.0;
     }
     /** Adds an effect to the track's chain at `position` (0 = first; -1 = last). Returns it, or nullptr for an unknown kind. */
     static CDEffect* addEffect (te::AudioTrack& t, const juce::String& kind, int position = -1)
     {
+        return addEffectIn (t.pluginList, t.edit, kind, position, t.getVolumePlugin());
+    }
+    static CDEffect* addEffectIn (te::PluginList& list, te::Edit& edit, const juce::String& kind, int position, te::Plugin* before)
+    {
         const EffectType* type = nullptr;
         for (auto& et : effectTypes()) if (kind.equalsIgnoreCase (et.kind) || kind.equalsIgnoreCase (et.display)) type = &et;
         if (type == nullptr) return nullptr;
-        auto existing = chain (t);
+        auto existing = chainIn (list);
         int index;
-        if (position >= 0 && position < existing.size()) index = t.pluginList.indexOf (existing[position]);
-        else if (auto* vp = t.getVolumePlugin()) index = t.pluginList.indexOf (vp);   // after the others, before level and pan
+        if (position >= 0 && position < existing.size()) index = list.indexOf (existing[position]);
+        else if (before != nullptr) index = list.indexOf (before);   // after the others, before level and pan
         else index = -1;
-        auto plugin = t.edit.getPluginCache().createNewPlugin (type->xml, {});
+        auto plugin = edit.getPluginCache().createNewPlugin (type->xml, {});
         if (plugin == nullptr) return nullptr;
-        t.pluginList.insertPlugin (plugin, index, nullptr);
+        list.insertPlugin (plugin, index, nullptr);
         return dynamic_cast<CDEffect*> (plugin.get());
     }
     static void removeEffect (CDEffect& fx) { fx.deleteFromParent(); }
@@ -342,14 +405,14 @@ public:
         if (! fx.keyed() || ! fx.getSidechainSourceID().isValid()) return nullptr;
         return dynamic_cast<te::AudioTrack*> (te::findTrackForID (fx.edit, fx.getSidechainSourceID()));
     }
-    static void moveEffect (te::AudioTrack& t, CDEffect& fx, int position)
+    static void moveEffect (CDEffect& fx, int position)
     {
-        auto c = chain (t);
+        auto c = chainOf (fx);
         if (! c.contains (&fx)) return;
         position = juce::jlimit (0, c.size() - 1, position);
         auto parent = fx.state.getParent();
         const int to = parent.indexOf (c[position]->state);
-        parent.moveChild (parent.indexOf (fx.state), to, &t.edit.getUndoManager());
+        parent.moveChild (parent.indexOf (fx.state), to, &fx.edit.getUndoManager());
     }
     /** The longest ring-out of any effect that's heard (reverb, delay): the render goes on that long. */
     double tailSeconds()
@@ -358,6 +421,7 @@ public:
         for (auto* t : tracks())
             for (auto* fx : chain (*t))
                 if (fx->isEnabled()) tail = juce::jmax (tail, fx->tailSeconds());
+        for (auto* fx : masterChain()) if (fx->isEnabled()) tail = juce::jmax (tail, fx->tailSeconds());
         return tail;
     }
     bool undo() { const bool ok = editPtr->getUndoManager().undo(); syncFromState(); return ok; }
@@ -432,6 +496,44 @@ public:
         l.peakDb = juce::Decibels::gainToDecibels (peak, -100.0f);
         return l;
     }
+    /** A track's stems as they sit on the timeline, summed to mono at `rate`, from `start` for `length` seconds. */
+    static std::vector<float> stemMono (te::AudioTrack& t, double start, double length, double rate)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::vector<float> out ((size_t) juce::jmax (0.0, length * rate), 0.0f);
+        for (auto* c : t.getClips())
+            if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (w->getOriginalFile()) })
+                {
+                    if (std::abs (rd->sampleRate - rate) > 1.0) continue;   // stems at another rate aren't compared
+                    auto pos = c->getPosition();
+                    const double cs = pos.getStart().inSeconds(), ce = pos.getEnd().inSeconds();
+                    const double from = juce::jmax (start, cs), to = juce::jmin (start + length, ce);
+                    if (to <= from) continue;
+                    const int n = (int) ((to - from) * rate);
+                    juce::AudioBuffer<float> b ((int) rd->numChannels, n);
+                    rd->read (&b, 0, n, (juce::int64) std::llround ((pos.getOffset().inSeconds() + from - cs) * rate), true, true);
+                    const auto at = (size_t) std::llround ((from - start) * rate);
+                    for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                        for (int i = 0; i < n && at + (size_t) i < out.size(); ++i)
+                            out[at + (size_t) i] += b.getSample (ch, i) / (float) b.getNumChannels();
+                }
+        return out;
+    }
+    static double stemRate (te::AudioTrack& t)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        for (auto* c : t.getClips())
+            if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (w->getOriginalFile()) }) return rd->sampleRate;
+        return 0;
+    }
+    static CDEffect* firstOfKind (te::AudioTrack& t, const char* kind)
+    {
+        for (auto* fx : chain (t)) if (juce::String (fx->kind()) == kind) return fx;
+        return nullptr;
+    }
+
     /** The track's input trim, if it has one (always first in the chain). */
     static CDEffect* trimOf (te::AudioTrack& t)
     {

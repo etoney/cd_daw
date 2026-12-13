@@ -28,9 +28,13 @@ programs and keep their own terms.
 - **Gain staging**: before any processing, every stem gets an **input trim** (first in its chain). Claude sets
   it from the stem's measured level so each one reaches its effects at -18 dBFS with peaks under -6, and every
   compressor is hit evenly; the faders take the trims back, so the balance doesn't change.
-- **Track chains**: click a track to see its chain on the right. **+ ADD EFFECT** puts on an EQ, compressor,
-  gate, saturation, reverb, delay, chorus, flanger, phaser, **dynamic EQ**, **ducker**, **de-esser** or
-  **resonance suppressor**. The de-esser turns down "s" sounds only while they happen (LISTEN plays what it
+- **Track chains**: click a track to see its chain on the right. **+ ADD EFFECT** puts on an EQ (high/low-pass,
+  shelves and four mid bands), compressor, gate, saturation, reverb, delay, chorus, flanger, phaser, **dynamic EQ**,
+  **ducker**, **de-esser**, **resonance suppressor**, **transient shaper** (attack and sustain), **multiband
+  compressor** (lows, mids and highs each held separately), **phase** (polarity flip and a fine delay), **stereo
+  width** (with the low end kept mono below a frequency), **level rider** (quiet lines up, loud ones down, toward a
+  target) or **noise removal** (mains hum notched out, and the steady hiss under the playing turned down; it learns
+  the noise by itself). The de-esser turns down "s" sounds only while they happen (LISTEN plays what it
   takes out); the resonance suppressor finds narrow peaks that ring out and cuts them only while they stick out. A dynamic EQ or ducker
   can listen to another track: guitars set to "make room for" the lead vocal dip their 2.5 kHz only while it
   sings; a bass set to "duck under" the kick dips its low end on each hit. Each one has an on/off, a **MIX** (so parallel
@@ -45,6 +49,13 @@ programs and keep their own terms.
   never stopped. The switch is instant. BEFORE is matched to the mix's loudness over the last few seconds, the
   reference to the mix's loudness so far. BEFORE is remade in the background only when clips or mutes change.
   If nothing is playing, holding plays and letting go stops.
+- **The master**: click MASTER (over the tracks) for the master's own chain, for mix-bus work like glue compression
+  and mono low end. Claude ends every mix with its true peak at -6 dBFS, headroom for a mastering chain later.
+- **Phase alignment**: Claude lines up tracks recorded from the same source (a close drum and the overheads, a DI and
+  its amp): it finds the offset and polarity where they agree most and sets a Phase effect, so they add up instead
+  of cancelling.
+- **Meters** under the reference lane: loudness (3 seconds and since you pressed play), true peak now and highest
+  (click it to reset), stereo correlation and the spectrum, all of what you're hearing.
 - **Claude's changes**: every change Claude makes waits in the **CLAUDE'S CHANGES** tab with its reason
   ("upper mids are 2.5 dB short of the reference"). Keep it, or reject it: that takes back just that change.
 - **Versions**: save the mix as a version (VERSIONS menu) and switch between versions to compare by ear.

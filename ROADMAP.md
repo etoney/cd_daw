@@ -18,6 +18,8 @@ Updated 2026-12-13.
 - Gain staging: an input trim first on every track, set by Claude from each stem's level (-18 dBFS, peaks under -6), faders take it back.
 - Projects: a folder per project (Audio, References, Bounces), stems copied in, a Projects screen at launch; Claude makes, lists and opens them.
 - Renamed CDMC Crucible.
+- The master: its own chain (glue compression and other mix-bus work); Claude ends every mix with its true peak at -6 dBFS, headroom for mastering.
+- Transient shaper, 3-band multiband compressor, and phase alignment (polarity flip and sub-millisecond delay; Claude lines up mics on the same source).
 
 ## Planned, in order
 
@@ -51,6 +53,7 @@ Updated 2026-12-13.
 
 ### Also planned
 - Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
-- Guitar-first recording: record a clean DI along with the amp sound, so the amp tone can be chosen or changed later and re-amped without playing again; a tuner built in.
+- Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
+- A tuner built in.
 - Crash protection: other companies' plugins run separately from the DAW so a crashing plugin can't take the session down; frequent auto-saves.
 - Genre templates: start from tracks, track types and chains already set up (for example "Metal: 2 rhythm guitars, lead, bass, drums, vocal"). No pop.

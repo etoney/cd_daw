@@ -9,7 +9,7 @@ class EffectCard : public juce::Component
 {
 public:
     static constexpr int rowH = 24, headH = 30;
-    EffectCard (te::AudioTrack& t, CDEffect& f, int number) : track (&t), fx (&f), num (number)
+    EffectCard (CDEffect& f, int number) : fx (&f), num (number)
     {
         for (auto* b : { &onBtn, &upBtn, &downBtn, &removeBtn }) addAndMakeVisible (*b);
         onBtn.setClickingTogglesState (true);
@@ -19,12 +19,12 @@ public:
         upBtn.setTooltip ("Earlier in the chain");
         downBtn.setTooltip ("Later in the chain");
         removeBtn.setTooltip ("Remove this effect");
-        upBtn.onClick = [this] { undoStep(); Session::moveEffect (*track, *fx, num - 2); };
-        downBtn.onClick = [this] { undoStep(); Session::moveEffect (*track, *fx, num); };
+        upBtn.onClick = [this] { undoStep(); Session::moveEffect (*fx, num - 2); };
+        downBtn.onClick = [this] { undoStep(); Session::moveEffect (*fx, num); };
         removeBtn.onClick = [this]
         {
-            auto t = track; auto f = fx;
-            juce::MessageManager::callAsync ([t, f] { t->edit.getUndoManager().beginNewTransaction ("Remove effect"); Session::removeEffect (*f); });
+            auto f = fx;
+            juce::MessageManager::callAsync ([f] { f->edit.getUndoManager().beginNewTransaction ("Remove effect"); Session::removeEffect (*f); });
         };
         if (f.keyed())
         {   // what it listens to
@@ -35,7 +35,7 @@ public:
             key.onChange = [this]
             {
                 const int i = key.getSelectedItemIndex();
-                track->edit.getUndoManager().beginNewTransaction ("Key");
+                fx->edit.getUndoManager().beginNewTransaction ("Key");
                 Session::setKey (*fx, i <= 0 || i - 1 >= keyTracks.size() ? nullptr : keyTracks[i - 1]);
             };
         }
@@ -77,8 +77,8 @@ public:
         key.clear (juce::dontSendNotification);
         keyTracks.clear();
         key.addItem (juce::String (fx->kind()) == "ducker" ? "(no key: off)" : "(itself)", 1);
-        for (auto* t : te::getAudioTracks (track->edit))
-            if (t != track.get()) { keyTracks.add (t); key.addItem (t->getName(), keyTracks.size() + 1); }
+        for (auto* t : te::getAudioTracks (fx->edit))
+            if (t != fx->getOwnerTrack()) { keyTracks.add (t); key.addItem (t->getName(), keyTracks.size() + 1); }
         auto* k = Session::keyOf (*fx);
         key.setSelectedItemIndex (k != nullptr ? keyTracks.indexOf (k) + 1 : 0, juce::dontSendNotification);
     }
@@ -125,8 +125,7 @@ public:
     }
 
 private:
-    void undoStep() { track->edit.getUndoManager().beginNewTransaction ("Effect"); }
-    te::AudioTrack::Ptr track;
+    void undoStep() { fx->edit.getUndoManager().beginNewTransaction ("Effect"); }
     juce::ReferenceCountedObjectPtr<CDEffect> fx;
     int num;
     juce::TextButton onBtn { "ON" }, upBtn { "^" }, downBtn { "v" }, removeBtn { "X" };
@@ -156,16 +155,25 @@ public:
         addBtn.setTooltip ("Add an effect to the end of this track's chain");
         addBtn.onClick = [this]
         {
-            if (track == nullptr) return;
+            if (track == nullptr && master == nullptr) return;
             juce::PopupMenu m;
             int id = 1;
             for (auto& et : effectTypes()) m.addItem (id++, et.display);
             juce::Component::SafePointer<ChainPanel> safe (this);
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addBtn), [safe] (int r)
             {
-                if (safe == nullptr || safe->track == nullptr || r <= 0) return;
-                safe->track->edit.getUndoManager().beginNewTransaction ("Add effect");
-                Session::addEffect (*safe->track, effectTypes()[(size_t) r - 1].kind);
+                if (safe == nullptr || r <= 0) return;
+                const auto kind = effectTypes()[(size_t) r - 1].kind;
+                if (safe->master != nullptr)
+                {
+                    safe->master->edit().getUndoManager().beginNewTransaction ("Add master effect");
+                    safe->master->addMasterEffect (kind);
+                }
+                else if (safe->track != nullptr)
+                {
+                    safe->track->edit.getUndoManager().beginNewTransaction ("Add effect");
+                    Session::addEffect (*safe->track, kind);
+                }
             });
         };
         viewport.setViewedComponent (&cards, false);
@@ -175,25 +183,37 @@ public:
 
     void showTrack (te::AudioTrack* t)
     {
-        if (t != track.get()) { track = t; cardList.clear(); }
+        if (t != track.get() || master != nullptr) { track = t; master = nullptr; cardList.clear(); }
+        role.setVisible (true);
         refresh();
     }
+    /** The master's chain: every track summed, before the master level. */
+    void showMaster (Session& s)
+    {
+        if (master != &s || track != nullptr) { track = nullptr; master = &s; cardList.clear(); }
+        role.setVisible (false);
+        refresh();
+    }
+    bool showingMaster() const { return master != nullptr; }
     te::AudioTrack* getTrack() { return track.get(); }
 
     /** Follows the session: rebuilds the cards if the chain changed, else updates their values. */
     void refresh()
     {
-        if (track == nullptr) { cardList.clear(); repaint(); return; }
-        const auto r = Session::role (*track);
-        if (role.getText() != r) role.setSelectedItemIndex (trackRoles().indexOf (r), juce::dontSendNotification);
-        auto c = Session::chain (*track);
+        if (track == nullptr && master == nullptr) { cardList.clear(); repaint(); return; }
+        if (track != nullptr)
+        {
+            const auto r = Session::role (*track);
+            if (role.getText() != r) role.setSelectedItemIndex (trackRoles().indexOf (r), juce::dontSendNotification);
+        }
+        auto c = master != nullptr ? master->masterChain() : Session::chain (*track);
         bool same = c.size() == cardList.size();
         for (int i = 0; same && i < c.size(); ++i) same = cardList[i]->getEffect() == c[i];
         if (! same)
         {
             cardList.clear();
             for (int i = 0; i < c.size(); ++i)
-                cards.addAndMakeVisible (cardList.add (new EffectCard (*track, *c[i], i + 1)));
+                cards.addAndMakeVisible (cardList.add (new EffectCard (*c[i], i + 1)));
         }
         else
             for (auto* card : cardList) card->refresh();
@@ -207,14 +227,27 @@ public:
         g.setColour (neo::edge); g.drawVerticalLine (0, 0, (float) getHeight());
         auto r = getLocalBounds().reduced (12, 8);
         g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
-        g.drawText ("TRACK", r.removeFromTop (14), juce::Justification::centredLeft);
-        g.setFont (neo::caps (15.0f)); g.setColour (track ? track->getColour() : neo::textDim);
-        g.drawText (track ? track->getName().toUpperCase() : "NO TRACK SELECTED", r.removeFromTop (24), juce::Justification::centredLeft, true);
-        g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
-        g.drawText ("WHAT'S ON IT", r.removeFromTop (18), juce::Justification::bottomLeft);
-        r.removeFromTop (30);
-        g.drawText ("CHAIN  (BEFORE LEVEL AND PAN)", r.removeFromTop (22), juce::Justification::centredLeft);
-        if (track != nullptr && cardList.isEmpty())
+        if (master != nullptr)
+        {
+            g.drawText ("ALL TRACKS", r.removeFromTop (14), juce::Justification::centredLeft);
+            g.setFont (neo::caps (15.0f)); g.setColour (neo::amber);
+            g.drawText ("MASTER", r.removeFromTop (24), juce::Justification::centredLeft);
+            g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
+            g.drawText ("LEVEL " + juce::String (master->masterVolumeDb(), 1) + " DB   (MIX ENDS AT -6 DBFS PEAK)", r.removeFromTop (18), juce::Justification::bottomLeft);
+            r.removeFromTop (30);
+            g.drawText ("CHAIN  (BEFORE THE MASTER LEVEL)", r.removeFromTop (22), juce::Justification::centredLeft);
+        }
+        else
+        {
+            g.drawText ("TRACK", r.removeFromTop (14), juce::Justification::centredLeft);
+            g.setFont (neo::caps (15.0f)); g.setColour (track ? track->getColour() : neo::textDim);
+            g.drawText (track ? track->getName().toUpperCase() : "NO TRACK SELECTED", r.removeFromTop (24), juce::Justification::centredLeft, true);
+            g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
+            g.drawText ("WHAT'S ON IT", r.removeFromTop (18), juce::Justification::bottomLeft);
+            r.removeFromTop (30);
+            g.drawText ("CHAIN  (BEFORE LEVEL AND PAN)", r.removeFromTop (22), juce::Justification::centredLeft);
+        }
+        if ((track != nullptr || master != nullptr) && cardList.isEmpty())
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
             g.drawFittedText ("No effects yet. Add one, or ask Claude to fill the chain to match your reference.",
@@ -244,6 +277,7 @@ private:
     }
 
     te::AudioTrack::Ptr track;
+    Session* master = nullptr;
     juce::ComboBox role;
     juce::TextButton addBtn { "+ ADD EFFECT" };
     juce::Viewport viewport;

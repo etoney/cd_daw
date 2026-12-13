@@ -5,6 +5,7 @@
 #include "ChainPanel.h"
 #include "ReferencePlayer.h"
 #include "ProjectsScreen.h"
+#include "MeterBar.h"
 #include "DawControl.h"
 
 namespace cdd
@@ -702,6 +703,12 @@ public:
         refBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::reference, 0); else holdEnd (0); };
         versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
         versionsBtn.onClick = [this] { showVersions(); };
+        addAndMakeVisible (masterBtn);
+        addAndMakeVisible (meters);
+        masterBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
+        masterBtn.setTooltip ("The master: its chain (glue compression and other mix-bus work) and its level. "
+                              "Claude ends a mix with its peaks at -6 dBFS, leaving headroom for mastering.");
+        masterBtn.onClick = [this] { selectMaster(); };
 
         setWantsKeyboardFocus (true);
         attach();
@@ -749,9 +756,6 @@ public:
 
         // the corner over the headers
         auto corner = juce::Rectangle<int> (0, 64, TracksArea::headerW, 28);
-        g.setColour (neo::textFaint); g.setFont (neo::caps (10.0f));
-        g.drawText (juce::String (session.tracks().size()) + (session.tracks().size() == 1 ? " TRACK" : " TRACKS"),
-                    corner.reduced (16, 0), juce::Justification::centredLeft);
         aiArea = corner.withTrimmedLeft (84).reduced (4, 0);
 
         // Claude: the lamp is lit while Overlord is connected; what it just did shows beside it
@@ -785,6 +789,7 @@ public:
 
     void resized() override
     {
+        masterBtn.setBounds (10, 64 + 4, 70, 20);
         auto r = getLocalBounds();
         auto top = r.removeFromTop (64).reduced (10, 14);
         top.removeFromLeft (64 + 186 - 10);
@@ -810,6 +815,7 @@ public:
         toStartBtn.setBounds (top.removeFromRight (44));
 
         side.setBounds (r.removeFromRight (SidePanel::width));
+        meters.setBounds (r.removeFromBottom (MeterBar::height));
         hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
         refLane.setBounds (r.removeFromBottom (ReferenceLane::height));
         auto rul = r.removeFromTop (28);   // (the chain panel is already off the right)
@@ -908,13 +914,26 @@ public:
         view.selectedTrack = t;
         area.markSelected (t);
         chainPanel.showTrack (t);
+        masterBtn.setToggleState (false, juce::dontSendNotification);
+    }
+    void selectMaster()
+    {
+        view.selectedTrack = nullptr;
+        area.markSelected (nullptr);
+        side.show (false);
+        chainPanel.showMaster (session);
+        masterBtn.setToggleState (true, juce::dontSendNotification);
     }
     void rebuild()
     {
         area.rebuild();
         auto all = session.tracks();
-        if (! all.contains (view.selectedTrack)) view.selectedTrack = all.isEmpty() ? nullptr : all[0];
-        selectTrack (view.selectedTrack);
+        if (chainPanel.showingMaster()) chainPanel.showMaster (session);
+        else
+        {
+            if (! all.contains (view.selectedTrack)) view.selectedTrack = all.isEmpty() ? nullptr : all[0];
+            selectTrack (view.selectedTrack);
+        }
         side.setVisible (! all.isEmpty());
         refLane.refresh();
         side.refreshChanges();
@@ -1215,11 +1234,12 @@ private:
     SidePanel side { session };
     ChainPanel& chainPanel = side.getChain();
     ReferenceLane refLane { session, view, refPlayer };
+    MeterBar meters { refPlayer.output() };
     juce::Viewport viewport;
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
     HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
-    juce::TextButton versionsBtn { "VERSIONS" };
+    juce::TextButton versionsBtn { "VERSIONS" }, masterBtn { "MASTER" };
     ReferencePlayer::Which heldWhich = ReferencePlayer::live;
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;
