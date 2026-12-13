@@ -11,7 +11,9 @@ Updated 2026-12-13.
   in the panel on the right and for Claude; reverb and delay tails ring out; what's on each track (role) with a first guess from the name.
 - Claude fills the chains toward a reference (starting chains by role, EQ on the tracks that carry each band, compression from the
   dynamics, pans for double guitars), every change with its reason in CLAUDE'S CHANGES to keep or reject on its own.
-- Reference lane with HEAR REF (R), loudness-matched; mix versions kept in the session.
+- Reference lane; mix versions kept in the session.
+- Dynamic EQ and ducker that listen to another track (room for the vocal, bass ducking), set by Claude too.
+- Instant BEFORE / AFTER / REF comparison, loudness-matched.
 
 ## Planned, in order
 

@@ -128,8 +128,14 @@ public:
         auto& defs = fx.getParamDefs();
         for (int i = 0; i < (int) defs.size(); ++i)
             if (juce::String (defs[(size_t) i].id) != "mix") settings->setProperty (defs[(size_t) i].id, round3 (fx.stored (i)));
-        return obj ({ { "number", number }, { "id", fx.itemID.toString() }, { "type", juce::String (fx.kind()) },
-                      { "on", fx.isEnabled() }, { "mix", round3 (fx.stored (fx.indexOf ("mix"))) }, { "settings", juce::var (settings) } });
+        auto r = obj ({ { "number", number }, { "id", fx.itemID.toString() }, { "type", juce::String (fx.kind()) },
+                        { "on", fx.isEnabled() }, { "mix", round3 (fx.stored (fx.indexOf ("mix"))) }, { "settings", juce::var (settings) } });
+        if (fx.keyed())
+        {
+            auto* k = Session::keyOf (fx);
+            r.getDynamicObject()->setProperty ("key", k ? juce::var (k->getName()) : juce::var());
+        }
+        return r;
     }
     static juce::var describeChain (te::AudioTrack& t)
     {
@@ -232,6 +238,7 @@ private:
                 o->setProperty ("settings", juce::var (settings));
                 if (a.hasProperty ("mix")) o->setProperty ("mix", fx.stored (fx.indexOf ("mix")));
                 if (a.hasProperty ("on")) o->setProperty ("on", fx.isEnabled());
+                if (a.hasProperty ("key")) { auto* k = Session::keyOf (fx); o->setProperty ("key", k ? juce::var (k->itemID.toString()) : juce::var ("none")); }
                 return juce::Array<juce::var> { juce::var (o) };
             }
             if (command == "remove-effect")
@@ -241,9 +248,11 @@ private:
                 auto* settings = new juce::DynamicObject();
                 for (int i = 0; i < (int) fx.getParamDefs().size(); ++i)
                     if (juce::String (fx.getParamDefs()[(size_t) i].id) != "mix") settings->setProperty (fx.getParamDefs()[(size_t) i].id, fx.stored (i));
-                return juce::Array<juce::var> { obj ({ { "command", "add-effect" }, { "track", t.itemID.toString() }, { "type", juce::String (fx.kind()) },
-                                                       { "position", Session::chain (t).indexOf (&fx) + 1 }, { "settings", juce::var (settings) },
-                                                       { "mix", fx.stored (fx.indexOf ("mix")) }, { "on", fx.isEnabled() } }) };
+                auto step = obj ({ { "command", "add-effect" }, { "track", t.itemID.toString() }, { "type", juce::String (fx.kind()) },
+                                   { "position", Session::chain (t).indexOf (&fx) + 1 }, { "settings", juce::var (settings) },
+                                   { "mix", fx.stored (fx.indexOf ("mix")) }, { "on", fx.isEnabled() } });
+                if (fx.keyed()) step.getDynamicObject()->setProperty ("key", Session::keyOf (fx) ? juce::var (Session::keyOf (fx)->itemID.toString()) : juce::var ("none"));
+                return juce::Array<juce::var> { step };
             }
             if (command == "move-effect")
             {
@@ -616,7 +625,7 @@ private:
         throw CommandError (same.isEmpty() ? "no " + s.toStdString() + " on '" + t.getName().toStdString() + "'"
                                            : "there's more than one " + s.toStdString() + " on '" + t.getName().toStdString() + "': use its number");
     }
-    static void applyEffectSettings (CDEffect& fx, const juce::var& a)
+    void applyEffectSettings (CDEffect& fx, const juce::var& a)
     {
         if (auto* o = a.getProperty ("settings", {}).getDynamicObject())
             for (auto& nv : o->getProperties())
@@ -632,6 +641,13 @@ private:
             }
         if (a.hasProperty ("mix")) fx.set (fx.indexOf ("mix"), (float) (double) a["mix"]);
         if (a.hasProperty ("on")) fx.setOn ((bool) a["on"]);
+        if (a.hasProperty ("key"))
+        {
+            if (! fx.keyed()) throw CommandError (std::string ("a ") + fx.kind() + " doesn't listen to another track (dynamic-eq and ducker do)");
+            const auto k = a["key"];
+            if (k.isVoid() || k.toString().isEmpty() || k.toString().equalsIgnoreCase ("none")) Session::setKey (fx, nullptr);
+            else Session::setKey (fx, &track (obj ({ { "track", k } })));
+        }
     }
 
     static juce::var clipInfo (te::Clip& c)

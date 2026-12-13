@@ -257,6 +257,27 @@ public:
         return dynamic_cast<CDEffect*> (plugin.get());
     }
     static void removeEffect (CDEffect& fx) { fx.deleteFromParent(); }
+    /** What a keyed effect listens to (nullptr: nothing / itself). One undo step. */
+    static void setKey (CDEffect& fx, te::AudioTrack* key)
+    {
+        auto* um = fx.getUndoManager();
+        auto wires = fx.state.getChildWithName (te::IDs::SIDECHAINCONNECTIONS);
+        if (wires.isValid()) fx.state.removeChild (wires, um);
+        if (key == nullptr || key == fx.getOwnerTrack())
+        {
+            fx.state.removeProperty (te::IDs::sidechainSourceID, um);
+            return;
+        }
+        fx.setSidechainSourceID (key->itemID);
+        // the key's left and right both feed the effect's key input
+        fx.makeConnection (0, 0, um); fx.makeConnection (1, 1, um);
+        fx.makeConnection (2, 2, um); fx.makeConnection (3, 2, um);
+    }
+    static te::AudioTrack* keyOf (CDEffect& fx)
+    {
+        if (! fx.keyed() || ! fx.getSidechainSourceID().isValid()) return nullptr;
+        return dynamic_cast<te::AudioTrack*> (te::findTrackForID (fx.edit, fx.getSidechainSourceID()));
+    }
     static void moveEffect (te::AudioTrack& t, CDEffect& fx, int position)
     {
         auto c = chain (t);

@@ -26,6 +26,19 @@ public:
             auto t = track; auto f = fx;
             juce::MessageManager::callAsync ([t, f] { t->edit.getUndoManager().beginNewTransaction ("Remove effect"); Session::removeEffect (*f); });
         };
+        if (f.keyed())
+        {   // what it listens to
+            addAndMakeVisible (key);
+            key.setTooltip (juce::String (f.kind()) == "ducker" ? "The track it listens to: the bass ducks while this track (the kick) hits"
+                                                                 : "The track it listens to: these bands are cut while that track (the vocal) is busy in them");
+            fillKeys();
+            key.onChange = [this]
+            {
+                const int i = key.getSelectedItemIndex();
+                track->edit.getUndoManager().beginNewTransaction ("Key");
+                Session::setKey (*fx, i <= 0 || i - 1 >= keyTracks.size() ? nullptr : keyTracks[i - 1]);
+            };
+        }
         auto& defs = f.getParamDefs();
         // MIX first, then the rest
         std::vector<int> order { f.indexOf ("mix") };
@@ -55,13 +68,25 @@ public:
             labels.add (d.name);
             paramIndex.push_back (i);
         }
-        setSize (300, headH + rowH * (int) order.size() + 8);
+        setSize (300, headH + keyH() + rowH * (int) order.size() + 8);
+    }
+    int keyH() const { return fx->keyed() ? rowH + 4 : 0; }
+    void fillKeys()
+    {
+        key.clear (juce::dontSendNotification);
+        keyTracks.clear();
+        key.addItem (juce::String (fx->kind()) == "ducker" ? "(no key: off)" : "(itself)", 1);
+        for (auto* t : te::getAudioTracks (track->edit))
+            if (t != track.get()) { keyTracks.add (t); key.addItem (t->getName(), keyTracks.size() + 1); }
+        auto* k = Session::keyOf (*fx);
+        key.setSelectedItemIndex (k != nullptr ? keyTracks.indexOf (k) + 1 : 0, juce::dontSendNotification);
     }
 
     CDEffect* getEffect() { return fx.get(); }
     void refresh()
     {
         onBtn.setToggleState (fx->isEnabled(), juce::dontSendNotification);
+        if (fx->keyed() && ! key.isPopupActive()) fillKeys();
         for (size_t k = 0; k < paramIndex.size(); ++k)
             if (! sliders[(int) k]->isMouseButtonDown())
                 sliders[(int) k]->setValue (fx->stored (paramIndex[k]), juce::dontSendNotification);
@@ -76,10 +101,14 @@ public:
         g.setColour (col); g.setFont (neo::caps (11.5f));
         g.drawText (juce::String (num) + "  " + fx->getName().toUpperCase(), juce::Rectangle<int> (12, 0, 150, headH), juce::Justification::centredLeft);
         g.setFont (neo::font (11.0f));
+        if (fx->keyed())
+        {
+            g.setColour (neo::amber); g.drawText (juce::String (fx->kind()) == "ducker" ? "Ducks under" : "Makes room for", 12, headH, 96, rowH, juce::Justification::centredLeft);
+        }
         for (int k = 0; k < labels.size(); ++k)
         {
             g.setColour (k == 0 ? neo::magenta.withAlpha (0.9f) : neo::textDim);
-            g.drawText (labels[k], 12, headH + k * rowH, 96, rowH, juce::Justification::centredLeft);
+            g.drawText (labels[k], 12, headH + keyH() + k * rowH, 96, rowH, juce::Justification::centredLeft);
         }
     }
     void resized() override
@@ -89,8 +118,9 @@ public:
         downBtn.setBounds (head.removeFromRight (22)); head.removeFromRight (3);
         upBtn.setBounds (head.removeFromRight (22)); head.removeFromRight (6);
         onBtn.setBounds (head.removeFromRight (38));
+        if (fx->keyed()) key.setBounds (108, headH + 1, getWidth() - 116, rowH - 2);
         for (int k = 0; k < sliders.size(); ++k)
-            sliders[k]->setBounds (108, headH + k * rowH, getWidth() - 116, rowH);
+            sliders[k]->setBounds (108, headH + keyH() + k * rowH, getWidth() - 116, rowH);
     }
 
 private:
@@ -100,6 +130,8 @@ private:
     int num;
     juce::TextButton onBtn { "ON" }, upBtn { "^" }, downBtn { "v" }, removeBtn { "X" };
     juce::OwnedArray<juce::Slider> sliders;
+    juce::ComboBox key;
+    juce::Array<te::AudioTrack*> keyTracks;
     juce::StringArray labels;
     std::vector<int> paramIndex;
 };

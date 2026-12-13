@@ -20,15 +20,19 @@ programs and keep their own terms.
 - **Play / stop** (Space), back to 0:00 (Home), click the ruler or an empty lane to move the playhead.
   Zoom with the slider or Ctrl/Cmd + mouse wheel; Shift + wheel scrolls.
 - **Track chains**: click a track to see its chain on the right. **+ ADD EFFECT** puts on an EQ, compressor,
-  gate, saturation, reverb, delay, chorus, flanger or phaser. Each one has an on/off, a **MIX** (so parallel
+  gate, saturation, reverb, delay, chorus, flanger, phaser, **dynamic EQ** or **ducker**. A dynamic EQ or ducker
+  can listen to another track: guitars set to "make room for" the lead vocal dip their 2.5 kHz only while it
+  sings; a bass set to "duck under" the kick dips its low end on each hit. Each one has an on/off, a **MIX** (so parallel
   tracks are never needed) and its settings; reorder with the arrows. The chain runs before the track's level
   and pan. There's no mixer: everything is on the tracks. Reverb and delay tails ring out past the last clip,
   in playback and in the exported mix.
 - **What's on each track** (Lead Vocal, Rhythm Guitar, Kick...): a first guess from the file name, changed in
   the dropdown. It tells Claude what the track should sound like.
 - **Reference lane** under the tracks: add songs you'd like the mix to sound like (never part of the mix).
-  **HEAR REF** (or R) switches between your mix and the reference from the same spot, the reference turned to
-  your mix's loudness so you compare the sound, not the volume.
+- **BEFORE / AFTER / REF**: hear the stems as they came in (no effects, all at 0 dB, centred), the mix, or the
+  reference, from the same spot. The first press gets them ready (a few seconds, once per change to the mix);
+  after that switching is instant, all three loudness-matched to the mix. B flips BEFORE/AFTER, R is the
+  reference, Esc (or pressing the lit button) goes back to working.
 - **Claude's changes**: every change Claude makes waits in the **CLAUDE'S CHANGES** tab with its reason
   ("upper mids are 2.5 dB short of the reference"). Keep it, or reject it: that takes back just that change.
 - **Versions**: save the mix as a version (VERSIONS menu) and switch between versions to compare by ear.

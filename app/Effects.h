@@ -75,6 +75,13 @@ public:
     void setOn (bool on) { state.setProperty (te::IDs::enabled, on, getUndoManager()); }
 
     virtual const char* kind() const = 0;          // "eq", "compressor", ... (what Claude asks for)
+    /** Listens to another track (the key): a vocal for a dynamic EQ on a guitar, the kick for a ducker on the bass. */
+    virtual bool keyed() const { return false; }
+    void getChannelNames (juce::StringArray* ins, juce::StringArray* outs) override
+    {
+        te::Plugin::getChannelNames (ins, outs);
+        if (keyed() && ins != nullptr) ins->add ("Key");
+    }
     virtual double tailSeconds() const { return 0.0; }
 
     //==============================================================================
@@ -105,6 +112,7 @@ public:
         {
             const int len = juce::jmin (maxBlock, n - pos);
             for (int c = 0; c < chans; ++c) dry.copyFrom (c, 0, b, c, start + pos, len);
+            keyData = (keyed() && b.getNumChannels() > 2 && getSidechainSourceID().isValid()) ? b.getReadPointer (2, start + pos) : nullptr;
             juce::dsp::AudioBlock<float> block (b.getArrayOfWritePointers(), (size_t) chans, (size_t) (start + pos), (size_t) len);
             process (block);
             mixSmoothed.setTargetValue (get (indexOf ("mix")));
@@ -134,6 +142,7 @@ protected:
     virtual void resetState() {}
     float p (const char* id) const { return get (indexOf (id)); }
 
+    const float* keyData = nullptr;   // the key track's sound for this block (keyed effects; null: no key)
     double sampleRate = 44100.0;
     int maxBlock = 512;
 
@@ -459,6 +468,151 @@ private:
 };
 
 //==============================================================================
+/** A dynamic EQ: cuts up to two bands only while they're busy. With a key track (the vocal), it listens there,
+    so a guitar makes room for the vocal exactly when the vocal is singing and gives it back in between. */
+class DynamicEqEffect : public CDEffect
+{
+public:
+    explicit DynamicEqEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "band1_hz", "Band 1 freq", 100, 12000, 2500, "Hz", 1500 },
+        { "band1_db", "Band 1 cut (most)", 0, 12, 4, "dB" },
+        { "band1_q", "Band 1 width (Q)", 0.3f, 6, 1.2f, "", 1.2f },
+        { "band2_hz", "Band 2 freq", 100, 12000, 1000, "Hz", 1500 },
+        { "band2_db", "Band 2 cut (most)", 0, 12, 0, "dB" },
+        { "band2_q", "Band 2 width (Q)", 0.3f, 6, 1.0f, "", 1.2f },
+        { "threshold_db", "Threshold", -70, 0, -40, "dB" },
+        { "attack_ms", "Attack", 0.5f, 100, 5, "ms", 10 },
+        { "release_ms", "Release", 10, 1000, 150, "ms", 150 } }, 1.0f) {}
+    CDD_EFFECT (DynamicEqEffect, "cdDynamicEq", "Dynamic EQ", "dynamic-eq")
+    bool keyed() const override { return true; }
+    /** How much each band is cutting right now (dB), for the screen. */
+    std::atomic<float> cutNow[2] { 0.0f, 0.0f };
+private:
+    using F = juce::dsp::IIR::Filter<float>;
+    using C = juce::dsp::IIR::Coefficients<float>;
+    F detect[2], cut[2][2];
+    float env[2] {}, lastHz[2] { -1, -1 }, lastQ[2] {}, lastCut[2] { 99, 99 };
+    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
+    void resetState() override
+    {
+        for (auto& d : detect) d.reset();
+        for (auto& b : cut) for (auto& f : b) f.reset();
+        env[0] = env[1] = 0; lastHz[0] = lastHz[1] = -1; lastCut[0] = lastCut[1] = 99;
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const float thr = p ("threshold_db");
+        const float att = std::exp (-1.0f / (float) (p ("attack_ms") * 0.001 * sampleRate));
+        const float rel = std::exp (-1.0f / (float) (p ("release_ms") * 0.001 * sampleRate));
+        const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
+        const char* hz[2] = { "band1_hz", "band2_hz" }; const char* db[2] = { "band1_db", "band2_db" }; const char* qs[2] = { "band1_q", "band2_q" };
+        for (int b = 0; b < 2; ++b)
+        {
+            const float depth = p (db[b]);
+            const float f = (float) juce::jmin ((double) p (hz[b]), sampleRate * 0.45), q = p (qs[b]);
+            if (f != lastHz[b] || q != lastQ[b])
+            {
+                lastHz[b] = f; lastQ[b] = q;
+                *detect[b].coefficients = *C::makeBandPass (sampleRate, f, q);
+                lastCut[b] = 99;
+            }
+            if (depth <= 0.01f) { cutNow[b] = 0; continue; }
+            for (int pos = 0; pos < n; pos += 32)
+            {
+                const int len = juce::jmin (32, n - pos);
+                for (int i = 0; i < len; ++i)
+                {   // what the key (or this track itself) has in the band
+                    float x = keyData != nullptr ? keyData[pos + i] : blk.getSample (0, pos + i) * (chans > 1 ? 0.5f : 1.0f)
+                                                                       + (chans > 1 ? blk.getSample (1, pos + i) * 0.5f : 0.0f);
+                    x = std::abs (detect[b].processSample (x));
+                    env[b] = x > env[b] ? att * env[b] + (1 - att) * x : rel * env[b] + (1 - rel) * x;
+                }
+                const float level = juce::Decibels::gainToDecibels (env[b] * 1.414f, -120.0f);
+                const float c = juce::jlimit (0.0f, depth, (level - thr) * 0.5f);   // 2:1 above the threshold, at most the depth
+                cutNow[b] = c;
+                if (std::abs (c - lastCut[b]) > 0.05f)
+                {
+                    lastCut[b] = c;
+                    auto co = C::makePeakFilter (sampleRate, f, q, juce::Decibels::decibelsToGain (-c));
+                    for (auto& fl : cut[b]) *fl.coefficients = *co;
+                }
+                for (int ch = 0; ch < chans; ++ch)
+                {
+                    auto* d = blk.getChannelPointer ((size_t) ch) + pos;
+                    for (int i = 0; i < len; ++i) d[i] = cut[b][ch].processSample (d[i]);
+                }
+            }
+        }
+    }
+};
+
+/** A ducker: turns this track's low end down while the key track hits (the bass under the kick), so they don't fight. */
+class DuckerEffect : public CDEffect
+{
+public:
+    explicit DuckerEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "depth_db", "Depth", 0, 24, 6, "dB" },
+        { "crossover_hz", "Below", 40, 20000, 150, "Hz", 300 },
+        { "threshold_db", "Threshold", -60, 0, -30, "dB" },
+        { "attack_ms", "Attack", 0.1f, 50, 1, "ms", 5 },
+        { "release_ms", "Release", 10, 500, 90, "ms", 90 } }, 1.0f) {}
+    CDD_EFFECT (DuckerEffect, "cdDucker", "Ducker", "ducker")
+    bool keyed() const override { return true; }
+    std::atomic<float> duckNow { 0.0f };
+private:
+    // the low end comes down with a low shelf that moves with the key: no phase trouble from splitting the sound
+    juce::dsp::IIR::Filter<float> shelf[2];
+    float env = 0, lastDuck = -1, lastHz = -1, gainNow = 1;
+    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
+    void resetState() override { for (auto& f : shelf) f.reset(); env = 0; lastDuck = -1; lastHz = -1; gainNow = 1; }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        if (keyData == nullptr) { duckNow = 0; return; }   // nothing to listen to: the track goes through as it is
+        const float hz = p ("crossover_hz");
+        const bool whole = hz >= 19000.0f;
+        const float thr = p ("threshold_db"), depth = p ("depth_db");
+        const float att = std::exp (-1.0f / (float) (p ("attack_ms") * 0.001 * sampleRate));
+        const float rel = std::exp (-1.0f / (float) (p ("release_ms") * 0.001 * sampleRate));
+        const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
+        for (int pos = 0; pos < n; pos += 16)
+        {
+            const int len = juce::jmin (16, n - pos);
+            for (int i = 0; i < len; ++i)
+            {
+                const float x = std::abs (keyData[pos + i]);
+                env = x > env ? att * env + (1 - att) * x : rel * env + (1 - rel) * x;
+            }
+            const float level = juce::Decibels::gainToDecibels (env, -120.0f);
+            const float duck = depth * juce::jlimit (0.0f, 1.0f, (level - thr) / 6.0f);
+            duckNow = duck;
+            if (whole)
+            {
+                const float g = juce::Decibels::decibelsToGain (-duck);
+                for (int ch = 0; ch < chans; ++ch)
+                {
+                    auto* d = blk.getChannelPointer ((size_t) ch) + pos;
+                    for (int i = 0; i < len; ++i) { const float gi = gainNow + (g - gainNow) * (float) (i + 1) / (float) len; d[i] *= gi; }
+                }
+                gainNow = g;
+                continue;
+            }
+            if (std::abs (duck - lastDuck) > 0.1f || hz != lastHz)
+            {
+                lastDuck = duck; lastHz = hz;
+                auto c = juce::dsp::IIR::Coefficients<float>::makeLowShelf (sampleRate, juce::jmin ((double) hz, sampleRate * 0.45), 0.71f,
+                                                                            juce::Decibels::decibelsToGain (-duck));
+                for (auto& f : shelf) *f.coefficients = *c;
+            }
+            for (int ch = 0; ch < chans; ++ch)
+            {
+                auto* d = blk.getChannelPointer ((size_t) ch) + pos;
+                for (int i = 0; i < len; ++i) d[i] = shelf[ch].processSample (d[i]);
+            }
+        }
+    }
+};
+
+//==============================================================================
 /** Every effect type: what Claude asks for, what the menu shows, and its session type name. */
 struct EffectType { const char* kind; const char* display; const char* xml; };
 inline const std::vector<EffectType>& effectTypes()
@@ -468,7 +622,8 @@ inline const std::vector<EffectType>& effectTypes()
         { "gate", "Gate", GateEffect::xmlTypeName }, { "saturation", "Saturation", SaturationEffect::xmlTypeName },
         { "reverb", "Reverb", ReverbEffect::xmlTypeName }, { "delay", "Delay", DelayEffect::xmlTypeName },
         { "chorus", "Chorus", ChorusEffect::xmlTypeName }, { "flanger", "Flanger", FlangerEffect::xmlTypeName },
-        { "phaser", "Phaser", PhaserEffect::xmlTypeName } };
+        { "phaser", "Phaser", PhaserEffect::xmlTypeName },
+        { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName } };
     return t;
 }
 
@@ -484,6 +639,8 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<ChorusEffect>();
     pm.createBuiltInType<FlangerEffect>();
     pm.createBuiltInType<PhaserEffect>();
+    pm.createBuiltInType<DynamicEqEffect>();
+    pm.createBuiltInType<DuckerEffect>();
 }
 
 //==============================================================================

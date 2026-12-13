@@ -2,6 +2,7 @@
 //   DawTests [folder for the window pictures]
 #include "DawView.h"
 #include "DawLink.h"
+#include "ReferencePlayer.h"
 
 namespace te = tracktion;
 using namespace std::literals;
@@ -339,7 +340,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 9, "9 effect types to choose from");
+        check (types["types"].size() == 11, "11 effect types to choose from");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -494,6 +495,102 @@ int main (int argc, char** argv)
         check (s3.loadVersion ("dry") && cdd::Session::chain (*s3.tracks()[1]).size() == 1, "a version opens from the saved file");
         check (std::abs (cdd::loudnessOf (refFile) - cdd::loudnessOf (refFile)) < 1e-9 && cdd::loudnessOf (refFile) > cdd::loudnessOf (d2.getChildFile ("bass alone.wav")),
                "loudness: the louder file measures louder");
+    }
+
+    // keyed effects: a dynamic EQ that makes room for the vocal, a ducker that tucks the bass under the kick; and BEFORE
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsKeyed");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto kd = dir.getChildFile ("keyed"); kd.createDirectory();
+        auto runOk = [&] (const juce::String& c, const juce::var& a) -> juce::var
+        {
+            try { return ai.run (c, a); }
+            catch (const std::exception& e) { check (false, c + " threw: " + e.what()); return {}; }
+        };
+        const double sr = 44100.0;
+        auto tone = [&] (const char* name, double hz, float amp, std::function<bool(double)> on)
+        {
+            juce::AudioBuffer<float> b (1, (int) (4 * sr)); b.clear();
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                if (on (i / sr)) b.setSample (0, i, amp * (float) std::sin (2 * juce::MathConstants<double>::pi * hz * i / sr));
+            auto f = kd.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto gtr = tone ("Guitar.wav", 2500, 0.3f, [] (double) { return true; });
+        auto vox = tone ("Vocal.wav", 2500, 0.3f, [] (double t) { return t >= 2.0; });         // sings in the second half
+        auto bass = tone ("Bass.wav", 60, 0.3f, [] (double) { return true; });
+        auto kick = tone ("Kick.wav", 60, 0.6f, [] (double t) { return std::fmod (t, 1.0) < 0.15; });   // a hit every second
+        s.addStems ({ gtr, vox, bass, kick });
+        runOk ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+            cdd::obj ({ { "command", "set-track" }, { "track", "Guitar" }, { "pan", -1.0 } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Vocal" }, { "pan", 1.0 } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Bass" }, { "pan", -1.0 } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Kick" }, { "pan", 1.0 } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Bass" }, { "mute", true } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Kick" }, { "mute", true } }) } } }));
+        auto left = [] (const Rendered& r, double a, double b) { return juce::Decibels::gainToDecibels (r.buf.getRMSLevel (0, (int) (a * r.sr), (int) ((b - a) * r.sr))); };
+        auto mixOf = [&] (const char* name) { auto f = kd.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        auto plain = mixOf ("plain.wav");
+        auto r = runOk ("add-effect", cdd::obj ({ { "track", "Guitar" }, { "type", "dynamic-eq" }, { "key", "Vocal" },
+                                                   { "settings", cdd::obj ({ { "band1_hz", 2500 }, { "band1_db", 6 }, { "threshold_db", -50 } }) } }));
+        check (r["result"]["key"] == "Vocal", "AI: a dynamic EQ on the guitar listens to the vocal");
+        auto pocket = mixOf ("pocket.wav");
+        const float quietDiff = left (pocket, 0.5, 1.8) - left (plain, 0.5, 1.8);
+        const float singDiff = left (pocket, 2.5, 3.8) - left (plain, 2.5, 3.8);
+        check (std::abs (quietDiff) < 0.5f, "the guitar is untouched while the vocal is quiet (" + juce::String (quietDiff, 1) + " dB)");
+        check (singDiff < -4.0f && singDiff > -7.0f, "the guitar makes room while the vocal sings (" + juce::String (singDiff, 1) + " dB)");
+        runOk ("set-effect", cdd::obj ({ { "track", "Guitar" }, { "effect", "dynamic-eq" }, { "key", "none" } }));
+        auto self = mixOf ("self.wav");
+        check (left (self, 0.5, 1.8) - left (plain, 0.5, 1.8) < -2.0f, "with no key it works on the guitar itself (a plain dynamic EQ)");
+        runOk ("undo", {});
+        check (cdd::Session::keyOf (*cdd::Session::chain (*s.tracks()[0])[0]) != nullptr, "undo gives the key back");
+
+        // the ducker
+        runOk ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+            cdd::obj ({ { "command", "set-track" }, { "track", "Guitar" }, { "mute", true } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Vocal" }, { "mute", true } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Bass" }, { "mute", false } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Kick" }, { "mute", false } }) } } }));
+        auto noDuck = mixOf ("no duck.wav");
+        runOk ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "ducker" }, { "settings", cdd::obj ({ { "depth_db", 8 } }) } }));
+        auto unkeyed = mixOf ("unkeyed.wav");
+        check (std::abs (left (unkeyed, 0.2, 3.8) - left (noDuck, 0.2, 3.8)) < 0.2f, "a ducker with no key leaves the bass alone");
+        r = runOk ("set-effect", cdd::obj ({ { "track", "Bass" }, { "effect", "ducker" }, { "key", "Kick" } }));
+        auto ducked = mixOf ("ducked.wav");
+        const float onHit = left (ducked, 1.03, 1.12) - left (noDuck, 1.03, 1.12);
+        const float between = left (ducked, 1.5, 1.9) - left (noDuck, 1.5, 1.9);
+        check (onHit < -5.0f, "the bass ducks under each kick (" + juce::String (onHit, 1) + " dB)");
+        check (std::abs (between) < 0.5f, "and comes straight back between hits (" + juce::String (between, 1) + " dB)");
+        bool threw = false;
+        try { ai.run ("set-effect", cdd::obj ({ { "track", "Bass" }, { "effect", "ducker" }, { "key", "Nobody" } })); } catch (const cdd::CommandError&) { threw = true; }
+        check (threw, "a key that isn't a track is refused");
+        runOk ("save", cdd::obj ({ { "path", kd.getChildFile ("keyed").getFullPathName() } }));
+        cdd::Session s2 (engine);
+        s2.open (kd.getChildFile ("keyed.cdsession"));
+        auto* duckFx = s2.tracks().size() == 4 ? cdd::Session::chain (*s2.tracks()[2])[0] : nullptr;
+        check (duckFx != nullptr && cdd::Session::keyOf (*duckFx) != nullptr && cdd::Session::keyOf (*duckFx)->getName() == "Kick",
+               "keys are saved with the session");
+
+        // BEFORE: the stems as they came in
+        auto before = kd.getChildFile ("before.wav");
+        check (cdd::renderBefore (s, before), "BEFORE renders");
+        auto b = readWav (before);
+        check (b.buf.getNumChannels() == 2 && std::abs (b.buf.getNumSamples() / b.sr - 4.0) < 0.01, "BEFORE is stereo and as long as the session");
+        const float bassOnly = juce::Decibels::gainToDecibels (b.buf.getRMSLevel (0, (int) (1.5 * b.sr), (int) (0.4 * b.sr)));
+        check (std::abs (bassOnly - juce::Decibels::gainToDecibels (0.3f * 0.7071f / 1.4142f)) < 0.3f,
+               "BEFORE has every stem at 0 dB and centred, with no effects (bass alone " + juce::String (bassOnly, 1) + " dB)");
+        cdd::ReferencePlayer cmp (engine);
+        check (cmp.load (before, ducked.buf.getNumSamples() > 0 ? kd.getChildFile ("ducked.wav") : juce::File(), juce::File(), { 1.0, 0.0, 0.0 })
+                 && cmp.has (cdd::ReferencePlayer::before) && cmp.has (cdd::ReferencePlayer::after) && ! cmp.has (cdd::ReferencePlayer::reference),
+               "the comparison player loads BEFORE and AFTER");
+        cmp.hear (cdd::ReferencePlayer::before);
+        check (cmp.hearing() == cdd::ReferencePlayer::before && std::abs (cmp.getMatchDb (cdd::ReferencePlayer::before) - 1.0) < 1e-9, "it switches what you hear");
     }
 
     // the window
