@@ -340,7 +340,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 11, "11 effect types to choose from");
+        check (types["types"].size() == 13, "13 effect types to choose from");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -593,6 +593,84 @@ int main (int argc, char** argv)
         check (cmp.hearing() == cdd::ReferencePlayer::before && std::abs (cmp.getMatchDb (cdd::ReferencePlayer::before) - 1.0) < 1e-9, "it switches what you hear");
     }
 
+    // de-esser and resonance suppressor
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsTamers");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto td = dir.getChildFile ("tamers"); td.createDirectory();
+        const double sr = 44100.0;
+        juce::Random rnd (7);
+        auto write = [&] (const char* name, std::function<float(int)> gen, double seconds)
+        {
+            juce::AudioBuffer<float> b (1, (int) (seconds * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i));
+            auto f = td.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        // a "voice": a 300 Hz vowel all the way, with an "s" (noise above 5 kHz) from 1.0 to 1.3 s and 2.0 to 2.3 s
+        juce::IIRFilter hpS; hpS.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 5500));
+        auto voice = write ("Lead Vox.wav", [&] (int i)
+        {
+            const double t = i / sr;
+            const bool ess = (t >= 1.0 && t < 1.3) || (t >= 2.0 && t < 2.3);
+            float sn = ess ? hpS.processSingleSampleRaw (rnd.nextFloat() * 2 - 1) * 0.6f : 0.0f;
+            return 0.3f * (float) std::sin (2 * juce::MathConstants<double>::pi * 300 * t) + sn;
+        }, 3.0);
+        // a "guitar": broadband noise with a strong ring at 2500 Hz
+        juce::IIRFilter lpG; lpG.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 8000));
+        auto gtr = write ("Gtr.wav", [&] (int i)
+        {
+            return lpG.processSingleSampleRaw (rnd.nextFloat() * 2 - 1) * 0.2f + 0.15f * (float) std::sin (2 * juce::MathConstants<double>::pi * 2500 * i / sr);
+        }, 3.0);
+        s.addStems ({ voice, gtr });
+        auto bandDb = [] (const Rendered& r, double lo, double hi, double a, double b)
+        {
+            juce::IIRFilter f1, f2, f3, f4;   // 4th order each side
+            f1.setCoefficients (juce::IIRCoefficients::makeHighPass (r.sr, lo)); f2.setCoefficients (juce::IIRCoefficients::makeLowPass (r.sr, hi));
+            f3.setCoefficients (juce::IIRCoefficients::makeHighPass (r.sr, lo)); f4.setCoefficients (juce::IIRCoefficients::makeLowPass (r.sr, hi));
+            double sum = 0; int n = 0;
+            for (int i = 0; i < (int) (b * r.sr) && i < r.buf.getNumSamples(); ++i)
+            {
+                const float y = f4.processSingleSampleRaw (f3.processSingleSampleRaw (f2.processSingleSampleRaw (f1.processSingleSampleRaw (r.buf.getSample (0, i)))));
+                if (i >= (int) (a * r.sr)) { sum += (double) y * y; ++n; }
+            }
+            return n > 0 ? 10.0 * std::log10 (sum / n + 1e-20) : -200.0;
+        };
+        auto mixOf = [&] (const char* name) { auto f = td.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        try { ai.run ("set-track", cdd::obj ({ { "track", "Gtr" }, { "mute", true } })); } catch (...) {}
+        check (cdd::Session::role (*s.tracks()[0]) == "Lead Vocal", "the voice is a lead vocal");
+        auto dry = mixOf ("voice dry.wav");
+        auto r = ai.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "de-esser" } }));
+        auto deessed = mixOf ("voice deessed.wav");
+        const double essCut = bandDb (deessed, 6000, 16000, 1.05, 1.28) - bandDb (dry, 6000, 16000, 1.05, 1.28);
+        const double vowel = bandDb (deessed, 200, 400, 0.3, 0.9) - bandDb (dry, 200, 400, 0.3, 0.9);
+        check (essCut < -4.0, "De-esser: the \"s\" comes down (" + juce::String (essCut, 1) + " dB)");
+        check (std::abs (vowel) < 0.5, "and the vowels are untouched (" + juce::String (vowel, 2) + " dB)");
+        ai.run ("set-effect", cdd::obj ({ { "track", "Lead Vox" }, { "effect", "de-esser" }, { "settings", cdd::obj ({ { "listen", 1 } }) } }));
+        auto listen = mixOf ("voice listen.wav");
+        check (bandDb (listen, 200, 400, 0.3, 0.9) < bandDb (dry, 200, 400, 0.3, 0.9) - 30
+                 && bandDb (listen, 6000, 16000, 1.05, 1.28) > bandDb (dry, 6000, 16000, 1.05, 1.28) - 10,
+               "De-esser LISTEN plays only what it takes out");
+
+        try { ai.run ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+            cdd::obj ({ { "command", "set-track" }, { "track", "Gtr" }, { "mute", false } }),
+            cdd::obj ({ { "command", "set-track" }, { "track", "Lead Vox" }, { "mute", true } }) } } })); } catch (...) {}
+        auto gDry = mixOf ("gtr dry.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Gtr" }, { "type", "resonance" } }));
+        auto gTamed = mixOf ("gtr tamed.wav");
+        const double ring = bandDb (gTamed, 2350, 2650, 0.5, 2.9) - bandDb (gDry, 2350, 2650, 0.5, 2.9);
+        const double rest = bandDb (gTamed, 400, 1200, 0.5, 2.9) - bandDb (gDry, 400, 1200, 0.5, 2.9);
+        check (ring < -3.0, "Resonance suppressor: the 2.5 kHz ring comes down (" + juce::String (ring, 1) + " dB)");
+        check (std::abs (rest) < 1.0, "and the rest of the guitar stays (" + juce::String (rest, 2) + " dB)");
+        (void) r;
+    }
+
     // the window
     if (shots != juce::File())
     {
@@ -648,6 +726,6 @@ int main (int argc, char** argv)
     }
 
     std::printf ("\n%d passed, %d failed\n", passes, fails);
-    dir.deleteRecursively();
+    if (! std::getenv ("CDD_KEEP")) dir.deleteRecursively();
     return fails == 0 ? 0 : 1;
 }
