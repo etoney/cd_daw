@@ -1340,6 +1340,17 @@ int main (int argc, char** argv)
         check (worst < 4.0, "MIX: the tone is near the reference's in every band (furthest " + juce::String (worst, 1) + " dB)");
         check (s.pendingChanges() == 0 && s.changes.size() > 10, "MIX: every change recorded with its reason, none waiting for approval (" + juce::String (s.changes.size()) + ")");
 
+        if (shots != juce::File())   // the site's screenshot: a mixed session, the lead vocal's chain open
+        {
+            cdd::DawView v (engine, s);
+            v.setSize (1600, 900);
+            v.selectTrack (&byName ("Lead Vox"));
+            v.getView().pps = 1010.0 / s.length().inSeconds();   // the whole song across the lanes
+            if (v.getView().changed) v.getView().changed();
+            for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);
+            pump (400);
+            snapshot (v, shots.getChildFile ("crucible_site.png"));
+        }
         // the creative stage: the vocal down 3 dB, its de-esser off the track, the bass compressor changed
         auto& v = byName ("Lead Vox");
         const double voxNow = cdd::Session::volumeDb (v) - 3.0;
