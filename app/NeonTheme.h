@@ -1,36 +1,38 @@
 #pragma once
-// The Castle Danger Mix System look: dark navy glass panels, neon teal > blue > purple > pink accents, glowing ring
-// gauges and clean type. Every Mix System plugin draws with this, so they read as one system.
+// Crucible's look: black and red, glossy. Near-black panels with a lit top edge, glossy dark buttons, red for what's
+// active and playing, LCD wells for numbers, and the type colours on the tracks.
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
 
 namespace neo
 {
 // ---- colours
-const juce::Colour bg        { 0xff070b16 };   // window
-const juce::Colour bgTop     { 0xff0d1426 };
-const juce::Colour panel     { 0xff0f1729 };   // panel fill
-const juce::Colour panelHi   { 0xff142039 };
-const juce::Colour well      { 0xff0a1020 };   // inset (charts, lists)
-const juce::Colour edge      { 0xff1e2a47 };   // panel border
-const juce::Colour edgeHi    { 0xff2c3d66 };
-const juce::Colour text      { 0xffe7ecff };
-const juce::Colour textDim   { 0xff8d99bd };
-const juce::Colour textFaint { 0xff56638a };
-const juce::Colour teal      { 0xff2ee6c5 };
-const juce::Colour cyan      { 0xff33b8ff };
-const juce::Colour blue      { 0xff4a7dff };
-const juce::Colour purple    { 0xff8f5bff };
-const juce::Colour magenta   { 0xffe04fd2 };
-const juce::Colour amber     { 0xfff6bb45 };
-const juce::Colour good      { 0xff38e08c };
-const juce::Colour bad       { 0xffff5470 };
+const juce::Colour bg        { 0xff070708 };   // window
+const juce::Colour bgTop     { 0xff1c1c1f };   // the header's top
+const juce::Colour panel     { 0xff111113 };   // panel fill
+const juce::Colour panelHi   { 0xff1c1c20 };
+const juce::Colour well      { 0xff0d0d0f };   // LCDs, charts, lists
+const juce::Colour edge      { 0xff26262b };   // panel border
+const juce::Colour edgeHi    { 0xff3a3a40 };
+const juce::Colour text      { 0xffe6e6e8 };
+const juce::Colour textDim   { 0xffa3a3aa };
+const juce::Colour textFaint { 0xff6c6c74 };
+const juce::Colour teal      { 0xffff4a4f };   // the main accent: Crucible red
+const juce::Colour cyan      { 0xffff7a7e };   // a lighter red (toggles that are on)
+const juce::Colour blue      { 0xff2f86e8 };
+const juce::Colour purple    { 0xff8b5cf6 };
+const juce::Colour magenta   { 0xffff5a5e };
+const juce::Colour amber     { 0xfff2c21b };
+const juce::Colour good      { 0xff1fb34a };
+const juce::Colour bad       { 0xffe3262b };
+const juce::Colour red       { 0xffe3262b };   // the play button, the tabs
+const juce::Colour redDeep   { 0xff8e1015 };
 
 // the accent for a value 0..1 along the system gradient (teal > blue > purple > pink)
 inline juce::Colour accent (float t)
 {
     t = juce::jlimit (0.0f, 1.0f, t);
-    const juce::Colour stops[] { teal, cyan, blue, purple, magenta };
+    const juce::Colour stops[] { juce::Colour (0xff8e1015), red, teal, cyan, juce::Colour (0xffffb0b2) };
     const float x = t * 4.0f;
     const int i = juce::jmin (3, (int) x);
     return stops[i].interpolatedWith (stops[i + 1], x - (float) i);
@@ -50,12 +52,7 @@ inline juce::Font light (float size) { return juce::Font (juce::FontOptions (siz
 // ---- panels
 inline void fillBackground (juce::Graphics& g, juce::Rectangle<float> r)
 {
-    g.setGradientFill (juce::ColourGradient (bgTop, r.getX(), r.getY(), bg, r.getX(), r.getBottom(), false));
-    g.fillRect (r);
-    // a soft violet and teal haze, like light behind glass
-    g.setGradientFill (juce::ColourGradient (purple.withAlpha (0.10f), r.getRight() * 0.85f, r.getY(), purple.withAlpha (0.0f), r.getRight() * 0.5f, r.getHeight() * 0.6f, true));
-    g.fillRect (r);
-    g.setGradientFill (juce::ColourGradient (teal.withAlpha (0.06f), r.getX() + r.getWidth() * 0.15f, r.getBottom(), teal.withAlpha (0.0f), r.getX() + r.getWidth() * 0.5f, r.getY() + r.getHeight() * 0.4f, true));
+    g.setColour (bg);
     g.fillRect (r);
 }
 
@@ -66,20 +63,54 @@ inline void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, float radius
         juce::Path p; p.addRoundedRectangle (r, radius);
         juce::DropShadow (juce::Colours::black.withAlpha (0.45f), 14, { 0, 4 }).drawForPath (g, p);
     }
-    g.setGradientFill (juce::ColourGradient (panelHi, r.getX(), r.getY(), panel, r.getX(), r.getBottom(), false));
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1a1a1d), r.getX(), r.getY(), panel, r.getX(), r.getBottom(), false));
     g.fillRoundedRectangle (r, radius);
     g.setColour (edge);
     g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.035f));   // glass highlight on the top edge
+    g.setColour (juce::Colours::white.withAlpha (0.05f));   // the lit top edge
     g.drawLine (r.getX() + radius, r.getY() + 1.0f, r.getRight() - radius, r.getY() + 1.0f, 1.0f);
 }
 
-inline void drawWell (juce::Graphics& g, juce::Rectangle<float> r, float radius = 8.0f)
-{
-    g.setColour (well);
+inline void drawWell (juce::Graphics& g, juce::Rectangle<float> r, float radius = 6.0f)
+{   // an LCD: sunk into the panel, darker at the top
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff18181b), r.getX(), r.getY(), juce::Colour (0xff0e0e10), r.getX(), r.getBottom(), false));
     g.fillRoundedRectangle (r, radius);
-    g.setColour (edge.withAlpha (0.8f));
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.drawLine (r.getX() + radius, r.getY() + 1.5f, r.getRight() - radius, r.getY() + 1.5f, 2.0f);
+    g.setColour (juce::Colour (0xff2c2c31));
     g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
+}
+
+/** A glossy dark surface (buttons, track headers): a lit top, a dark bottom, a fine border. */
+inline void drawGloss (juce::Graphics& g, juce::Rectangle<float> r, float radius, bool over = false, bool down = false)
+{
+    const auto top = down ? juce::Colour (0xff1b1b1f) : over ? juce::Colour (0xff35353b) : juce::Colour (0xff2b2b30);
+    const auto bottom = down ? juce::Colour (0xff121215) : over ? juce::Colour (0xff1b1b1f) : juce::Colour (0xff151518);
+    g.setGradientFill (juce::ColourGradient (top, r.getX(), r.getY(), bottom, r.getX(), r.getBottom(), false));
+    g.fillRoundedRectangle (r, radius);
+    g.setColour (juce::Colour (0xff34343a));
+    g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
+    if (! down)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.drawLine (r.getX() + radius, r.getY() + 1.0f, r.getRight() - radius, r.getY() + 1.0f, 1.0f);
+    }
+}
+
+/** The red, lit surface: the play button and the step you're on. */
+inline void drawRedGloss (juce::Graphics& g, juce::Rectangle<float> r, float radius, bool glow = true, bool over = false)
+{
+    if (glow)
+    {
+        juce::Path p; p.addRoundedRectangle (r, radius);
+        juce::DropShadow (red.withAlpha (over ? 0.6f : 0.45f), 14, {}).drawForPath (g, p);
+    }
+    g.setGradientFill (juce::ColourGradient (juce::Colour (over ? 0xfff0444a : 0xffe8343a), r.getX(), r.getY(), juce::Colour (0xffa01318), r.getX(), r.getBottom(), false));
+    g.fillRoundedRectangle (r, radius);
+    g.setColour (juce::Colour (0xffff4a4f));
+    g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.25f));
+    g.drawLine (r.getX() + radius, r.getY() + 1.0f, r.getRight() - radius, r.getY() + 1.0f, 1.0f);
 }
 
 // a panel's title, top left: "MIX ANALYSIS"
@@ -230,7 +261,7 @@ public:
         setColour (juce::ComboBox::outlineColourId, edge);
         setColour (juce::PopupMenu::backgroundColourId, panel);
         setColour (juce::PopupMenu::textColourId, text);
-        setColour (juce::PopupMenu::highlightedBackgroundColourId, blue.withAlpha (0.35f));
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, red.withAlpha (0.45f));
         setColour (juce::PopupMenu::highlightedTextColourId, text);
         setColour (juce::TooltipWindow::backgroundColourId, panelHi);
         setColour (juce::TooltipWindow::textColourId, text);
@@ -252,6 +283,21 @@ public:
 
     void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider::SliderStyle st, juce::Slider& s) override
     {
+        if (st == juce::Slider::LinearHorizontal)
+        {   // a thin groove, filled in the control's colour, and a glossy thumb
+            const float cy = (float) y + (float) h * 0.5f;
+            const auto acc = juce::Colour ((juce::uint32) (juce::int64) s.getProperties().getWithDefault ("accent0", (juce::int64) juce::Colour (0xffd9d9dc).getARGB()));
+            g.setColour (juce::Colour (0xff26262b)); g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
+            const bool fromMiddle = (bool) s.getProperties().getWithDefault ("fromMiddle", false);
+            const float from = fromMiddle ? (float) x + (float) w * 0.5f : (float) x;
+            g.setColour (s.isEnabled() ? acc : textFaint);
+            g.fillRoundedRectangle (juce::jmin (from, pos), cy - 2.0f, std::abs (pos - from), 4.0f, 2.0f);
+            auto thumb = juce::Rectangle<float> (pos - 5.0f, cy - 7.0f, 10.0f, 14.0f);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2f2f4), thumb.getX(), thumb.getY(), juce::Colour (0xffa9a9b0), thumb.getX(), thumb.getBottom(), false));
+            g.fillRoundedRectangle (thumb, 2.5f);
+            g.setColour (juce::Colours::black.withAlpha (0.5f)); g.drawRoundedRectangle (thumb, 2.5f, 0.8f);
+            return;
+        }
         if (st != juce::Slider::LinearVertical) { LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, 0, 0, st, s); return; }
         const float cx = (float) x + (float) w * 0.5f;
         g.setColour (well); g.fillRoundedRectangle (cx - 2.0f, (float) y, 4.0f, (float) h, 2.0f);
@@ -266,31 +312,31 @@ public:
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override
     {
         auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-        const float rad = juce::jmin (8.0f, r.getHeight() * 0.3f);
+        const float rad = juce::jmin (6.0f, r.getHeight() * 0.25f);
         const bool primary = (bool) b.getProperties().getWithDefault ("primary", false);
         const bool danger = (bool) b.getProperties().getWithDefault ("danger", false);
-        const bool on = b.getToggleState();
-        if (primary && b.isEnabled())
-        {
-            juce::Path p; p.addRoundedRectangle (r, rad);
-            juce::DropShadow (purple.withAlpha (over ? 0.6f : 0.4f), 16, {}).drawForPath (g, p);
-            g.setGradientFill (juce::ColourGradient (purple.brighter (down ? -0.1f : over ? 0.15f : 0.0f), r.getX(), r.getY(), blue, r.getRight(), r.getBottom(), false));
-            g.fillRoundedRectangle (r, rad);
-            g.setColour (juce::Colours::white.withAlpha (0.18f)); g.drawRoundedRectangle (r, rad, 1.0f);
+        const bool on = b.getToggleState() || (bool) b.getProperties().getWithDefault ("lit", false);
+        if ((primary || ((bool) b.getProperties().getWithDefault ("redOn", false) && on)) && b.isEnabled())
+        {   // red and lit: the play button, the tab you're on
+            drawRedGloss (g, r, rad, true, over);
             return;
         }
-        const auto acc = danger ? bad : juce::Colour ((juce::uint32) (juce::int64) b.getProperties().getWithDefault ("accent", (juce::int64) cyan.getARGB()));
-        g.setColour (on ? acc.withAlpha (0.16f) : (over ? panelHi.brighter (0.08f) : well));
-        g.fillRoundedRectangle (r, rad);
-        g.setColour (on ? acc.withAlpha (0.9f) : (danger ? bad.withAlpha (0.55f) : (over ? edgeHi : edge)));
-        g.drawRoundedRectangle (r, rad, on ? 1.4f : 1.0f);
+        drawGloss (g, r, rad, over && b.isEnabled(), down);
+        if (on || danger)
+        {   // a toggle that's on: tinted in its accent, its border lit
+            const auto acc = danger ? bad : juce::Colour ((juce::uint32) (juce::int64) b.getProperties().getWithDefault ("accent", (juce::int64) teal.getARGB()));
+            if (on) { g.setColour (acc.withAlpha (0.16f)); g.fillRoundedRectangle (r, rad); }
+            g.setColour (acc.withAlpha (on ? 0.9f : 0.55f));
+            g.drawRoundedRectangle (r, rad, on ? 1.3f : 1.0f);
+        }
     }
 
     void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
     {
         const bool primary = (bool) b.getProperties().getWithDefault ("primary", false);
         const bool danger = (bool) b.getProperties().getWithDefault ("danger", false);
-        g.setColour (! b.isEnabled() ? textFaint : primary ? juce::Colours::white : danger ? bad : (b.getToggleState() ? text : text.withAlpha (0.88f)));
+        const bool lit = primary || ((bool) b.getProperties().getWithDefault ("redOn", false) && (b.getToggleState() || (bool) b.getProperties().getWithDefault ("lit", false)));
+        g.setColour (! b.isEnabled() ? textFaint : lit ? juce::Colours::white : danger ? bad : (b.getToggleState() ? text : text.withAlpha (0.88f)));
         const float fh = juce::jmin (primary ? 17.0f : 12.5f, (float) b.getHeight() * 0.5f);
         g.setFont (caps (fh, primary));
         g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (6, 2), juce::Justification::centred, 1, 0.7f);
@@ -315,8 +361,7 @@ public:
     void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box) override
     {
         auto r = juce::Rectangle<float> (0, 0, (float) w, (float) h).reduced (0.5f);
-        g.setColour (well); g.fillRoundedRectangle (r, 6.0f);
-        g.setColour (box.isMouseOver (true) ? edgeHi : edge); g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        drawGloss (g, r, 5.0f, box.isMouseOver (true));
         juce::Path arrow; const float ax = (float) w - 15.0f, ay = (float) h * 0.5f;
         arrow.startNewSubPath (ax - 4, ay - 2); arrow.lineTo (ax, ay + 2); arrow.lineTo (ax + 4, ay - 2);
         g.setColour (textDim); g.strokePath (arrow, juce::PathStrokeType (1.5f));
@@ -329,8 +374,21 @@ public:
         auto* l = LookAndFeel_V4::createSliderTextBox (s);
         l->setFont (font (12.5f));
         l->setColour (juce::Label::textColourId, text);
-        l->setColour (juce::Label::outlineColourId, juce::Colours::transparentBlack);
+        l->setColour (juce::Label::outlineColourId, juce::Colour (0xff2c2c31));
+        l->setColour (juce::Label::backgroundColourId, juce::Colour (0xff0e0e10));
+        l->setColour (juce::Label::outlineWhenEditingColourId, teal);
         return l;
+    }
+    void drawLabel (juce::Graphics& g, juce::Label& l) override
+    {
+        if (dynamic_cast<juce::Slider*> (l.getParentComponent()) == nullptr || l.isBeingEdited()) { LookAndFeel_V4::drawLabel (g, l); return; }
+        // a slider's value: a small LCD
+        auto r = l.getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (juce::Colour (0xff0e0e10)); g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (juce::Colour (0xff2c2c31)); g.drawRoundedRectangle (r, 3.0f, 1.0f);
+        g.setColour (l.findColour (juce::Label::textColourId).withMultipliedAlpha (l.isEnabled() ? 1.0f : 0.5f));
+        g.setFont (getLabelFont (l));
+        g.drawText (l.getText(), l.getLocalBounds().reduced (4, 0), juce::Justification::centred, true);
     }
     void drawTooltip (juce::Graphics& g, const juce::String& t, int w, int h) override
     {

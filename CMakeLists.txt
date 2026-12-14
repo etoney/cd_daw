@@ -54,6 +54,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# pictures the app draws (the CRUCIBLE logo)
+juce_add_binary_data(CrucibleAssets HEADER_NAME CrucibleAssets.h NAMESPACE CrucibleAssets SOURCES app/assets/crucible-logo.png)
+set_target_properties(CrucibleAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+list(APPEND DAW_LIBS CrucibleAssets)
+
 # the app
 juce_add_gui_app(Crucible
     PRODUCT_NAME "CDMC Crucible"

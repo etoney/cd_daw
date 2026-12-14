@@ -8,6 +8,8 @@
 #include "MeterBar.h"
 #include "DawControl.h"
 #include "StageBar.h"
+#include "HeaderParts.h"
+#include "CrucibleAssets.h"
 
 namespace cdd
 {
@@ -43,13 +45,16 @@ public:
     {
         if (st != juce::Slider::LinearHorizontal) { neo::LookAndFeel::drawLinearSlider (g, x, y, w, h, pos, minP, maxP, st, s); return; }
         const float cy = (float) y + (float) h * 0.5f;
-        g.setColour (neo::well); g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
+        g.setColour (juce::Colour (0xff26262b)); g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
         const auto c = juce::Colour ((juce::uint32) (juce::int64) s.getProperties().getWithDefault ("accent0", (juce::int64) neo::teal.getARGB()));
         const bool centred = s.getMinimum() < 0 && s.getMaximum() > 0 && (bool) s.getProperties().getWithDefault ("centred", false);
         const float from = centred ? (float) x + (float) w * 0.5f : (float) x;
         g.setColour (c.withAlpha (s.isEnabled() ? 0.9f : 0.3f));
         g.fillRect (juce::Rectangle<float> (juce::jmin (from, pos), cy - 2.0f, std::abs (pos - from), 4.0f));
-        g.setColour (juce::Colour (0xffcfd6ea)); g.fillRoundedRectangle (pos - 4.0f, cy - 7.0f, 8.0f, 14.0f, 2.5f);
+        auto thumb = juce::Rectangle<float> (pos - 4.5f, cy - 7.0f, 9.0f, 14.0f);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2f2f4), thumb.getX(), thumb.getY(), juce::Colour (0xffa4a4ab), thumb.getX(), thumb.getBottom(), false));
+        g.fillRoundedRectangle (thumb, 2.5f);
+        g.setColour (juce::Colours::black.withAlpha (0.55f)); g.drawRoundedRectangle (thumb, 2.5f, 0.8f);
     }
 };
 
@@ -284,7 +289,7 @@ public:
         name.onTextChange = [this] { track->setName (name.getText()); };
         addAndMakeVisible (name);
         addAndMakeVisible (roleTag);
-        roleTag.onChanged = [this] { refresh(); resized(); if (onRoleChanged) onRoleChanged (*track); };
+        roleTag.onChanged = [this] { refresh(); resized(); repaint(); if (onRoleChanged) onRoleChanged (*track); };
         for (auto* b : { &mute, &solo })
         {
             b->setClickingTogglesState (true);
@@ -315,7 +320,7 @@ public:
         pan.setRange (-1.0, 1.0, 0.01);
         pan.setDoubleClickReturnValue (true, 0.0);
         pan.getProperties().set ("centred", true);
-        pan.getProperties().set ("accent0", (juce::int64) neo::purple.getARGB());
+        pan.getProperties().set ("accent0", (juce::int64) juce::Colour (0xffb9b9c0).getARGB());
         pan.textFromValueFunction = [] (double v) { return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (v) * 100)); };
         pan.setTooltip ("Pan (double-click: centre)");
         volume.setValue (Session::volumeDb (t), juce::dontSendNotification);
@@ -339,7 +344,7 @@ public:
         if (! volume.isMouseButtonDown()) volume.setValue (Session::volumeDb (*track), juce::dontSendNotification);
         if (! pan.isMouseButtonDown()) pan.setValue (Session::pan (*track), juce::dontSendNotification);
         volume.getProperties().set ("accent0", (juce::int64) track->getColour().getARGB());
-        roleTag.setBounds (roleTag.getBounds().withWidth (juce::jmin (getWidth() - 92, roleTag.idealWidth())));
+        roleTag.setBounds (roleTag.getBounds().withWidth (juce::jmin (getWidth() - 130, roleTag.idealWidth())));
         volume.repaint(); roleTag.repaint();
     }
     std::function<void(te::AudioTrack&)> onDelete;
@@ -351,9 +356,19 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced (4.0f, 2.0f);
-        neo::drawPanel (g, r, 7.0f);
-        if (selected) { g.setColour (track->getColour().withAlpha (0.9f)); g.drawRoundedRectangle (r, 7.0f, 1.5f); }
-        g.setColour (track->getColour()); g.fillRoundedRectangle (r.removeFromLeft (5.0f).reduced (0, 6.0f), 2.0f);
+        const auto col = track->getColour();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (selected ? 0xff1f1f23 : 0xff19191c), r.getX(), r.getY(),
+                                                 juce::Colour (0xff111113), r.getX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, 7.0f);
+        g.setColour (selected ? col.withAlpha (0.85f) : neo::edge); g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, selected ? 1.5f : 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.05f)); g.drawLine (r.getX() + 7.0f, r.getY() + 1.0f, r.getRight() - 7.0f, r.getY() + 1.0f, 1.0f);
+        {   // the colour strip, glowing
+            auto strip = r.removeFromLeft (5.0f).reduced (0, 6.0f).translated (3.0f, 0);
+            juce::Path sp; sp.addRoundedRectangle (strip, 2.0f);
+            juce::DropShadow (col.withAlpha (0.7f), 9, {}).drawForPath (g, sp);
+            g.setColour (col); g.fillPath (sp);
+        }
+        ui::drawRoleIcon (g, iconArea.toFloat(), Session::role (*track), col);
         auto rows = getLocalBounds().reduced (16, 6);
         rows.removeFromTop (24);
         const int fx = Session::chain (*track).size();
@@ -369,8 +384,11 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (16, 6);
+        iconArea = juce::Rectangle<int> (r.getX(), r.getY() + 3, 30, 30);
         auto top = r.removeFromTop (24);
+        top.removeFromLeft (38);
         auto typeRow = r.removeFromTop (16);   // what's on it (a menu), and its effects
+        typeRow.removeFromLeft (38);
         roleTag.setBounds (typeRow.withWidth (juce::jmin (typeRow.getWidth() - 60, roleTag.idealWidth())).translated (-3, 0));
         solo.setBounds (top.removeFromRight (24).reduced (1));
         top.removeFromRight (3);
@@ -399,6 +417,7 @@ public:
 
 private:
     te::AudioTrack::Ptr track;
+    juce::Rectangle<int> iconArea;
     juce::Label name;
     RoleTag roleTag { *track };
     juce::TextButton mute { "M" }, solo { "S" };
@@ -468,8 +487,19 @@ public:
     }
     void paintOverChildren (juce::Graphics& g) override
     {
+        if (session.looping())
+        {
+            const auto lp = session.loop();
+            const int x1 = view.x (lp.first), x2 = view.x (lp.second);
+            if (x2 > x1)
+            {
+                g.setColour (neo::red.withAlpha (0.06f)); g.fillRect (x1, 0, x2 - x1, getHeight());
+                g.setColour (neo::red.withAlpha (0.45f)); g.drawVerticalLine (x1, 0.0f, (float) getHeight()); g.drawVerticalLine (x2, 0.0f, (float) getHeight());
+            }
+        }
         const int px = view.x (session.transport().getPosition().inSeconds());
-        g.setColour (neo::magenta); g.fillRect (px, 0, 2, getHeight());
+        g.setColour (neo::red.withAlpha (0.35f)); g.fillRect (px - 1, 0, 4, getHeight());
+        g.setColour (neo::teal); g.fillRect (px, 0, 2, getHeight());
     }
 
     void resized() override
@@ -498,35 +528,126 @@ private:
 };
 
 //==============================================================================
-class Ruler : public juce::Component
+class Ruler : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    Ruler (Session& s, View& v) : session (s), view (v) {}
+    static constexpr int loopH = 11;   // the loop strip along the top
+    Ruler (Session& s, View& v) : session (s), view (v)
+    {
+        setTooltip ("Click or drag to move the playhead. Drag along the top strip to set the loop (it snaps to beats); "
+                    "click the loop to turn it on or off (L).");
+    }
     void paint (juce::Graphics& g) override
     {
-        g.setColour (neo::well); g.fillRect (getLocalBounds());
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff151517), 0, 0, juce::Colour (0xff0d0d0f), 0, (float) getHeight(), false));
+        g.fillRect (getLocalBounds());
+        g.setColour (juce::Colour (0xff0a0a0b)); g.fillRect (0, 0, getWidth(), loopH);
+        g.setColour (neo::edge); g.drawHorizontalLine (loopH, 0, (float) getWidth()); g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+        // bars, faintly, from the song's tempo
+        {
+            auto& ts = session.edit().tempoSequence;
+            const double barSec = ts.getTimeSig (0)->numerator.get() * 60.0 / juce::jmax (20.0, session.tempo()) * 4.0 / juce::jmax (1, ts.getTimeSig (0)->denominator.get());
+            int every = 1;
+            while (barSec * every * view.pps < 24.0) every *= 2;
+            g.setColour (neo::edgeHi.withAlpha (0.8f));
+            for (int bar = juce::jmax (0, (int) std::floor (view.start / barSec)); ; bar += 1)
+            {
+                const double t = bar * barSec;
+                const int x = view.x (t);
+                if (x > getWidth()) break;
+                if (bar % every == 0) g.drawVerticalLine (x, (float) loopH + 1, (float) loopH + 5);
+            }
+        }
         const double step = view.pps >= 60 ? 1.0 : view.pps >= 15 ? 5.0 : view.pps >= 4 ? 15.0 : 60.0;
         g.setFont (neo::font (10.5f));
         for (double t = std::floor (view.start / step) * step; view.x (t) < getWidth(); t += step)
         {
             if (t < 0) continue;
             const int x = view.x (t);
-            g.setColour (neo::edgeHi); g.drawVerticalLine (x, (float) getHeight() - 8, (float) getHeight());
-            g.setColour (neo::textDim); g.drawText (timeString (t, false), x + 3, 2, 60, getHeight() - 6, juce::Justification::centredLeft);
+            g.setColour (neo::edgeHi); g.drawVerticalLine (x, (float) getHeight() - 7, (float) getHeight());
+            g.setColour (neo::textDim); g.drawText (timeString (t, false), x + 3, loopH + 1, 60, getHeight() - loopH - 3, juce::Justification::centredLeft);
+        }
+        // the loop
+        const auto lp = session.loop();
+        if (lp.second - lp.first > 0.01)
+        {
+            const int x1 = view.x (lp.first), x2 = view.x (lp.second);
+            auto bar = juce::Rectangle<float> ((float) x1, 2.0f, (float) juce::jmax (2, x2 - x1), (float) loopH - 4.0f);
+            if (session.looping())
+            {
+                juce::Path p; p.addRoundedRectangle (bar, 2.5f);
+                juce::DropShadow (neo::red.withAlpha (0.5f), 6, {}).drawForPath (g, p);
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xffff4a4f), 0, bar.getY(), juce::Colour (0xffb5161b), 0, bar.getBottom(), false));
+                g.fillPath (p);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xff3a3a40)); g.fillRoundedRectangle (bar, 2.5f);
+            }
         }
         const int px = view.x (session.transport().getPosition().inSeconds());
-        juce::Path tri; tri.addTriangle ((float) px - 6, 0, (float) px + 7, 0, (float) px + 0.5f, 9);
-        g.setColour (neo::magenta); g.fillPath (tri);
+        juce::Path tri; tri.addTriangle ((float) px - 6, (float) loopH + 1, (float) px + 7, (float) loopH + 1, (float) px + 0.5f, (float) loopH + 10);
+        g.setColour (neo::teal); g.fillPath (tri);
     }
-    void mouseDown (const juce::MouseEvent& e) override { mouseDrag (e); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        inLoop = e.y <= loopH + 1;
+        if (! inLoop) { mouseDrag (e); return; }
+        const auto lp = session.loop();
+        const int x1 = view.x (lp.first), x2 = view.x (lp.second);
+        const bool has = lp.second - lp.first > 0.01;
+        downLoop = lp;
+        grab = ! has ? newRange : std::abs (e.x - x1) <= 5 ? startEdge : std::abs (e.x - x2) <= 5 ? endEdge
+             : (e.x > x1 && e.x < x2) ? whole : newRange;
+    }
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
+        if (! inLoop)
+        {
+            session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
+            if (auto* p = getParentComponent()) p->repaint();
+            return;
+        }
+        if (e.getDistanceFromDragStart() < 3) return;
+        const double t = snapBeat (view.t (e.x)), t0 = snapBeat (view.t (e.getMouseDownX()));
+        switch (grab)
+        {
+            case newRange:  session.setLoop (juce::jmin (t0, t), juce::jmax (t0, t)); session.setLooping (true); break;
+            case startEdge: session.setLoop (t, downLoop.second); break;
+            case endEdge:   session.setLoop (downLoop.first, t); break;
+            case whole:
+            {
+                const double d = snapBeat (downLoop.first + view.t (e.x) - view.t (e.getMouseDownX())) - downLoop.first;
+                const double len = downLoop.second - downLoop.first;
+                const double from = juce::jmax (0.0, downLoop.first + d);
+                session.setLoop (from, from + len);
+                break;
+            }
+        }
         if (auto* p = getParentComponent()) p->repaint();
+        repaint();
     }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (inLoop && e.getDistanceFromDragStart() < 3 && grab == whole) session.setLooping (! session.looping());   // click the loop: on or off
+        if (auto* p = getParentComponent()) p->repaint();
+        repaint();
+    }
+    std::function<void()> onLoopChanged;
 private:
     Session& session;
     View& view;
+    enum Grab { newRange, startEdge, endEdge, whole } grab = newRange;
+    bool inLoop = false;
+    std::pair<double, double> downLoop;
+    double snapBeat (double t) const
+    {
+        t = juce::jmax (0.0, t);
+        if (! view.snap) return t;
+        auto& ts = session.edit().tempoSequence;
+        const auto b = ts.toBeats (te::TimePosition::fromSeconds (t));
+        return ts.toTime (te::BeatPosition::fromBeats (std::round (b.inBeats()))).inSeconds();
+    }
 };
 
 //==============================================================================
@@ -534,7 +655,7 @@ private:
 class TracksArea : public juce::Component
 {
 public:
-    static constexpr int headerW = 250;
+    static constexpr int headerW = 280;
     TracksArea (Session& s, View& v) : session (s), lanes (s, v) { addAndMakeVisible (lanes); }
 
     void rebuild()
@@ -648,8 +769,12 @@ public:
         {
             const double len = thumb->getTotalLength();
             auto area = juce::Rectangle<int> (lane.getX() + view.x (0.0), lane.getY(), (int) std::round (len * view.pps), lane.getHeight());
-            g.setColour ((listening ? neo::magenta : neo::textFaint).withAlpha (listening ? 0.25f : 0.12f));
+            g.setColour ((listening ? neo::magenta : neo::textFaint).withAlpha (listening ? 0.22f : 0.10f));
             g.fillRoundedRectangle (area.toFloat(), 4.0f);
+            juce::Path outline; outline.addRoundedRectangle (area.toFloat().reduced (0.5f), 4.0f);
+            juce::Path dashed; const float dash[] { 6.0f, 4.0f };
+            juce::PathStrokeType (1.0f).createDashedStroke (dashed, outline, dash, 2);
+            g.setColour (neo::red.withAlpha (listening ? 0.9f : 0.55f)); g.fillPath (dashed);
             g.setColour ((listening ? neo::magenta : neo::textDim).withAlpha (0.8f));
             thumb->drawChannel (g, area.reduced (0, 3), { 0s, te::TimePosition::fromSeconds (len) }, 0, 1.0f);
         }
@@ -727,12 +852,17 @@ public:
         control.onStage = [this] (const juce::String& c, const juce::var& a) { return autoMix.command (c, a); };
         autoMix.onProgress = [this] { needsRefresh = true; stageBar.refresh(); };
 
-        for (auto* b : { &newBtn, &openBtn, &saveBtn, &exportBtn, &audioBtn, &toStartBtn, &playBtn, &snapBtn, &addBtn })
+        for (auto* b : std::initializer_list<juce::Button*> { &audioBtn, &toStartBtn, &stopBtn, &playBtn, &loopBtn, &snapBtn, &addBtn })
             addAndMakeVisible (*b);
-        newBtn.onClick = [this] { newSession(); };
-        openBtn.onClick = [this] { openSession(); };
-        saveBtn.onClick = [this] { saveSession (false); };
-        exportBtn.onClick = [this] { exportMix(); };
+        logo = juce::ImageCache::getFromMemory (CrucibleAssets::cruciblelogo_png, CrucibleAssets::cruciblelogo_pngSize);
+        stopBtn.onClick = [this] { startedByHold = false; session.transport().stop (false, false); repaintAll(); };
+        loopBtn.onClick = [this] { toggleLoop(); };
+        stopBtn.setTooltip ("Stop");
+        loopBtn.setTooltip ("Loop (L). Drag along the top of the ruler to set where.");
+        stageBar.onVersions = [this] { showVersions(); };
+        stageBar.onExport = [this] { exportMix(); };
+        meters.statusText = [this] { return footerStatus(); };
+        meters.onStatusClick = [this] { saveSession (false); };
         audioBtn.onClick = [this] { showAudioSettings(); };
         addBtn.onClick = [this] { browseStems(); };
         toStartBtn.onClick = [this] { session.transport().setPosition (0s); repaintAll(); };
@@ -743,7 +873,7 @@ public:
         snapBtn.onClick = [this] { view.snap = snapBtn.getToggleState(); };
         snapBtn.setTooltip ("Clips snap to 0:00, the playhead and other clips' starts and ends. Hold Shift while dragging for free movement.");
         toStartBtn.setTooltip ("Back to 0:00 (Home)");
-        playBtn.setTooltip ("Play / stop (Space)");
+        playBtn.setTooltip ("Play / pause (Space)");
         addBtn.setTooltip ("Add stems from a file browser (or drop them anywhere)");
 
         zoom.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -775,7 +905,7 @@ public:
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
         refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); };
-        for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn, (juce::Component*) &versionsBtn }) addAndMakeVisible (*b);
+        for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
         beforeBtn.setColour (juce::TextButton::buttonDown, neo::amber.withAlpha (0.55f));
         refBtn.setColour (juce::TextButton::buttonOnColourId, neo::magenta.withAlpha (0.55f));
@@ -785,10 +915,10 @@ public:
         refBtn.setTooltip ("Hold to hear the reference song from the same spot, matched in loudness. Let go to hear the mix again. Hold R does the same.");
         beforeBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::before, 0); else holdEnd (0); };
         refBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::reference, 0); else holdEnd (0); };
-        versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
-        versionsBtn.onClick = [this] { showVersions(); };
         addAndMakeVisible (masterBtn);
         addAndMakeVisible (meters);
+        for (auto* c : std::initializer_list<juce::Component*> { &snapBtn, &zoom, &audioBtn }) c->toFront (false);   // they sit in the footer
+        masterBtn.setClickingTogglesState (false);
         masterBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
         masterBtn.setTooltip ("The master: its chain (glue compression and other mix-bus work) and its level. "
                               "Claude ends a mix with its peaks at -6 dBFS, leaving headroom for mastering.");
@@ -804,55 +934,93 @@ public:
         session.onEditAboutToChange = nullptr;
         session.onChangesChanged = nullptr;
         if (watched.isValid()) watched.removeListener (this);
+        if (tkJob != nullptr) tkJob->stopThread (5000);
         setLookAndFeel (nullptr);
     }
 
     //==============================================================================
+    static constexpr int headerH = 74, stemsBarH = 30;
+
     void paint (juce::Graphics& g) override
     {
         neo::fillBackground (g, getLocalBounds().toFloat());
-        auto top = getLocalBounds().removeFromTop (64).toFloat();
-        g.setColour (neo::bgTop); g.fillRect (top);
-        g.setColour (neo::edge); g.drawHorizontalLine (63, 0, (float) getWidth());
-        neo::drawMark (g, top.removeFromLeft (64).reduced (12));
-        auto title = top.removeFromLeft (186);
-        g.setColour (neo::text); g.setFont (neo::caps (15.0f));
-        g.drawText ("CDMC CRUCIBLE", title.removeFromTop (38).toNearestInt(), juce::Justification::bottomLeft);
-        g.setColour (neo::teal); g.setFont (neo::caps (10.5f));
-        g.drawText (sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String()),
-                    title.toNearestInt(), juce::Justification::topLeft, true);
+        auto top = getLocalBounds().removeFromTop (headerH).toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1c1c1f), 0, 0, juce::Colour (0xff0e0e10), 0, top.getBottom(), false));
+        g.fillRect (top);
+        g.setColour (juce::Colours::black); g.drawHorizontalLine (headerH - 1, 0, (float) getWidth());
+        g.setColour (juce::Colours::white.withAlpha (0.04f)); g.drawHorizontalLine (0, 0, (float) getWidth());
 
-        // the clock
-        auto clock = clockArea.toFloat();
-        neo::drawWell (g, clock, 6.0f);
-        g.setColour (session.transport().isPlaying() ? neo::teal : neo::text);
-        g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::bold)));
-        g.drawText (timeString (session.transport().getPosition().inSeconds()), clockArea, juce::Justification::centred);
-        const auto w = refPlayer.hearing();
-        const bool waiting = heldWhich == ReferencePlayer::before && w != ReferencePlayer::before;
-        if (w != ReferencePlayer::live || waiting)
-        {   // what you're hearing, under the clock
-            g.setFont (neo::caps (8.5f));
-            g.setColour (w == ReferencePlayer::reference ? neo::magenta : neo::amber);
-            g.drawText (waiting ? "BEFORE IS STILL BEING MADE" : w == ReferencePlayer::before ? "HEARING BEFORE" : "HEARING THE REFERENCE",
-                        clockArea.withTrimmedTop (clockArea.getHeight() - 11), juce::Justification::centred);
+        // the logo, and who made it (click: the Projects screen)
+        if (logo.isValid())
+        {
+            auto lr = logoArea.toFloat();
+            const float h = juce::jmin (34.0f, lr.getHeight() - 14.0f), w = h * (float) logo.getWidth() / (float) logo.getHeight();
+            g.setOpacity (1.0f);
+            g.drawImage (logo, juce::Rectangle<float> (lr.getX(), lr.getY(), juce::jmin (w, lr.getWidth()), h), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yTop);
+            g.setFont (neo::caps (7.5f)); g.setColour (neo::textFaint);
+            g.drawText ("BY CASTLE DANGER MUSIC COMPANY", logoArea.withTrimmedTop ((int) h + 3).withTrimmedLeft (2), juce::Justification::topLeft, true);
         }
 
-        // the corner over the headers
-        auto corner = juce::Rectangle<int> (0, 64 + StageBar::height, TracksArea::headerW, 28);
-        aiArea = corner.withTrimmedLeft (84).reduced (4, 0);
-
-        // Claude: the lamp is lit while Overlord is connected; what it just did shows beside it
+        // the clock: time, then bar, beat and tempo
         {
-            auto ai = aiArea.toFloat();
-            neo::drawLamp (g, { ai.getX() + 8.0f, ai.getCentreY() }, 4.0f, aiShown ? neo::teal : neo::textFaint, aiShown);
-            g.setFont (neo::caps (9.5f));
-            g.setColour (aiShown ? neo::text : neo::textFaint);
+            const double pos = session.transport().getPosition().inSeconds();
+            neo::drawWell (g, clockArea.toFloat(), 7.0f);
+            auto c = clockArea.reduced (10, 5);
+            g.setColour (session.transport().isPlaying() ? neo::teal : neo::text);
+            g.setFont (ui::mono (22.0f));
+            g.drawText (timeString (pos), c.removeFromTop (c.getHeight() - 14), juce::Justification::centred);
+            const auto w = refPlayer.hearing();
+            const bool waiting = heldWhich == ReferencePlayer::before && w != ReferencePlayer::before;
+            g.setFont (neo::caps (8.0f));
+            if (w != ReferencePlayer::live || waiting)
+            {   // what you're hearing
+                g.setColour (w == ReferencePlayer::reference ? neo::magenta : neo::amber);
+                g.drawText (waiting ? "BEFORE IS STILL BEING MADE" : w == ReferencePlayer::before ? "HEARING BEFORE" : "HEARING THE REFERENCE", c, juce::Justification::centred);
+            }
+            else
+            {
+                const auto bb = session.barBeat (pos);
+                g.setColour (neo::textDim);
+                g.drawText ("BAR " + juce::String (bb.first) + "  |  BEAT " + juce::String (bb.second) + "  |  " + juce::String (session.tempo(), 2) + " BPM",
+                            c, juce::Justification::centred);
+            }
+        }
+        // time signature, tempo, key (click to change)
+        const bool reading = tkJob != nullptr && tkJob->isThreadRunning();
+        ui::drawLcd (g, sigArea, "TIME SIG", session.timeSig(), neo::text, 15.0f, hoverArea == sigArea);
+        ui::drawLcd (g, tempoArea, "TEMPO", reading && session.tempoKeySource().isEmpty() ? juce::String ("...") : juce::String (session.tempo(), 2),
+                     neo::text, 15.0f, hoverArea == tempoArea);
+        ui::drawLcd (g, keyArea, "KEY", session.key().isNotEmpty() ? session.key() : reading ? juce::String ("...") : juce::String ("-"),
+                     neo::text, 15.0f, hoverArea == keyArea);
+        // what you hear, left and right
+        if (! meterArea.isEmpty())
+            ui::drawStereoMeter (g, meterArea, refPlayer.output().levelL.load(), refPlayer.output().levelR.load());
+
+        // Claude: lit while Overlord is connected; what it just did shows under it
+        {
+            auto ai = aiArea;
+            neo::drawWell (g, ai.toFloat(), 7.0f);
+            auto in = ai.reduced (12, 6);
+            neo::drawLamp (g, { (float) in.getX() + 5.0f, (float) in.getCentreY() }, 4.5f, aiShown ? neo::teal : neo::textFaint, aiShown);
+            in.removeFromLeft (18);
+            g.setFont (neo::caps (11.0f)); g.setColour (aiShown ? neo::text : neo::textDim);
+            g.drawText ("CLAUDE", in.removeFromTop (in.getHeight() / 2), juce::Justification::bottomLeft);
             const bool busy = activityUntil > 0;
-            g.drawText (busy ? "CLAUDE: " + activity.toUpperCase() : (aiShown ? "CLAUDE CONNECTED" : "CLAUDE OFF"),
-                        ai.withTrimmedLeft (20).toNearestInt(), juce::Justification::centredLeft, true);
-            if (busy && ! activityOk)
-            { g.setColour (neo::bad); g.drawText ("X", ai.toNearestInt(), juce::Justification::centredRight); }
+            g.setFont (neo::caps (8.0f));
+            g.setColour (busy && ! activityOk ? neo::bad : aiShown ? neo::teal : neo::textFaint);
+            g.drawText (busy ? activity.toUpperCase() : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
+        }
+
+        // the stems bar over the track headers
+        {
+            auto bar = juce::Rectangle<int> (0, headerH + StageBar::height, TracksArea::headerW, stemsBarH);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff161618), 0, (float) bar.getY(), juce::Colour (0xff0e0e10), 0, (float) bar.getBottom(), false));
+            g.fillRect (bar);
+            g.setColour (neo::edge); g.drawHorizontalLine (bar.getBottom() - 1, 0, (float) bar.getRight());
+            g.drawVerticalLine (bar.getRight() - 1, (float) bar.getY(), (float) bar.getBottom());
+            g.setFont (neo::caps (10.0f)); g.setColour (neo::textDim);
+            const int n = session.tracks().size();
+            g.drawText ("STEMS" + (n > 0 ? "  " + juce::String (n) : juce::String()), bar.reduced (14, 0), juce::Justification::centredLeft);
         }
 
         if (session.tracks().isEmpty()) drawDropHint (g);
@@ -860,7 +1028,7 @@ public:
     void paintOverChildren (juce::Graphics& g) override
     {
         if (! dropping) return;
-        auto r = getLocalBounds().withTrimmedTop (64 + StageBar::height).toFloat().reduced (10);
+        auto r = getLocalBounds().withTrimmedTop (headerH + StageBar::height).toFloat().reduced (10);
         g.setColour (neo::teal.withAlpha (0.08f)); g.fillRoundedRectangle (r, 12.0f);
         juce::Path p; p.addRoundedRectangle (r, 12.0f);
         juce::Path d; const float dash[] { 10.0f, 7.0f };
@@ -873,38 +1041,54 @@ public:
 
     void resized() override
     {
-        masterBtn.setBounds (10, 64 + StageBar::height + 4, 70, 20);
         auto r = getLocalBounds();
-        auto top = r.removeFromTop (64).reduced (10, 14);
+        auto top = r.removeFromTop (headerH).reduced (14, 9);
         stageBar.setBounds (r.removeFromTop (StageBar::height));
-        top.removeFromLeft (64 + 186 - 10);
-        for (auto* b : std::initializer_list<juce::Button*> { &newBtn, &openBtn, &saveBtn, &addBtn, &exportBtn, &versionsBtn })
-        {
-            b->setBounds (top.removeFromLeft (b == &exportBtn ? 96 : b == &addBtn ? 88 : b == &versionsBtn ? 82 : 52));
-            top.removeFromLeft (4);
-        }
-        audioBtn.setBounds (top.removeFromRight (66));
+        const int cy = top.getCentreY();
+        auto centred = [cy] (juce::Rectangle<int> a, int h) { return a.withHeight (h).withY (cy - h / 2); };
+
+        logoArea = top.removeFromLeft (juce::jmin (200, juce::jmax (120, top.getWidth() - 1140)));
+        top.removeFromLeft (12);
+        aiArea = centred (top.removeFromRight (148), 50);
         top.removeFromRight (10);
-        zoom.setVisible (top.getWidth() > 690);   // the zoom slider gives way first (Ctrl/Cmd + wheel still zooms)
-        if (zoom.isVisible()) { zoom.setBounds (top.removeFromRight (96)); top.removeFromRight (8); }
-        snapBtn.setBounds (top.removeFromRight (58));
-        top.removeFromRight (6);
-        refBtn.setBounds (top.removeFromRight (50));
-        top.removeFromRight (3);
-        beforeBtn.setBounds (top.removeFromRight (68));
-        top.removeFromRight (10);
-        clockArea = top.removeFromRight (124);
-        top.removeFromRight (8);
-        playBtn.setBounds (top.removeFromRight (56));
-        top.removeFromRight (6);
-        toStartBtn.setBounds (top.removeFromRight (44));
+        const bool roomForMeter = top.getWidth() >= 178 + 14 + 210 + 6 + 62 + 6 + 84 + 6 + 62 + 14 + 156 + 10 + 150;
+        meterArea = roomForMeter ? centred (top.removeFromRight (150), 50) : juce::Rectangle<int>();
+        if (roomForMeter) top.removeFromRight (10);
+        auto hold = centred (top.removeFromRight (156), 32);
+        refBtn.setBounds (hold.removeFromRight (64));
+        hold.removeFromRight (6);
+        beforeBtn.setBounds (hold);
+        top.removeFromRight (14);
+
+        toStartBtn.setBounds (centred (top.removeFromLeft (38), 36)); top.removeFromLeft (6);
+        stopBtn.setBounds (centred (top.removeFromLeft (38), 36)); top.removeFromLeft (4);
+        playBtn.setBounds (centred (top.removeFromLeft (60), 60)); top.removeFromLeft (4);
+        loopBtn.setBounds (centred (top.removeFromLeft (38), 36));
+        top.removeFromLeft (14);
+        clockArea = centred (top.removeFromLeft (juce::jmin (230, juce::jmax (170, top.getWidth() - 230))), 50);
+        top.removeFromLeft (6);
+        sigArea = centred (top.removeFromLeft (62), 50); top.removeFromLeft (6);
+        tempoArea = centred (top.removeFromLeft (84), 50); top.removeFromLeft (6);
+        keyArea = centred (top.removeFromLeft (62), 50);
 
         side.setBounds (r.removeFromRight (SidePanel::width));
         meters.setBounds (r.removeFromBottom (MeterBar::height));
+        {   // the footer's right end: snap, zoom, audio
+            auto f = meters.getBounds().reduced (12, 11);
+            audioBtn.setBounds (f.removeFromRight (66)); f.removeFromRight (8);
+            zoom.setBounds (f.removeFromRight (96)); f.removeFromRight (8);
+            snapBtn.setBounds (f.removeFromRight (58));
+            meters.reserveRight = 66 + 8 + 96 + 8 + 58 + 24;
+        }
         hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
         refLane.setBounds (r.removeFromBottom (ReferenceLane::height));
-        auto rul = r.removeFromTop (28);   // (the chain panel is already off the right)
-        ruler.setBounds (rul.withTrimmedLeft (TracksArea::headerW));
+        auto stems = r.removeFromTop (stemsBarH);
+        ruler.setBounds (stems.withTrimmedLeft (TracksArea::headerW));
+        {   // the stems bar: the master's chain, and add stems
+            auto sb = stems.withWidth (TracksArea::headerW).reduced (8, 4);
+            addBtn.setBounds (sb.removeFromRight (92)); sb.removeFromRight (6);
+            masterBtn.setBounds (sb.removeFromRight (88));
+        }
         viewport.setBounds (r);
         layoutArea();
     }
@@ -952,6 +1136,9 @@ public:
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)
             || k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { session.redo(); needsRefresh = true; return true; }
         if (k == juce::KeyPress ('o', juce::ModifierKeys::commandModifier, 0)) { openSession(); return true; }
+        if (k == juce::KeyPress ('n', juce::ModifierKeys::commandModifier, 0)) { newSession(); return true; }
+        if (k == juce::KeyPress ('e', juce::ModifierKeys::commandModifier, 0)) { exportMix(); return true; }
+        if (! k.getModifiers().isAnyModifierKeyDown() && juce::CharacterFunctions::toUpperCase (k.getTextCharacter()) == 'L') { toggleLoop(); return true; }
         return false;
     }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
@@ -976,12 +1163,21 @@ public:
     std::function<void()> onShowProjects;   // the logo and title go back to the Projects screen
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.y < 64 && e.x < 250 && onShowProjects) onShowProjects();
+        const auto p = e.getPosition();
+        if (logoArea.contains (p) && onShowProjects) onShowProjects();
+        else if (sigArea.contains (p)) chooseTimeSig();
+        else if (tempoArea.contains (p)) chooseTempo();
+        else if (keyArea.contains (p)) chooseKey();
     }
     void mouseMove (const juce::MouseEvent& e) override
     {
-        setMouseCursor (e.y < 64 && e.x < 250 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        const auto p = e.getPosition();
+        juce::Rectangle<int> h;
+        for (auto a : { sigArea, tempoArea, keyArea }) if (a.contains (p)) h = a;
+        if (h != hoverArea) { repaint (hoverArea); hoverArea = h; repaint (hoverArea); }
+        setMouseCursor (logoArea.contains (p) || ! h.isEmpty() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
+    void mouseExit (const juce::MouseEvent&) override { if (! hoverArea.isEmpty()) { repaint (hoverArea); hoverArea = {}; } }
     /** Claude just did something: shown in the top bar for a few seconds. */
     void showActivity (const juce::String& what, bool ok)
     {
@@ -1038,6 +1234,8 @@ public:
 private:
     void detach()
     {
+        if (tkJob != nullptr) { tkJob->stopThread (5000); tkJob.reset(); }
+        tkSignature = {};
         if (watched.isValid()) watched.removeListener (this);
         watched = {};
         view.selected = nullptr;
@@ -1076,7 +1274,11 @@ private:
         refPlayer.follow (session.transport().isPlaying(), session.transport().getPosition().inSeconds());
         if (heldWhich == ReferencePlayer::before && refPlayer.hearing() == ReferencePlayer::live && refPlayer.beforeReady())
             refPlayer.hold (ReferencePlayer::before);   // it was still being made when you pressed
-        playBtn.setButtonText (session.transport().isPlaying() ? "STOP" : "PLAY");
+        const bool playing = session.transport().isPlaying();
+        if (playBtn.lit != playing) { playBtn.lit = playing; playBtn.repaint(); }
+        if (loopBtn.lit != session.looping()) { loopBtn.lit = session.looping(); loopBtn.repaint(); area.getLanes().repaint(); ruler.repaint(); }
+        if (! meterArea.isEmpty()) repaint (meterArea);
+        tempoKeyTick();
         if (session.transport().isPlaying())
         {   // keep the playhead in view
             const double pos = session.transport().getPosition().inSeconds();
@@ -1136,6 +1338,148 @@ private:
                     c.removeFromTop (26).toNearestInt(), juce::Justification::centred);
         g.drawText ("Drag a clip to line it up. It snaps to the other clips; hold Shift to move it freely.",
                     c.removeFromTop (22).toNearestInt(), juce::Justification::centred);
+    }
+
+    //==============================================================================
+    // The loop, and the song's tempo, time signature and key
+    void toggleLoop()
+    {
+        const auto lp = session.loop();
+        if (! session.looping() && lp.second - lp.first < 0.05)
+        {   // no loop yet: four bars from the playhead (on a beat)
+            auto& ts = session.edit().tempoSequence;
+            const auto b = std::floor (ts.toBeats (session.transport().getPosition()).inBeats());
+            const double from = ts.toTime (te::BeatPosition::fromBeats (b)).inSeconds();
+            const double to = ts.toTime (te::BeatPosition::fromBeats (b + 4.0 * juce::jmax (1, ts.getTimeSig (0)->numerator.get()))).inSeconds();
+            session.setLoop (from, to);
+        }
+        session.setLooping (! session.looping());
+        loopBtn.lit = session.looping(); loopBtn.repaint();
+        repaintAll();
+    }
+    void chooseTimeSig()
+    {
+        juce::PopupMenu m;
+        const juce::StringArray sigs { "4/4", "3/4", "2/4", "5/4", "6/8", "7/8", "9/8", "12/8" };
+        m.addSectionHeader ("Time signature");
+        for (int i = 0; i < sigs.size(); ++i) m.addItem (i + 1, sigs[i], true, session.timeSig() == sigs[i]);
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (sigArea)), [safe, sigs] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            safe->session.setTimeSig (sigs[r - 1]);
+            safe->session.setTempoKeySource ("user");
+            safe->repaintAll();
+        });
+    }
+    void chooseTempo()
+    {
+        auto* w = new juce::AlertWindow ("Tempo", "Beats a minute (Crucible reads it from the stems; you can set it here).", juce::MessageBoxIconType::NoIcon, this);
+        w->addTextEditor ("bpm", juce::String (session.tempo(), 2));
+        w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Read from the stems", 2);
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<DawView> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+        {
+            if (safe == nullptr) return;
+            if (r == 1)
+            {
+                const double bpm = w->getTextEditorContents ("bpm").getDoubleValue();
+                if (bpm >= 20.0 && bpm <= 300.0) { safe->session.setTempo (bpm); safe->session.setTempoKeySource ("user"); }
+            }
+            if (r == 2) safe->readTempoKeyAgain();
+            safe->repaintAll();
+        }), true);
+    }
+    void chooseKey()
+    {
+        juce::PopupMenu m, major, minor;
+        int tonic = -1; bool isMinor = false;
+        tempokey::parseKey (session.key(), tonic, isMinor);
+        for (int i = 0; i < 12; ++i)
+        {
+            major.addItem (i + 1, tempokey::keyName (i, false), true, tonic == i && ! isMinor);
+            minor.addItem (i + 13, tempokey::keyName (i, true), true, tonic == i && isMinor);
+        }
+        m.addSectionHeader ("Key");
+        m.addSubMenu ("Major", major);
+        m.addSubMenu ("Minor", minor);
+        m.addSeparator();
+        m.addItem (100, "Read tempo and key from the stems");
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (keyArea)), [safe] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (r == 100) { safe->readTempoKeyAgain(); return; }
+            safe->session.setKey (tempokey::keyName ((r - 1) % 12, r > 12));
+            safe->session.setTempoKeySource ("user");
+            safe->repaintAll();
+        });
+    }
+    void readTempoKeyAgain()
+    {
+        session.setTempoKeySource ({});
+        session.edit().state.removeProperty ("cdTempoKeyFiles", nullptr);
+        tkSignature = {};
+        if (tkJob != nullptr) { tkJob->stopThread (5000); tkJob.reset(); }
+        repaintAll();
+    }
+
+    /** Reads the tempo and key from the stems, in the background, when they haven't been read for these stems
+        (and you haven't set them yourself). */
+    class TempoKeyJob : public juce::Thread
+    {
+    public:
+        TempoKeyJob (std::vector<tempokey::Stem> s, std::function<void (tempokey::Result)> d)
+            : juce::Thread ("Crucible tempo and key"), stems (std::move (s)), done (std::move (d)) {}
+        void run() override
+        {
+            auto r = tempokey::analyse (stems, [this] { return threadShouldExit(); });
+            if (threadShouldExit()) return;
+            juce::MessageManager::callAsync ([cb = done, r] { cb (r); });
+        }
+    private:
+        std::vector<tempokey::Stem> stems;
+        std::function<void (tempokey::Result)> done;
+    };
+    void tempoKeyTick()
+    {
+        if (++tkTick % 15 != 0) return;   // twice a second is plenty
+        if (session.tracks().isEmpty() || session.tempoKeySource() == "user" || autoMix.isRunning()) return;
+        if (tkJob != nullptr && tkJob->isThreadRunning()) return;
+        auto stems = session.stemsForAnalysis();
+        if (stems.empty()) return;
+        juce::StringArray sig;
+        for (auto& st : stems) sig.add (st.file.getFullPathName() + "@" + juce::String (st.offset, 2) + (st.drums ? "d" : "p"));
+        sig.sort (true);
+        const auto signature = juce::String::toHexString (sig.joinIntoString ("|").hashCode64());
+        if (signature == tkSignature || signature == session.edit().state.getProperty ("cdTempoKeyFiles").toString()) { tkSignature = signature; return; }
+        tkSignature = signature;
+        juce::Component::SafePointer<DawView> safe (this);
+        const auto* edit = &session.edit();
+        tkJob = std::make_unique<TempoKeyJob> (std::move (stems), [safe, signature, edit] (tempokey::Result r)
+        {
+            if (safe == nullptr || &safe->session.edit() != edit || safe->session.tempoKeySource() == "user") return;
+            if (r.bpm > 0) safe->session.setTempo (r.bpm);
+            if (r.tonic >= 0) safe->session.setKey (tempokey::keyName (r.tonic, r.minor));
+            safe->session.setTempoKeySource ("auto");
+            safe->session.edit().state.setProperty ("cdTempoKeyFiles", signature, nullptr);
+            safe->repaintAll();
+        });
+        tkJob->startThread (juce::Thread::Priority::low);
+        repaint();
+    }
+    /** What the footer says at its right: the audio format and device, and whether the session is saved. */
+    juce::String footerStatus()
+    {
+        auto& dm = engine.getDeviceManager();
+        juce::String fmt = juce::String (dm.getSampleRate() / 1000.0, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " kHz";
+        if (auto* dev = dm.deviceManager.getCurrentAudioDevice())
+            fmt << "  /  " << dev->getCurrentBitDepth() << "-bit  /  " << dev->getName();
+        const bool saved = ! session.edit().hasChangedSinceSaved() && session.file() != juce::File();
+        return fmt + "\n" + sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String())
+             + (saved ? "  -  all changes saved" : "  -  unsaved changes (click to save)");
     }
 
     juce::String sessionName() const
@@ -1207,7 +1551,7 @@ private:
             m.addSubMenu ("Delete a version", del);
         }
         juce::Component::SafePointer<DawView> safe (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&versionsBtn), [safe, vs] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, vs] (int r)
         {
             if (safe == nullptr || r <= 0) return;
             if (r == 1)
@@ -1327,13 +1671,18 @@ private:
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
     HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
-    juce::TextButton versionsBtn { "VERSIONS" }, masterBtn { "MASTER FX" };
+    juce::TextButton masterBtn { "MASTER FX" };
     ReferencePlayer::Which heldWhich = ReferencePlayer::live;
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;
-    juce::TextButton newBtn { "NEW" }, openBtn { "OPEN" }, saveBtn { "SAVE" }, exportBtn { "EXPORT MIX" }, audioBtn { "AUDIO" },
-                     toStartBtn { "|<" }, playBtn { "PLAY" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
-    juce::Rectangle<int> clockArea, aiArea;
+    juce::TextButton audioBtn { "AUDIO" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
+    IconButton toStartBtn { "Back to the start", IconButton::toStart }, stopBtn { "Stop", IconButton::stop },
+               playBtn { "Play", IconButton::play }, loopBtn { "Loop", IconButton::loop };
+    juce::Image logo;
+    juce::Rectangle<int> clockArea, aiArea, logoArea, sigArea, tempoArea, keyArea, meterArea, hoverArea;
+    std::unique_ptr<TempoKeyJob> tkJob;
+    juce::String tkSignature;
+    int tkTick = 0;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ValueTree watched;
     bool needsRebuild = false, needsRefresh = false, dropping = false, aiShown = false;

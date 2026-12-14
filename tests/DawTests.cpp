@@ -1402,6 +1402,114 @@ int main (int argc, char** argv)
     }
 
     // the limiter: no peak past the ceiling
+    if (only.isEmpty() || only == "tempokey")
+    {   // tempo and key, read from stems: drums at 132 BPM, a bass and a guitar in E minor
+        const double sr = 44100.0, bpm = 132.0, beat = 60.0 / bpm, len = 40.0;
+        auto tk = dir.getChildFile ("tempokey"); tk.createDirectory();
+        auto write = [&] (const juce::String& name, std::function<float (double)> f)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, f (i / sr));
+            auto file = tk.getChildFile (name);
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (file.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return file;
+        };
+        juce::Random rnd (7);
+        auto kick = write ("Kick.wav", [&] (double t)
+        {   // on 1 and 3, a pitch-dropping thump; the snare's noise on 2 and 4 goes in its own stem
+            const double inBar = std::fmod (t, beat * 4.0);
+            const double k = std::fmod (inBar, beat * 2.0);
+            return (float) (0.9 * std::exp (-k * 18.0) * std::sin (2.0 * juce::MathConstants<double>::pi * (55.0 + 90.0 * std::exp (-k * 30.0)) * k));
+        });
+        auto snare = write ("Snare.wav", [&] (double t)
+        {
+            const double k = std::fmod (t + beat, beat * 2.0);
+            return (float) (0.6 * std::exp (-k * 25.0) * (rnd.nextFloat() * 2.0f - 1.0f));
+        });
+        auto hat = write ("HiHat.wav", [&] (double t)
+        {
+            const double k = std::fmod (t, beat / 2.0);
+            return (float) (0.25 * std::exp (-k * 60.0) * (rnd.nextFloat() * 2.0f - 1.0f));
+        });
+        // E minor: i - VI - VII - i (Em, C, D, Em), a bar each; the bass plays roots, the guitar the triads
+        const double roots[] { 40.0, 36.0, 38.0, 40.0 };   // MIDI E2, C2, D2, E2
+        const int triads[4][3] { { 64, 67, 71 }, { 60, 64, 67 }, { 62, 66, 69 }, { 64, 67, 71 } };
+        auto hz = [] (double midi) { return 440.0 * std::pow (2.0, (midi - 69.0) / 12.0); };
+        auto bass = write ("Bass.wav", [&] (double t)
+        {
+            const int bar = (int) (t / (beat * 4.0)) % 4;
+            const double k = std::fmod (t, beat);
+            return (float) (0.5 * std::exp (-k * 3.0) * std::sin (2.0 * juce::MathConstants<double>::pi * hz (roots[bar]) * t));
+        });
+        auto gtr = write ("Gtr.wav", [&] (double t)
+        {
+            const int bar = (int) (t / (beat * 4.0)) % 4;
+            double v = 0;
+            for (int n = 0; n < 3; ++n)
+                for (int h = 1; h <= 3; ++h) v += std::sin (2.0 * juce::MathConstants<double>::pi * hz (triads[bar][n]) * h * t) / (h * 3.0);
+            return (float) (0.25 * v);
+        });
+        std::vector<cdd::tempokey::Stem> stems { { kick, 0.0, true, false }, { snare, 0.0, true, false }, { hat, 0.0, true, false },
+                                                 { bass, 0.0, false, true }, { gtr, 0.0, false, true } };
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        auto r = cdd::tempokey::analyse (stems);
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        check (std::abs (r.bpm - bpm) < 0.3, "tempo read from the drums: " + juce::String (r.bpm, 2) + " BPM (132), in " + juce::String (ms / 1000.0, 1) + " s");
+        check (cdd::tempokey::keyName (r.tonic, r.minor) == "Em", "key read from the bass and guitar: " + cdd::tempokey::keyName (r.tonic, r.minor) + " (Em)");
+        // half speed and double speed are not taken for the tempo; a drum-less song still gets one
+        std::vector<cdd::tempokey::Stem> noDrums { { bass, 0.0, false, true }, { gtr, 0.0, false, true } };
+        auto r2 = cdd::tempokey::analyse (noDrums);
+        check (r2.bpm > 0 && (std::abs (r2.bpm - bpm) < 0.5 || std::abs (r2.bpm - bpm / 2.0) < 0.5 || std::abs (r2.bpm - bpm * 2.0) < 1.0),
+               "no drums: the tempo comes from the other stems (" + juce::String (r2.bpm, 2) + ")");
+        check (cdd::AutoMix::doubleBase ("39_LeadVox2DT1") == "leadvox2" && cdd::AutoMix::doubleBase ("38_LeadVox2") == "leadvox2"
+               && cdd::AutoMix::isDoubleTake ("46_WhispersDT2") && ! cdd::AutoMix::isDoubleTake ("44_Whispers") && ! cdd::AutoMix::isDoubleTake ("23_BassDI"),
+               "double tracks are found by name (LeadVox2, LeadVox2DT1, LeadVox2DT2)");
+        check (cdd::guessRole ("09_Ride") == "Overheads" && cdd::guessRole ("45_WhispersDT1") == "Backing Vocal", "a ride is a cymbal; whispers are backing vocals");
+        int t = -1; bool m = false;
+        check (cdd::tempokey::parseKey ("F#m", t, m) && t == 6 && m, "keys read back: F#m");
+        check (cdd::tempokey::parseKey ("Bb", t, m) && t == 10 && ! m, "keys read back: Bb");
+        check (! cdd::tempokey::parseKey ("H", t, m), "not a key: H");
+
+        // in a session: read when the stems arrive (in the background), shown in the header, and set by hand
+        auto enginePtr = cdd::makeEngine ("DawTests");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        s.addStems ({ kick, snare, hat, bass, gtr });
+        {
+            cdd::DawView v (engine, s);
+            v.setSize (1600, 900);
+            for (int i = 0; i < 400 && s.tempoKeySource().isEmpty(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            check (s.tempoKeySource() == "auto" && std::abs (s.tempo() - bpm) < 0.3 && s.key() == "Em",
+                   "the session reads its tempo and key from the stems (" + juce::String (s.tempo(), 2) + ", " + s.key() + ")");
+            const auto bb = s.barBeat (beat * 4.0 * 2.0 + beat * 2.0 + 0.01);
+            check (bb.first == 3 && bb.second == 3, "bar and beat follow the tempo (bar " + juce::String (bb.first) + ", beat " + juce::String (bb.second) + ")");
+            cdd::DawControl c (s);
+            auto song = c.run ("song", cdd::obj ({ { "tempo", 140.0 }, { "time_signature", "6/8" }, { "key", "G" },
+                                                   { "loop", cdd::obj ({ { "start", 2.0 }, { "end", 6.0 }, { "on", true } }) } }));
+            check (std::abs (s.tempo() - 140.0) < 1e-6 && s.timeSig() == "6/8" && s.key() == "G" && s.tempoKeySource() == "user",
+                   "song: tempo, time signature and key set by hand (and then left alone)");
+            check (s.looping() && std::abs (s.loop().first - 2.0) < 1e-6 && std::abs (s.loop().second - 6.0) < 1e-6, "song: the loop, on, 2 s to 6 s");
+            check (c.run ("session", {})["song"]["key"].toString() == "G", "the session describes the song");
+            bool threw = false;
+            try { c.run ("song", cdd::obj ({ { "key", "Q" } })); } catch (const std::exception&) { threw = true; }
+            check (threw, "song: a key that isn't one is refused");
+            check (s.transport().looping.get() && s.transport().getLoopRange().getStart().inSeconds() == 2.0, "the transport loops 2 s to 6 s");
+            if (shots != juce::File())
+            {
+                s.setLoop (4.0, 12.0);
+                v.getView().pps = 1010.0 / s.length().inSeconds();
+                v.resized();
+                auto img = v.createComponentSnapshot (v.getLocalBounds());
+                auto f = shots.getChildFile ("tempo_key_loop.png"); f.deleteFile();
+                if (auto os = f.createOutputStream()) juce::PNGImageFormat().writeImageToStream (img, *os);
+            }
+        }
+    }
+
     if (only.isEmpty() || only == "limiter")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsLimiter");

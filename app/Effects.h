@@ -1446,7 +1446,7 @@ inline juce::String guessRole (const juce::String& name)
     if (has ({ "kick", "bd " })) return "Kick";
     if (has ({ "snare", "snr" })) return "Snare";
     if (has ({ "tom" })) return "Toms";
-    if (has ({ "overhead", "oh ", " oh", "cymbal", "hat" })) return "Overheads";
+    if (has ({ "overhead", "oh ", " oh", "cymbal", "hat", "ride", "crash", "china", "splash" })) return "Overheads";
     if (has ({ "room" })) return "Room";
     if (has ({ "drum", "kit" })) return "Drums";
     if (has ({ "perc", "shaker", "tamb", "clap" })) return "Percussion";
@@ -1454,7 +1454,7 @@ inline juce::String guessRole (const juce::String& name)
     if (has ({ "acoustic", "acc gtr", "ac gtr" })) return "Acoustic Guitar";
     if (has ({ "lead g", "lead gtr", "solo", "ldgtr", "ld gtr" })) return "Lead Guitar";
     if (has ({ "gtr", "guitar", "rhythm", "rhy" })) return "Rhythm Guitar";
-    if (has ({ "bv", "backing", "bgv", "harmony", "choir", "dbl", "double" })) return "Backing Vocal";
+    if (has ({ "bv", "backing", "bgv", "harmony", "choir", "whisper" })) return "Backing Vocal";
     if (has ({ "vox", "vocal", "voc", "lead", "sing" })) return "Lead Vocal";
     if (has ({ "piano" })) return "Piano";
     if (has ({ "key", "organ", "rhodes" })) return "Keys";

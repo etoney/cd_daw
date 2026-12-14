@@ -9,7 +9,10 @@ namespace cdd
 class MeterBar : public juce::Component, public juce::TooltipClient, private juce::Timer
 {
 public:
-    static constexpr int height = 44;
+    static constexpr int height = 46;
+    int reserveRight = 0;                       // the footer's right end holds DawView's buttons
+    std::function<juce::String()> statusText;  // the audio format and the session's save state, two lines
+    std::function<void()> onStatusClick;
     explicit MeterBar (CompareOutput& o) : out (o) { startTimerHz (20); }
     juce::String getTooltip() override
     {
@@ -20,14 +23,27 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (peakArea.contains (e.getPosition())) { out.resetPeakHold(); repaint(); }   // click the peak to reset its hold
+        if (statusArea.contains (e.getPosition()) && onStatusClick) onStatusClick();
     }
 
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds();
-        g.setColour (neo::bgTop.withAlpha (0.95f)); g.fillRect (r);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff141416), 0, 0, juce::Colour (0xff0b0b0c), 0, (float) getHeight(), false));
+        g.fillRect (r);
         g.setColour (neo::edge); g.drawHorizontalLine (0, 0, (float) getWidth());
         r = r.reduced (12, 6);
+        r.removeFromRight (reserveRight);
+        if (statusText)
+        {   // right: the format and device over the session's save state
+            statusArea = r.removeFromRight (juce::jmin (300, r.getWidth() / 3));
+            auto lines = juce::StringArray::fromLines (statusText());
+            auto a = statusArea.reduced (8, 0);
+            g.setFont (neo::font (10.5f)); g.setColour (neo::textDim);
+            g.drawText (lines[0], a.removeFromTop (a.getHeight() / 2), juce::Justification::bottomRight, true);
+            g.setColour (lines[1].contains ("unsaved") ? neo::amber : neo::textFaint);
+            g.drawText (lines[1], a, juce::Justification::topRight, true);
+        }
         auto label = [&] (juce::Rectangle<int> a, const juce::String& name, const juce::String& value, juce::Colour c)
         {
             g.setFont (neo::caps (8.5f)); g.setColour (neo::textFaint);
@@ -42,7 +58,7 @@ public:
         peakArea = r.removeFromLeft (150);
         const float tp = out.truePeakDb.load(), hold = out.peakHoldDb.load();
         label (peakArea, "TRUE PEAK  (MIX ENDS AT -6)", fmt (tp, "") + "  / " + fmt (hold, ""),
-               hold > 0.0f ? neo::magenta : hold > -6.05f ? neo::amber : neo::teal);
+               hold > 0.0f ? neo::bad : hold > -6.05f ? neo::amber : neo::good);
         // correlation: -1 (cancelling) .. +1 (mono)
         auto cr = r.removeFromLeft (150).reduced (8, 0);
         g.setFont (neo::caps (8.5f)); g.setColour (neo::textFaint);
@@ -52,7 +68,7 @@ public:
         g.setColour (neo::edge); g.drawVerticalLine ((int) bar.getCentreX(), bar.getY(), bar.getBottom());
         const float c = out.correlation.load();
         const float x = bar.getX() + (c + 1.0f) * 0.5f * bar.getWidth();
-        g.setColour (c < 0.0f ? neo::magenta : neo::teal);
+        g.setColour (c < 0.0f ? neo::bad : neo::good);
         g.fillRect (juce::Rectangle<float> (juce::jmin (x, bar.getCentreX()), bar.getY() + 2, std::abs (x - bar.getCentreX()) + 2, bar.getHeight() - 4));
         // spectrum
         auto sp = r.reduced (8, 0);
@@ -66,14 +82,15 @@ public:
         {
             const float v = juce::jlimit (0.0f, 1.0f, (bands[(size_t) b] + 72.0f) / 66.0f);
             auto col = area.withX (area.getX() + b * bw + 1).withWidth (juce::jmax (1.0f, bw - 2));
-            g.setColour (neo::cyan.withAlpha (0.85f));
-            g.fillRect (col.withTrimmedTop (col.getHeight() * (1.0f - v)));
+            auto fill = col.withTrimmedTop (col.getHeight() * (1.0f - v));
+            g.setGradientFill (juce::ColourGradient (neo::teal, 0, area.getY(), neo::redDeep, 0, area.getBottom(), false));
+            g.fillRect (fill);
         }
     }
 
 private:
     CompareOutput& out;
-    juce::Rectangle<int> peakArea;
+    juce::Rectangle<int> peakArea, statusArea;
     juce::dsp::FFT fft { 12 };
     juce::dsp::WindowingFunction<float> window { 4096, juce::dsp::WindowingFunction<float>::hann };
     std::array<float, 8192> work {};

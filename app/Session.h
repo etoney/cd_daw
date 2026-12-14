@@ -5,6 +5,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include "Effects.h"
 #include "Projects.h"
+#include "TempoKey.h"
 
 namespace cdd
 {
@@ -327,6 +328,53 @@ public:
         for (auto* fx : masterChain()) fx->syncFromState();
         if (auto vp = editPtr->getMasterVolumePlugin()) vp->setVolumeDb ((float) masterVolumeDb());
     }
+
+    //==============================================================================
+    // The song's tempo, time signature and key (read from the stems, or set by hand), and the loop
+    static bool isDrumRole (const juce::String& r) { return juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" }.contains (r); }
+    double tempo() const { return editPtr->tempoSequence.getTempo (0)->getBpm(); }
+    void setTempo (double bpm)
+    {
+        bpm = juce::jlimit (20.0, 300.0, bpm);
+        editPtr->tempoSequence.getTempo (0)->setBpm (bpm);
+        editPtr->state.setProperty ("cdTempo", bpm, nullptr);
+    }
+    juce::String timeSig() const { return editPtr->tempoSequence.getTimeSig (0)->getStringTimeSig(); }
+    void setTimeSig (const juce::String& ts) { editPtr->tempoSequence.getTimeSig (0)->setStringTimeSig (ts); }
+    juce::String key() const { return editPtr->state.getProperty ("cdKey").toString(); }
+    void setKey (const juce::String& k) { editPtr->state.setProperty ("cdKey", k, nullptr); }
+    /** "auto" once the tempo and key were read from the stems, "user" once set by hand (then they're left alone). */
+    juce::String tempoKeySource() const { return editPtr->state.getProperty ("cdTempoKey").toString(); }
+    void setTempoKeySource (const juce::String& s) { editPtr->state.setProperty ("cdTempoKey", s, nullptr); }
+    /** Bar and beat (from 1) at a time in seconds. */
+    std::pair<int, int> barBeat (double seconds) const
+    {
+        const auto bb = editPtr->tempoSequence.toBarsAndBeats (te::TimePosition::fromSeconds (juce::jmax (0.0, seconds)));
+        return { bb.bars + 1, (int) std::floor (bb.beats.inBeats()) + 1 };
+    }
+    /** What the tempo and key analysis reads: each clip's file, where it starts, and what kind of track it's on. */
+    std::vector<tempokey::Stem> stemsForAnalysis()
+    {
+        std::vector<tempokey::Stem> out;
+        for (auto* t : tracks())
+        {
+            if (t->isMuted (false)) continue;   // DI tracks and anything muted
+            const auto r = role (*t);
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                    out.push_back ({ w->getOriginalFile(), w->getPosition().getStart().inSeconds() - w->getPosition().getOffset().inSeconds(),
+                                     isDrumRole (r), ! isDrumRole (r) && r != "FX" });
+        }
+        return out;
+    }
+    void setLoop (double from, double to)
+    {
+        if (to < from) std::swap (from, to);
+        transport().setLoopRange ({ te::TimePosition::fromSeconds (juce::jmax (0.0, from)), te::TimePosition::fromSeconds (juce::jmax (0.0, to)) });
+    }
+    std::pair<double, double> loop() { const auto r = transport().getLoopRange(); return { r.getStart().inSeconds(), r.getEnd().inSeconds() }; }
+    bool looping() { return transport().looping.get(); }
+    void setLooping (bool on) { transport().looping = on; }
 
     //==============================================================================
     // What's on the track, and its chain of effects (before its level and pan)

@@ -137,6 +137,67 @@ private:
     std::vector<int> paramIndex;
 };
 
+/** The first EQ in a chain, drawn as its curve on an LCD: what it does to each frequency, 20 Hz to 20 kHz. */
+class EqCurve : public juce::Component
+{
+public:
+    static constexpr int height = 104;
+    void show (CDEffect* fx, juce::Colour c) { eq = fx; colour = c; repaint(); }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        neo::drawWell (g, r, 7.0f);
+        auto plot = r.reduced (10.0f, 14.0f).withTrimmedTop (4.0f);
+        g.setFont (neo::caps (7.5f)); g.setColour (neo::textFaint);
+        g.drawText ("EQ", r.reduced (10.0f, 4.0f).removeFromTop (10.0f).toNearestInt(), juce::Justification::centredLeft);
+        auto xOf = [&] (double hz) { return plot.getX() + (float) (std::log (hz / 20.0) / std::log (1000.0)) * plot.getWidth(); };
+        auto yOf = [&] (double db) { return plot.getCentreY() - (float) (juce::jlimit (-18.0, 18.0, db) / 18.0) * plot.getHeight() * 0.5f; };
+        g.setColour (juce::Colour (0xff232327));
+        for (double hz : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 }) g.drawVerticalLine ((int) xOf (hz), plot.getY(), plot.getBottom());
+        for (double db : { -12.0, -6.0, 6.0, 12.0 }) g.drawHorizontalLine ((int) yOf (db), plot.getX(), plot.getRight());
+        g.setColour (juce::Colour (0xff35353b)); g.drawHorizontalLine ((int) yOf (0), plot.getX(), plot.getRight());
+        g.setColour (neo::textFaint);
+        const std::pair<double, const char*> marks[] { { 100.0, "100" }, { 1000.0, "1K" }, { 10000.0, "10K" } };
+        for (auto& m : marks)
+            g.drawText (m.second, juce::Rectangle<float> (xOf (m.first) - 15.0f, plot.getBottom() + 1.0f, 30.0f, 10.0f).toNearestInt(), juce::Justification::centred);
+        if (eq == nullptr) return;
+        juce::Path curve, fill;
+        constexpr int n = 160;
+        const double sr = 48000.0;
+        for (int i = 0; i <= n; ++i)
+        {
+            const double hz = 20.0 * std::pow (1000.0, i / (double) n);
+            const float x = plot.getX() + plot.getWidth() * (float) i / n, y = yOf (responseDb (hz, sr));
+            if (i == 0) { curve.startNewSubPath (x, y); fill.startNewSubPath (x, yOf (0)); }
+            else curve.lineTo (x, y);
+            fill.lineTo (x, y);
+        }
+        fill.lineTo (plot.getRight(), yOf (0)); fill.closeSubPath();
+        g.setColour (colour.withAlpha (0.16f)); g.fillPath (fill);
+        juce::DropShadow (colour.withAlpha (0.6f), 6, {}).drawForPath (g, curve);
+        g.setColour (colour.brighter (0.2f)); g.strokePath (curve, juce::PathStrokeType (1.8f));
+    }
+private:
+    CDEffect* eq = nullptr;
+    juce::Colour colour { neo::teal };
+    double responseDb (double hz, double sr) const
+    {
+        using C = juce::dsp::IIR::Coefficients<float>;
+        auto v = [this] (const juce::String& id) { return eq->stored (eq->indexOf (id)); };
+        auto gain = [] (float db) { return juce::Decibels::decibelsToGain (db); };
+        const double nyq = sr * 0.49;
+        auto f = [nyq] (float x) { return (float) juce::jmin ((double) x, nyq); };
+        double mag = 1.0;
+        if (v ("highpass_hz") > 20.5f) mag *= C::makeHighPass (sr, f (v ("highpass_hz")))->getMagnitudeForFrequency (hz, sr);
+        mag *= C::makeLowShelf (sr, f (v ("low_hz")), 0.71f, gain (v ("low_db")))->getMagnitudeForFrequency (hz, sr);
+        for (juce::String b : { "mid1", "mid2", "mid3", "mid4" })
+            mag *= C::makePeakFilter (sr, f (v (b + "_hz")), v (b + "_q"), gain (v (b + "_db")))->getMagnitudeForFrequency (hz, sr);
+        mag *= C::makeHighShelf (sr, f (v ("high_hz")), 0.71f, gain (v ("high_db")))->getMagnitudeForFrequency (hz, sr);
+        if (v ("lowpass_hz") < 19990.0f) mag *= C::makeLowPass (sr, f (v ("lowpass_hz")))->getMagnitudeForFrequency (hz, sr);
+        return juce::Decibels::gainToDecibels (mag, -60.0);
+    }
+};
+
 class ChainPanel : public juce::Component
 {
 public:
@@ -180,6 +241,7 @@ public:
         viewport.setViewedComponent (&cards, false);
         viewport.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport);
+        addChildComponent (eqCurve);
     }
 
     void showTrack (te::AudioTrack* t)
@@ -218,13 +280,18 @@ public:
         }
         else
             for (auto* card : cardList) card->refresh();
+        CDEffect* eq = nullptr;
+        for (auto* fx : c) if (eq == nullptr && juce::String (fx->kind()) == "eq") eq = fx;
+        eqCurve.show (eq, master != nullptr ? neo::amber : track != nullptr ? track->getColour() : neo::teal);
+        if (eqCurve.isVisible() != (eq != nullptr)) { eqCurve.setVisible (eq != nullptr); resized(); }
         layoutCards();
         repaint();
     }
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (neo::bgTop.withAlpha (0.92f)); g.fillRect (getLocalBounds());
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff131315), 0, 0, juce::Colour (0xff0c0c0d), 0, (float) getHeight(), false));
+        g.fillRect (getLocalBounds());
         g.setColour (neo::edge); g.drawVerticalLine (0, 0, (float) getHeight());
         auto r = getLocalBounds().reduced (12, 8);
         g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
@@ -236,6 +303,7 @@ public:
             g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
             g.drawText ("LEVEL " + juce::String (master->masterVolumeDb(), 1) + " DB   (MIX ENDS AT -6 DBFS PEAK)", r.removeFromTop (18), juce::Justification::bottomLeft);
             r.removeFromTop (30);
+            if (eqCurve.isVisible()) r.removeFromTop (EqCurve::height + 6);
             g.drawText ("CHAIN  (BEFORE THE MASTER LEVEL)", r.removeFromTop (22), juce::Justification::centredLeft);
         }
         else
@@ -246,6 +314,7 @@ public:
             g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
             g.drawText ("WHAT'S ON IT", r.removeFromTop (18), juce::Justification::bottomLeft);
             r.removeFromTop (30);
+            if (eqCurve.isVisible()) r.removeFromTop (EqCurve::height + 6);
             g.drawText ("CHAIN  (BEFORE LEVEL AND PAN)", r.removeFromTop (22), juce::Justification::centredLeft);
         }
         if ((track != nullptr || master != nullptr) && cardList.isEmpty())
@@ -261,6 +330,7 @@ public:
         r.removeFromTop (14 + 24 + 18);
         role.setBounds (r.removeFromTop (26));
         r.removeFromTop (4);
+        if (eqCurve.isVisible()) { eqCurve.setBounds (r.removeFromTop (EqCurve::height)); r.removeFromTop (6); }
         auto chainRow = r.removeFromTop (22);
         addBtn.setBounds (chainRow.removeFromRight (110));
         r.removeFromTop (6);
@@ -284,6 +354,7 @@ private:
     juce::Viewport viewport;
     juce::Component cards;
     juce::OwnedArray<EffectCard> cardList;
+    EqCurve eqCurve;
 };
 } // namespace cdd
 
@@ -447,7 +518,8 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        g.setColour (neo::bgTop.withAlpha (0.92f)); g.fillRect (getLocalBounds());
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff131315), 0, 0, juce::Colour (0xff0c0c0d), 0, (float) getHeight(), false));
+        g.fillRect (getLocalBounds());
         g.setColour (neo::edge); g.drawVerticalLine (0, 0, (float) getHeight());
     }
     void resized() override

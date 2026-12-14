@@ -199,6 +199,7 @@ public:
 
     // meters of what you hear (the mix, before BEFORE or REF are swapped in)
     std::atomic<float> truePeakDb { -100.0f }, peakHoldDb { -100.0f }, correlation { 1.0f };
+    std::atomic<float> levelL { -100.0f }, levelR { -100.0f };   // each side's peak, for the header meter
     static constexpr int scopeSize = 4096;
     std::array<float, scopeSize> scope {};   // the last samples (mono), for the spectrum
     std::atomic<int> scopePos { 0 };
@@ -302,6 +303,14 @@ private:
         peakDecay = juce::jmax (db, peakDecay - 20.0f * (float) n / (float) rate);   // falls back 20 dB a second
         truePeakDb = peakDecay;
         if (db > peakHoldDb.load()) peakHoldDb = db;
+        // each side's level for the meter in the header (falls back 20 dB a second)
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto* d = c == 0 ? l : r;
+            float m = 0; for (int i = 0; i < n; ++i) m = juce::jmax (m, std::abs (d[i]));
+            auto& lv = c == 0 ? levelL : levelR;
+            lv = juce::jmax (juce::Decibels::gainToDecibels (m, -100.0f), lv.load() - 20.0f * (float) n / (float) rate);
+        }
     }
     double otherPosition (Which w) const
     {

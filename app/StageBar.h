@@ -5,77 +5,136 @@
 
 namespace cdd
 {
+/** One step of the flow: a numbered badge (a tick once done) and its name; the step you're on is lit red. */
+class FlowTab : public juce::Button
+{
+public:
+    enum State { upcoming, current, done };
+    FlowTab (const juce::String& n, int num) : juce::Button (n), number (num) {}
+    State state = upcoming;
+    juce::String label;
+    bool clickable = true;
+
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        over = over && clickable && isEnabled();
+        if (state == current) neo::drawRedGloss (g, r, 7.0f, true, over);
+        else neo::drawGloss (g, r, 7.0f, over, down && clickable);
+        auto badge = r.removeFromLeft (r.getHeight()).reduced (6.0f);
+        const auto bc = state == current ? juce::Colours::white : state == done ? neo::good : neo::textFaint;
+        if (state == done) { g.setColour (neo::good.withAlpha (0.18f)); g.fillEllipse (badge); }
+        g.setColour (bc.withAlpha (state == current ? 0.95f : 0.8f)); g.drawEllipse (badge.reduced (0.5f), 1.2f);
+        if (state == done)
+        {
+            juce::Path tick;
+            tick.startNewSubPath (badge.getX() + badge.getWidth() * 0.28f, badge.getCentreY());
+            tick.lineTo (badge.getX() + badge.getWidth() * 0.45f, badge.getY() + badge.getHeight() * 0.68f);
+            tick.lineTo (badge.getX() + badge.getWidth() * 0.74f, badge.getY() + badge.getHeight() * 0.32f);
+            g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            g.setFont (neo::font (10.5f, true));
+            g.drawText (juce::String (number), badge.toNearestInt(), juce::Justification::centred);
+        }
+        g.setFont (neo::caps (11.0f));
+        g.setColour (state == current ? juce::Colours::white : ! isEnabled() && clickable ? neo::textFaint : state == done ? neo::text : neo::textDim);
+        g.drawText (label.isNotEmpty() ? label : getName(), r.withTrimmedRight (8).toNearestInt(), juce::Justification::centred);
+    }
+private:
+    int number;
+};
+
 class StageBar : public juce::Component, private juce::Timer
 {
 public:
-    static constexpr int height = 38;
+    static constexpr int height = 48;
 
     StageBar (Session& s, AutoMix& a) : session (s), autoMix (a)
     {
-        for (auto* b : { &mixBtn, &refineBtn, &masterBtn, &reportBtn }) addAndMakeVisible (*b);
-        mixBtn.setColour (juce::TextButton::buttonColourId, neo::teal.withAlpha (0.22f));
-        refineBtn.setColour (juce::TextButton::buttonColourId, neo::cyan.withAlpha (0.18f));
-        masterBtn.setColour (juce::TextButton::buttonColourId, neo::magenta.withAlpha (0.2f));
+        for (auto* b : { &mixBtn, &turnTab, &refineBtn, &masterBtn }) addAndMakeVisible (*b);
+        for (auto* b : { &reportBtn, &versionsBtn, &exportBtn }) addAndMakeVisible (*b);
+        turnTab.clickable = false;
+        turnTab.setTooltip ("Your turn: change anything you like (levels, pans, effects). REFINE keeps your changes and fits the rest around them.");
         mixBtn.setTooltip ("Mixes the stems toward the reference song: DI tracks muted, drums lined up, gain staging, chains, balance, "
                            "tone and dynamics, pass after pass until it stops getting closer. Ends at -6 dBFS (headroom for mastering).");
         refineBtn.setTooltip ("After your changes: everything you changed stays as you left it, and the rest of the mix is fitted around it.");
         masterBtn.setTooltip ("The mastering chain: tone, glue and a limiter to -9 LUFS (loud rock) with the true peak at -1 dBFS, "
                               "then the master is exported to the project's Bounces folder.");
         reportBtn.setTooltip ("What Crucible did, and why");
+        versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
+        exportBtn.setTooltip ("Export the mix as a WAV file");
         mixBtn.onClick = [this] { go ("mix"); };
         refineBtn.onClick = [this] { go ("refine"); };
         masterBtn.onClick = [this] { go ("master"); };
         reportBtn.onClick = [this] { showReport(); };
+        versionsBtn.onClick = [this] { if (onVersions) onVersions(); };
+        exportBtn.onClick = [this] { if (onExport) onExport(); };
         startTimerHz (10);
         refresh();
     }
 
     std::function<void (const juce::String&)> onStarted;
+    std::function<void()> onVersions, onExport;
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (neo::panel); g.fillRect (getLocalBounds());
+        auto all = getLocalBounds();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff121214), 0, 0, juce::Colour (0xff0b0b0c), 0, (float) getHeight(), false));
+        g.fillRect (all);
         g.setColour (neo::edge); g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
-        const auto st = autoMix.stage();
-        // the arrows and "your turn" between the buttons
-        g.setFont (neo::caps (9.0f));
-        auto arrow = [&] (juce::Rectangle<int> r) { g.setColour (neo::textFaint); g.drawText (">", r, juce::Justification::centred); };
-        arrow (arrow1); arrow (arrow2); arrow (arrow3);
-        const bool yourTurn = st != "stems" && ! autoMix.isRunning();
-        g.setColour (yourTurn ? neo::amber : neo::textFaint);
-        g.drawText (st == "mastered" ? "MASTERED" : "YOUR TURN", turnArea, juce::Justification::centred);
-        // what it's doing
+        // the chevrons between the steps
+        g.setColour (neo::textFaint);
+        for (auto& a : { arrow1, arrow2, arrow3 })
+        {
+            const auto c = a.toFloat().getCentre();
+            juce::Path p; p.startNewSubPath (c.x - 2.5f, c.y - 5.0f); p.lineTo (c.x + 2.5f, c.y); p.lineTo (c.x - 2.5f, c.y + 5.0f);
+            g.strokePath (p, juce::PathStrokeType (1.5f));
+        }
+        // what it's doing, in an LCD with its progress
         auto r = statusArea.toFloat();
         neo::drawWell (g, r, 6.0f);
-        if (autoMix.isRunning())
-        {
-            auto bar = r.reduced (3).withWidth ((r.getWidth() - 6) * (float) juce::jlimit (0.0, 1.0, autoMix.progress()));
-            g.setColour (neo::teal.withAlpha (0.18f)); g.fillRoundedRectangle (bar, 4.0f);
-        }
-        g.setFont (neo::font (11.5f));
         juce::String s;
         juce::Colour c = neo::textDim;
-        if (autoMix.isRunning()) { s = autoMix.doing(); c = neo::text; }
+        const bool running = autoMix.isRunning();
+        if (running) { s = autoMix.doing(); c = neo::text; }
         else if (autoMix.lastError().isNotEmpty()) { s = "Stopped: " + autoMix.lastError(); c = neo::bad; }
         else if (! autoMix.report().isEmpty()) s = autoMix.report()[autoMix.report().size() - 1];
         else if (session.tracks().isEmpty()) s = "Add stems and a reference song, then press MIX.";
         else if (session.activeReference() == juce::File()) s = "Add a reference song (REF lane, +), then press MIX.";
-        else s = st == "stems" ? "Press MIX: Crucible mixes the stems toward the reference." : "Change anything you like, then REFINE or MASTER.";
+        else s = autoMix.stage() == "stems" ? "Press MIX: Crucible mixes the stems toward the reference." : "Change anything you like, then REFINE or MASTER.";
+        auto text = statusArea.reduced (12, 0);
+        if (running)
+        {
+            auto bar = text.removeFromRight (juce::jmin (180, text.getWidth() / 3)).toFloat().withSizeKeepingCentre ((float) juce::jmin (180, text.getWidth() / 3), 6.0f);
+            const float p = (float) juce::jlimit (0.0, 1.0, autoMix.progress());
+            g.setColour (juce::Colour (0xff26262b)); g.fillRoundedRectangle (bar, 3.0f);
+            g.setColour (neo::red); g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * p), 3.0f);
+            g.setFont (neo::font (10.5f, true)); g.setColour (neo::textDim);
+            g.drawText (juce::String (juce::roundToInt (p * 100.0f)) + "%", text.removeFromRight (44), juce::Justification::centredRight);
+            text.removeFromRight (8);
+        }
+        neo::drawLamp (g, { (float) text.getX() + 4.0f, (float) text.getCentreY() }, 3.5f,
+                       running ? neo::red : c == neo::bad ? neo::bad : neo::good, running);
+        text.removeFromLeft (16);
+        g.setFont (neo::font (11.5f));
         g.setColour (c);
-        g.drawText (s, statusArea.reduced (10, 0), juce::Justification::centredLeft, true);
+        g.drawText (s, text, juce::Justification::centredLeft, true);
     }
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (10, 6);
-        auto take = [&r] (int w) { auto x = r.removeFromLeft (w); return x; };
-        mixBtn.setBounds (take (70)); arrow1 = take (18);
-        turnArea = take (82); arrow2 = take (18);
-        refineBtn.setBounds (take (80)); arrow3 = take (18);
-        masterBtn.setBounds (take (84));
-        r.removeFromLeft (12);
-        reportBtn.setBounds (r.removeFromRight (70));
-        r.removeFromRight (6);
+        auto r = getLocalBounds().reduced (12, 7);
+        auto take = [&r] (int w) { return r.removeFromLeft (w); };
+        mixBtn.setBounds (take (96)); arrow1 = take (20);
+        turnTab.setBounds (take (128)); arrow2 = take (20);
+        refineBtn.setBounds (take (112)); arrow3 = take (20);
+        masterBtn.setBounds (take (112));
+        r.removeFromLeft (14);
+        exportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
+        versionsBtn.setBounds (r.removeFromRight (86)); r.removeFromRight (6);
+        reportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (12);
         statusArea = r;
     }
 
@@ -83,26 +142,56 @@ public:
     {
         const bool running = autoMix.isRunning(), any = ! session.tracks().isEmpty();
         const auto st = autoMix.stage();
+        auto& state = session.edit().state;
+        if (running && (doingKind == "mix" || doingKind == "refine")) state.setProperty ("cdRefined", doingKind == "refine", nullptr);
+        refined = (bool) state.getProperty ("cdRefined", false);
         mixBtn.setEnabled (! running && any);
         refineBtn.setEnabled (! running && any && st != "stems");
         masterBtn.setEnabled (! running && any && st != "stems");
         reportBtn.setEnabled (! autoMix.report().isEmpty());
-        mixBtn.setButtonText (running && doingKind == "mix" ? "MIXING" : "MIX");
-        refineBtn.setButtonText (running && doingKind == "refine" ? "REFINING" : "REFINE");
-        masterBtn.setButtonText (running && doingKind == "master" ? "MASTERING" : "MASTER");
+        exportBtn.setEnabled (any);
+        mixBtn.label = running && doingKind == "mix" ? "MIXING" : "MIX";
+        refineBtn.label = running && doingKind == "refine" ? "REFINING" : "REFINE";
+        masterBtn.label = running && doingKind == "master" ? "MASTERING" : "MASTER";
+        turnTab.label = "YOUR TURN";
+        // where you are: the running step, else the next one to do
+        using S = FlowTab::State;
+        const bool mixed = st != "stems", mastered = st == "mastered";
+        if (running)
+        {
+            mixBtn.state = doingKind == "mix" ? S::current : mixed ? S::done : S::upcoming;
+            turnTab.state = doingKind == "mix" ? S::upcoming : S::done;
+            refineBtn.state = doingKind == "refine" ? S::current : doingKind == "master" && refined ? S::done : S::upcoming;
+            masterBtn.state = doingKind == "master" ? S::current : S::upcoming;
+        }
+        else
+        {
+            mixBtn.state = mixed ? S::done : S::current;
+            turnTab.state = ! mixed ? S::upcoming : mastered || refined ? S::done : S::current;
+            refineBtn.state = mastered && refined ? S::done : refined && ! mastered ? S::done : S::upcoming;
+            masterBtn.state = mastered ? S::done : refined ? S::current : S::upcoming;
+        }
         repaint();
+        for (auto* b : { &mixBtn, &turnTab, &refineBtn, &masterBtn }) b->repaint();
     }
 
 private:
     Session& session;
     AutoMix& autoMix;
-    juce::TextButton mixBtn { "MIX" }, refineBtn { "REFINE" }, masterBtn { "MASTER" }, reportBtn { "REPORT" };
-    juce::Rectangle<int> arrow1, arrow2, arrow3, turnArea, statusArea;
+    FlowTab mixBtn { "MIX", 1 }, turnTab { "YOUR TURN", 2 }, refineBtn { "REFINE", 3 }, masterBtn { "MASTER", 4 };
+    juce::TextButton reportBtn { "REPORT" }, versionsBtn { "VERSIONS" }, exportBtn { "EXPORT" };
+    juce::Rectangle<int> arrow1, arrow2, arrow3, statusArea;
     juce::String doingKind;
+    bool refined = false;   // REFINE has run since the last MIX (kept in the session)
 
     void go (const juce::String& what)
     {
-        try { doingKind = what; autoMix.start (what); if (onStarted) onStarted (what); }
+        try
+        {
+            doingKind = what;
+            autoMix.start (what);
+            if (onStarted) onStarted (what);
+        }
         catch (const std::exception& e)
         {
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "CDMC Crucible", e.what());
@@ -114,6 +203,10 @@ private:
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "What Crucible did",
                                                 autoMix.report().joinIntoString ("\n\n"));
     }
-    void timerCallback() override { refresh(); }
+    void timerCallback() override
+    {
+        if (autoMix.isRunning()) doingKind = autoMix.status()["doing"].toString();   // also when Claude started it
+        refresh();
+    }
 };
 } // namespace cdd

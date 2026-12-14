@@ -31,7 +31,7 @@ public:
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
-                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status" };
+                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "song" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -54,6 +54,7 @@ public:
         if (command == "undo")      { auto ok = session.undo(); return obj ({ { "undone", ok }, { "session", describe() } }); }
         if (command == "redo")      { auto ok = session.redo(); return obj ({ { "redone", ok }, { "session", describe() } }); }
         if (command == "transport") return transport (args);
+        if (command == "song")      return song (args);
         if (command == "render")    return render (args);
         if (command == "new")       { session.newSession(); return describe(); }
         if (command == "projects")
@@ -335,6 +336,7 @@ public:
                       { "file", session.file().getFullPathName() }, { "project", session.projectFolder().getFullPathName() }, { "saved", ! session.edit().hasChangedSinceSaved() },
                       { "length", round3 (session.length().inSeconds()) },
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },
+                      { "song", describeSong() },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
                       { "references", [this] { juce::Array<juce::var> r; for (auto& f : session.references()) r.add (f.getFullPathName()); return r; }() },
                       { "active_reference", session.activeReference().getFullPathName() },
@@ -720,6 +722,48 @@ private:
                           { "role", Session::role (t) } });
         }
         throw CommandError ("'" + command.toStdString() + "' can't be used here");
+    }
+
+    juce::var describeSong()
+    {
+        const auto lp = session.loop();
+        return obj ({ { "tempo", round3 (session.tempo()) }, { "time_signature", session.timeSig() }, { "key", session.key() },
+                      { "set_by", session.tempoKeySource().isEmpty() ? juce::String ("not yet read") : session.tempoKeySource() == "user" ? juce::String ("user") : juce::String ("read from the stems") },
+                      { "loop", obj ({ { "on", session.looping() }, { "start", round3 (lp.first) }, { "end", round3 (lp.second) } }) } });
+    }
+    /** The song's tempo, time signature, key and loop: shows them, or sets any that are given. */
+    juce::var song (const juce::var& a)
+    {
+        bool user = false;
+        if (a.hasProperty ("tempo"))
+        {
+            const double bpm = (double) a["tempo"];
+            if (bpm < 20.0 || bpm > 300.0) throw CommandError ("tempo is 20 to 300 BPM");
+            session.setTempo (bpm); user = true;
+        }
+        if (a.hasProperty ("time_signature"))
+        {
+            const auto ts = a["time_signature"].toString().trim();
+            const int n = ts.upToFirstOccurrenceOf ("/", false, false).getIntValue(), d = ts.fromFirstOccurrenceOf ("/", false, false).getIntValue();
+            if (n < 1 || n > 32 || (d != 2 && d != 4 && d != 8 && d != 16)) throw CommandError ("time_signature looks like 4/4, 3/4, 6/8 or 7/8");
+            session.setTimeSig (juce::String (n) + "/" + juce::String (d)); user = true;
+        }
+        if (a.hasProperty ("key"))
+        {
+            int t = -1; bool m = false;
+            if (! tempokey::parseKey (a["key"].toString(), t, m)) throw CommandError ("key looks like E, Em, F#m or Bb");
+            session.setKey (tempokey::keyName (t, m)); user = true;
+        }
+        if (user) session.setTempoKeySource ("user");
+        if (auto* lo = a.getProperty ("loop", {}).getDynamicObject())
+        {
+            auto lp = session.loop();
+            if (lo->hasProperty ("start") || lo->hasProperty ("end"))
+                session.setLoop (lo->hasProperty ("start") ? (double) lo->getProperty ("start") : lp.first,
+                                 lo->hasProperty ("end") ? (double) lo->getProperty ("end") : lp.second);
+            if (lo->hasProperty ("on")) session.setLooping ((bool) lo->getProperty ("on"));
+        }
+        return describeSong();
     }
 
     juce::var transport (const juce::var& a)

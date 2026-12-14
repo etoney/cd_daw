@@ -201,6 +201,23 @@ public:
         return std::regex_search (name.toStdString(), re);
     }
     /** Which side a track's name puts it on: -1 left, +1 right, 0 neither ("OH L", "Gtr_R", "Room Left"). */
+    /** "39_LeadVox2DT1" -> "leadvox2": the name without its take number, spaces or double-track mark. */
+    static juce::String doubleBase (const juce::String& name)
+    {
+        auto n = name.toLowerCase().retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789");
+        n = n.trimCharactersAtStart ("0123456789");   // "39_" take numbers
+        for (auto* mark : { "double", "dbl", "dt" })
+        {
+            auto core = n.trimCharactersAtEnd ("0123456789");
+            if (core.endsWith (mark) && core.length() > juce::String (mark).length() + 1) return core.dropLastCharacters (juce::String (mark).length());
+        }
+        return n;
+    }
+    static bool isDoubleTake (const juce::String& name)
+    {
+        auto n = name.toLowerCase().retainCharacters ("abcdefghijklmnopqrstuvwxyz0123456789").trimCharactersAtStart ("0123456789");
+        return doubleBase (name) != n;
+    }
     static int sideOf (const juce::String& name)
     {
         const auto n = " " + name.toLowerCase().replaceCharacters ("_-.()[]", "       ") + " ";
@@ -729,12 +746,39 @@ private:
         auto lower = [] (const juce::var& t) { return " " + t["name"].toString().toLowerCase().replaceCharacters ("_-.()[]", "       ") + " "; };
         auto has = [&] (const juce::var& t, std::initializer_list<const char*> words) { auto n = lower (t); for (auto* w : words) if (n.contains (w)) return true; return false; };
         juce::Array<juce::var> toms, ohs, rooms, family[3];   // family: rhythm/acoustic guitars, lead guitars, backing vocals
+        // double tracks named as such (Vox, Vox DT1, Vox DT2): the original stays in the middle, the doubles go either side
+        juce::StringArray handled;
+        {
+            std::map<juce::String, juce::Array<juce::var>> groups;
+            for (auto& t : *heard.getArray())
+                if (free (t)) groups[doubleBase (t["name"].toString())].add (t);
+            for (auto& [base, ts] : groups)
+            {
+                juce::Array<juce::var> doubles; juce::var original;
+                for (auto& t : ts) (isDoubleTake (t["name"].toString()) ? doubles.add (t) : (void) (original = t));
+                if (doubles.isEmpty() || base.isEmpty()) continue;
+                std::sort (doubles.begin(), doubles.end(), [] (const juce::var& x, const juce::var& y) { return x["name"].toString() < y["name"].toString(); });
+                const auto role = doubles[0]["role"].toString();
+                const double amt = role == "Lead Vocal" ? 0.3 : role.contains ("Guitar") ? 0.9 : role == "Backing Vocal" ? 0.6 : 0.5;
+                const juce::String why = "a double of " + (original.isVoid() ? base : original["name"].toString()) + ": the doubles either side, the original in the middle";
+                if (doubles.size() == 1 && ! original.isVoid())
+                {   // one double: the two parts split, a little
+                    pan (original, -amt * 0.5, why); pan (doubles[0], amt * 0.5, why);
+                    handled.add (original["id"].toString());
+                }
+                else
+                    for (int i = 0; i < doubles.size(); ++i)
+                        pan (doubles[i], (i % 2 == 0 ? -1.0 : 1.0) * amt * (1.0 - 0.3 * (i / 2)), why);
+                if (! original.isVoid()) handled.add (original["id"].toString());
+                for (auto& d : doubles) handled.add (d["id"].toString());
+            }
+        }
         for (auto& t : *heard.getArray())
         {
-            if (! free (t)) continue;
+            if (! free (t) || handled.contains (t["id"].toString())) continue;
             const auto role = t["role"].toString();
             const int side = sideOf (t["name"].toString());
-            const bool drum = juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Percussion" }.contains (role);
+            const bool drum = juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Percussion", "Drums", "Other" }.contains (role);
             if (drum && has (t, { "hat", " hh ", "hihat" }))           { pan (t, -0.35, "the hi-hat sits to the drummer's left (drummer's view)"); continue; }
             if (drum && has (t, { "ride" }))                           { pan (t, 0.4, "the ride sits to the drummer's right (drummer's view)"); continue; }
             if (side != 0)
