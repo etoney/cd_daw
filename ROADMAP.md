@@ -64,6 +64,7 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
 ### Also planned
 - Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
 - Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
+- Reference suggester: Crucible profiles the song (tempo, key, what's on the tracks, density and tone; you confirm the genre or a band you're aiming for), Claude searches for well-mixed songs that fit and explains each pick. A "Get it on Qobuz" link for each (Qobuz affiliate program through Awin, routed through castledangermusic.com/go/... so links can change without a new build), with a short commission disclosure and other sources when a song isn't on Qobuz. Once loaded, Crucible checks the reference suits the song and the master.
 - A tuner built in.
 - Crash protection: other companies' plugins run separately from the DAW so a crashing plugin can't take the session down; frequent auto-saves.
 - Genre templates: start from tracks, track types and chains already set up (for example "Metal: 2 rhythm guitars, lead, bass, drums, vocal"). No pop.
