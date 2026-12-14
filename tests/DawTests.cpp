@@ -1315,6 +1315,17 @@ int main (int argc, char** argv)
             auto& ta = byName ("Rhythm Gtr A");
             const double pa = cdd::Session::pan (ta);
             check (pa < -0.5 && b > 0.5, "MIX: the double-tracked guitars found by listening and panned apart (A " + juce::String (pa, 2) + ", B " + juce::String (b, 2) + ")");
+            {   // the hi-hat well under the snare, as in a rock mix (not up with the kick and snare)
+                auto f1 = dir.getChildFile ("hat_alone.wav"), f2 = dir.getChildFile ("snare_alone.wav");
+                s.renderTrack (byName ("HiHat"), f1, 32); s.renderTrack (byName ("Snare"), f2, 32);
+                const auto hm = cdd::analysis::measureFile (f1), sm = cdd::analysis::measureFile (f2);
+                check (cdd::Session::role (byName ("HiHat")) == "Hi-Hat" && sm.activeLufs - hm.activeLufs > 7.0,
+                       "MIX: the hi-hat sits well under the snare (" + juce::String (sm.activeLufs - hm.activeLufs, 1) + " LU)");
+                auto f3 = dir.getChildFile ("tom_alone.wav");
+                s.renderTrack (byName ("Tom 1"), f3, 32);
+                const auto tm = cdd::analysis::measureFile (f3);
+                check (sm.activeLufs - tm.activeLufs > 3.0, "MIX: the toms' hits sit under the snare's, not over them (" + juce::String (sm.activeLufs - tm.activeLufs, 1) + " LU)");
+            }
             check (std::abs (a2 - pa) < 0.01, "MIX: two mics on one take stay together (" + juce::String (a2, 2) + ")");
         }
         check (cdd::Session::firstOfKind (byName ("Kick"), "clipper") != nullptr, "MIX: the kick gets a clipper for its peaks");
@@ -1665,7 +1676,8 @@ int main (int argc, char** argv)
         check (cdd::AutoMix::doubleBase ("39_LeadVox2DT1") == "leadvox2" && cdd::AutoMix::doubleBase ("38_LeadVox2") == "leadvox2"
                && cdd::AutoMix::isDoubleTake ("46_WhispersDT2") && ! cdd::AutoMix::isDoubleTake ("44_Whispers") && ! cdd::AutoMix::isDoubleTake ("23_BassDI"),
                "double tracks are found by name (LeadVox2, LeadVox2DT1, LeadVox2DT2)");
-        check (cdd::guessRole ("09_Ride") == "Overheads" && cdd::guessRole ("45_WhispersDT1") == "Backing Vocal", "a ride is a cymbal; whispers are backing vocals");
+        check (cdd::guessRole ("09_Ride") == "Cymbals" && cdd::guessRole ("08_HiHat") == "Hi-Hat" && cdd::guessRole ("12_Overheads") == "Overheads"
+               && cdd::guessRole ("45_WhispersDT1") == "Backing Vocal", "a ride is a cymbal, a hat a hi-hat; whispers are backing vocals");
         {   // the update lamp: the site lists Crucible by version.build
             auto manifest = juce::JSON::parse (R"({ "schema": 1, "plugins": { "crucible": { "name": "CDMC Crucible", "version": "0.1.0.20",
                                                     "url": "https://castledangermusic.com/project/crucible/" } } })");

@@ -533,7 +533,7 @@ public:
 
     //==============================================================================
     // The song's tempo, time signature and key (read from the stems, or set by hand), and the loop
-    static bool isDrumRole (const juce::String& r) { return juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" }.contains (r); }
+    static bool isDrumRole (const juce::String& r) { return juce::StringArray { "Kick", "Snare", "Toms", "Hi-Hat", "Cymbals", "Overheads", "Room", "Drums", "Percussion" }.contains (r); }
     double tempo() const { return editPtr->tempoSequence.getTempo (0)->getBpm(); }
     void setTempo (double bpm)
     {
@@ -601,7 +601,7 @@ public:
     static juce::Colour roleColour (const juce::String& r, int index)
     {
         juce::Colour base (0xff8e8e95);
-        if (juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" }.contains (r)) base = juce::Colour (0xffe3262b);
+        if (isDrumRole (r)) base = juce::Colour (0xffe3262b);
         else if (r.contains ("Guitar"))                                         base = juce::Colour (0xff2f86e8);
         else if (r == "Bass")                                                   base = juce::Colour (0xff8b5cf6);
         else if (r.contains ("Vocal"))                                          base = juce::Colour (0xfff2c21b);

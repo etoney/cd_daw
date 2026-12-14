@@ -121,6 +121,10 @@ private:
             { "Overheads", { { "eq", obj ({ { "highpass_hz", 200 } }), 1.0 },
                              { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 } } },
             { "Room", { { "compressor", obj ({ { "threshold_db", -24 }, { "ratio", 6 }, { "attack_ms", 10 }, { "release_ms", 200 } }), 1.0 } } },
+            { "Hi-Hat", { { "eq", obj ({ { "highpass_hz", 300 } }), 1.0 },
+                          { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 5 }, { "release_ms", 100 } }), 1.0 } } },
+            { "Cymbals", { { "eq", obj ({ { "highpass_hz", 250 } }), 1.0 },
+                           { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 } } },
             { "Drums", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                          { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 15 }, { "release_ms", 120 } }), 1.0 } } },
             { "Percussion", { { "eq", obj ({ { "highpass_hz", 150 } }), 1.0 },
@@ -141,7 +145,7 @@ private:
         static const std::map<juce::String, std::pair<double, double>> m {
             { "Lead Vocal", { -22, 3 } }, { "Backing Vocal", { -22, 4 } }, { "Acoustic Guitar", { -21, 3 } }, { "Bass", { -21, 4 } },
             { "Kick", { -16, 4 } }, { "Snare", { -16, 4 } }, { "Drums", { -18, 3 } }, { "Room", { -24, 6 } },
-            { "Toms", { -16, 4 } }, { "Overheads", { -18, 2.5 } }, { "Percussion", { -18, 3 } },
+            { "Toms", { -16, 4 } }, { "Overheads", { -18, 2.5 } }, { "Percussion", { -18, 3 } }, { "Hi-Hat", { -18, 2.5 } }, { "Cymbals", { -18, 2.5 } },
             { "Rhythm Guitar", { -19, 2.5 } }, { "Lead Guitar", { -20, 3 } }, { "Keys", { -20, 2.5 } }, { "Piano", { -20, 2.5 } },
             { "Synth", { -20, 2.5 } }, { "Strings", { -22, 2 } } };
         auto it = m.find (role);
@@ -149,16 +153,26 @@ private:
     }
     static bool dynamicRole (const juce::String& r)
     {
-        return juce::StringArray { "Lead Vocal", "Backing Vocal", "Bass", "Kick", "Snare", "Drums", "Acoustic Guitar", "Room", "Toms", "Overheads",
+        return juce::StringArray { "Lead Vocal", "Backing Vocal", "Bass", "Kick", "Snare", "Drums", "Acoustic Guitar", "Room", "Toms", "Overheads", "Hi-Hat", "Cymbals",
                                    "Percussion", "Rhythm Guitar", "Lead Guitar", "Keys", "Piano", "Synth", "Strings" }.contains (r);
     }
     /** Where each kind of track sits in a rock mix (loudness against the lead vocal, in LU). Several tracks of
         one kind share it (two rhythm guitars each sit 3 LU lower, together where one would be). */
+    /** The role a track is balanced as: a hat or a cymbal filed as "Drums" or "Other" (or "Overheads") still sits
+        where a hat or cymbal does, well under the kick and snare. */
+    static juce::String balanceRole (const juce::var& t)
+    {
+        const auto role = t["role"].toString();
+        if (role != "Drums" && role != "Other" && role != "Overheads" && role != "Percussion") return role;
+        const auto g = guessRole (t["name"].toString());
+        return g == "Hi-Hat" || g == "Cymbals" ? g : role;
+    }
     static double balanceTarget (const juce::String& role)
     {
         static const std::map<juce::String, double> m {
             { "Lead Vocal", 0 }, { "Backing Vocal", -6 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
             { "Bass", -4 }, { "Kick", -3 }, { "Snare", -3 }, { "Toms", -8 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
+            { "Hi-Hat", -13 }, { "Cymbals", -13 },
             { "Percussion", -10 }, { "Keys", -6 }, { "Piano", -6 }, { "Synth", -6 }, { "Strings", -7 }, { "FX", -8 }, { "Other", -6 } };
         auto it = m.find (role);
         return it != m.end() ? it->second : -6.0;
@@ -841,8 +855,8 @@ private:
             if (! free (t) || handled.contains (t["id"].toString())) continue;
             const auto role = t["role"].toString();
             const int side = sideOf (t["name"].toString());
-            const bool drum = juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Percussion", "Drums", "Other" }.contains (role);
-            if (drum && has (t, { "hat", " hh ", "hihat" }))           { pan (t, -0.35, "the hi-hat sits to the drummer's left (drummer's view)"); continue; }
+            const bool drum = Session::isDrumRole (role) || role == "Other";
+            if (role == "Hi-Hat" || (drum && has (t, { "hat", " hh ", "hihat" })))           { pan (t, -0.35, "the hi-hat sits to the drummer's left (drummer's view)"); continue; }
             if (drum && has (t, { "ride" }))                           { pan (t, 0.4, "the ride sits to the drummer's right (drummer's view)"); continue; }
             if (side != 0)
             {
@@ -949,13 +963,13 @@ private:
                 auto it = trackM.find (t["id"].toString());
                 if (it == trackM.end() || ! it->second.ok || it->second.lufs < -60) continue;
                 ++count[t["role"].toString()];
-                active.push_back ({ t, it->second.lufs, 0 });
+                active.push_back ({ t, it->second.activeLufs > -99 ? it->second.activeLufs : it->second.lufs, 0 });   // as loud as it is while it plays
             }
             std::vector<double> offs;
             for (auto& b : active)
             {
                 const auto role = b.t["role"].toString();
-                b.T = balanceTarget (role) - 10.0 * std::log10 ((double) juce::jmax (1, count[role]));
+                b.T = balanceTarget (balanceRole (b.t)) - 10.0 * std::log10 ((double) juce::jmax (1, count[role]));
                 if (! faderLocked (b.t["id"].toString())) offs.push_back (b.L - b.T);
             }
             if (offs.size() >= 2)
@@ -983,7 +997,7 @@ private:
                     ++moved;
                     steps.add (obj ({ { "command", "set-track" }, { "track", t["id"] }, { "change_db", m },
                                       { "reason", t["name"].toString() + " sat " + juce::String (std::abs (m0), 1) + " dB " + (m0 > 0 ? "below" : "above")
-                                                  + " where a " + t["role"].toString().toLowerCase() + " belongs against the rest of the mix (loudest 30 seconds); the fader moves "
+                                                  + " where a " + balanceRole (t).toLowerCase() + " belongs against the rest of the mix (while it plays, loudest 30 seconds); the fader moves "
                                                   + (m > 0 ? "+" : "") + juce::String (m, 1) + " dB" } }));
                 }
                 if (moved > 0) found.add ("balanced " + juce::String (moved) + " fader" + (moved == 1 ? "" : "s"));
@@ -1335,7 +1349,8 @@ private:
         // enough, the master stays quieter and the report says what the mix needs.
         const auto* clipFx = masteringFx ("clipper");
         const double peakIn = clipFx != nullptr ? clipFx->stored (clipFx->indexOf ("ceiling_db")) : m.truePeakDb - gain;
-        const double maxGain = std::round ((ceiling - peakIn + maxLimiting) * 100.0) / 100.0;
+        const double newCeiling = peakOk ? ceiling : juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - masterPeakDb) - 0.05);
+        const double maxGain = std::floor ((newCeiling - peakIn + maxLimiting) * 100.0) / 100.0;
         if (newGain > maxGain)
         {
             if (gain >= maxGain - 0.05 && peakOk)
@@ -1346,7 +1361,6 @@ private:
             }
             newGain = maxGain;
         }
-        const double newCeiling = peakOk ? ceiling : juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - masterPeakDb) - 0.05);
         setMastering (lim, obj ({ { "gain_db", newGain }, { "ceiling_db", std::round (newCeiling * 100.0) / 100.0 } }),
                       "The master measured " + juce::String (m.lufs, 1) + " LUFS (true peak " + juce::String (m.truePeakDb, 1) + " dBFS); the limiter's gain goes to "
                       + juce::String (newGain, 1) + " dB to reach " + juce::String (masterLufs, 0) + " LUFS with the true peak under " + juce::String (masterPeakDb, 0) + " dBFS");

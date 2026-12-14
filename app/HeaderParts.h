@@ -209,7 +209,7 @@ inline void drawRoleIcon (juce::Graphics& g, juce::Rectangle<float> r, const juc
         p.lineTo (a.getRight(), a.getY() + h * 0.29f);
         g.strokePath (p, st);
     }
-    else if (role == "Overheads" || role == "Room")
+    else if (role == "Overheads" || role == "Room" || role == "Hi-Hat" || role == "Cymbals")
     {   // a cymbal on a stand
         p.addEllipse (a.getX(), a.getY() + a.getHeight() * 0.18f, a.getWidth(), a.getHeight() * 0.2f);
         p.startNewSubPath (a.getCentreX(), a.getY() + a.getHeight() * 0.38f); p.lineTo (a.getCentreX(), a.getBottom());

@@ -307,7 +307,7 @@ public:
             m.addSectionHeader (title);
             for (auto* r : roles) { order.add (r); m.addItem (id++, r, true, now == r); }
         };
-        group ("Drums", { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" });
+        group ("Drums", { "Kick", "Snare", "Toms", "Hi-Hat", "Cymbals", "Overheads", "Room", "Drums", "Percussion" });
         group ("Guitars", { "Lead Guitar", "Rhythm Guitar", "Acoustic Guitar" });
         group ("Bass", { "Bass" });
         group ("Vocals", { "Lead Vocal", "Backing Vocal" });

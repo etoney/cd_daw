@@ -1497,7 +1497,7 @@ inline void registerEffects (te::Engine& e)
 inline const juce::StringArray& trackRoles()
 {
     static const juce::StringArray r { "Lead Vocal", "Backing Vocal", "Lead Guitar", "Rhythm Guitar", "Acoustic Guitar", "Bass",
-                                       "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion",
+                                       "Kick", "Snare", "Toms", "Hi-Hat", "Cymbals", "Overheads", "Room", "Drums", "Percussion",
                                        "Keys", "Piano", "Synth", "Strings", "FX", "Other" };
     return r;
 }
@@ -1509,7 +1509,9 @@ inline juce::String guessRole (const juce::String& name)
     if (has ({ "kick", "bd " })) return "Kick";
     if (has ({ "snare", "snr" })) return "Snare";
     if (has ({ "tom" })) return "Toms";
-    if (has ({ "overhead", "oh ", " oh", "cymbal", "hat", "ride", "crash", "china", "splash" })) return "Overheads";
+    if (has ({ "hihat", "hi-hat", "hi hat", "hat", "hh " }) || n.endsWith ("hh")) return "Hi-Hat";
+    if (has ({ "ride", "crash", "china", "splash", "cymbal" })) return "Cymbals";
+    if (has ({ "overhead", "oh ", " oh" })) return "Overheads";
     if (has ({ "room" })) return "Room";
     if (has ({ "drum", "kit" })) return "Drums";
     if (has ({ "perc", "shaker", "tamb", "clap" })) return "Percussion";

@@ -26,6 +26,8 @@ struct Measure
     double share[numBands] {};    // each band's share of the whole (dB)
     double level[numBands] {};    // each band's power (dB, comparable between measurements)
     double sideToMidDb = -100;
+    double activeLufs = -100;   // how loud it is while it plays: the middle of its 400 ms blocks within 20 dB of its loudest
+                                // (a tom or crash that hits now and then measures as its hits, not its silence or bleed)
     double seconds = 0;
 };
 
@@ -181,6 +183,12 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
         const auto ms = kWeightedPower (b, sr);
         m.lufs = integratedFromPower (ms, sr);
         m.lra = loudnessRange (ms, sr);
+        auto blocks = windows (ms, sr, 0.4, 0.1);
+        std::vector<double> l;
+        double top = -200;
+        for (auto z : blocks) top = juce::jmax (top, lkfs (z));
+        for (auto z : blocks) if (lkfs (z) > -70.0 && lkfs (z) > top - 20.0) l.push_back (lkfs (z));
+        if (! l.empty()) { std::nth_element (l.begin(), l.begin() + (long) (l.size() / 2), l.end()); m.activeLufs = l[l.size() / 2]; }
     }
     m.truePeakDb = truePeakDb (b);
     m.plr = m.lufs > -99 ? m.truePeakDb - m.lufs : 0;
