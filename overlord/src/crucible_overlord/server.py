@@ -157,8 +157,8 @@ def build_server():
         "add-effect and set-effect also take section: a song section's name (\"Chorus\" = every chorus), its id, or "
         "[{start, end}] in seconds; the effect then works on just those parts (\"none\": the whole track again). "
         "trim with gain_db +2 in the choruses = the chorus 2 dB louder on that track.\n"
-        "- folders {action: group | ungroup}: the tracks into folders by instrument (Drums, Bass, Guitars, Keys and Synths, "
-        "Vocals, FX, Other), each a submix with its own level\n"
+        "- folders {action: group | ungroup}: the tracks into folders by instrument (Drums, Bass, Rhythm Guitars, Lead Guitars, Keys and Synths, "
+        "Lead Vocals, Backing Vocals, FX, Other), each a submix with its own level\n"
         "- set-folder {folder, volume_db | change_db, mute, solo}: a whole group's level\n"
         "key (dynamic-eq and ducker only) = the track it listens to, or \"none\": a dynamic-eq on a guitar keyed to the "
         "lead vocal cuts its bands only while the vocal sings; a ducker on the bass keyed to the kick dips the bass's low end on "
@@ -281,13 +281,15 @@ def build_server():
         return _daw("review", timeout=600.0, action=action, stage=stage, summary=summary, findings=findings)
 
     @app.tool(description="CDMC Crucible: the song's sections (Intro, Verse, Chorus 2...) with the user's directions for each. "
-                          "action list, add {name, start, end (seconds), directions}, set {section (id or name), name, start, end, "
-                          "directions}, remove {section}. Sections don't overlap (a new one trims the others).")
+                          "action list, add {name, start, end (seconds), directions, gain_db}, set {section (id or name), name, start, end, "
+                          "directions, gain_db}, remove {section}. gain_db makes the whole mix louder or quieter in that section "
+                          "(a trim on the master that works only there; 0 removes it). Sections don't overlap (a new one trims the others).")
     @_blocking
     def daw_sections(action: Literal["list", "add", "set", "remove"] = "list", name: str | None = None,
                      start: float | None = None, end: float | None = None, directions: str | None = None,
-                     section: str | None = None) -> dict:
-        args = {k: v for k, v in {"name": name, "start": start, "end": end, "directions": directions, "section": section}.items() if v is not None}
+                     section: str | None = None, gain_db: float | None = None) -> dict:
+        args = {k: v for k, v in {"name": name, "start": start, "end": end, "directions": directions, "section": section,
+                                   "gain_db": gain_db}.items() if v is not None}
         return _daw("sections", action=action, **args)
 
     @app.tool(description="CDMC Crucible: notes on the timeline (the user's, or yours): what should change there. "

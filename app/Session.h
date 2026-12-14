@@ -337,23 +337,26 @@ public:
     {
         if (isDrumRole (role)) return "Drums";
         if (role == "Bass") return "Bass";
-        if (role.contains ("Guitar")) return "Guitars";
+        if (role == "Lead Guitar") return "Lead Guitars";
+        if (role.contains ("Guitar")) return "Rhythm Guitars";
         if (juce::StringArray { "Keys", "Piano", "Synth", "Strings" }.contains (role)) return "Keys and Synths";
-        if (role.contains ("Vocal")) return "Vocals";
+        if (role == "Lead Vocal") return "Lead Vocals";
+        if (role.contains ("Vocal")) return "Backing Vocals";
         if (role == "FX") return "FX";
         return "Other";
     }
     static const juce::StringArray& familyOrder()
     {
-        static const juce::StringArray f { "Drums", "Bass", "Guitars", "Keys and Synths", "Vocals", "FX", "Other" };
+        static const juce::StringArray f { "Drums", "Bass", "Rhythm Guitars", "Lead Guitars", "Keys and Synths", "Lead Vocals", "Backing Vocals", "FX", "Other" };
         return f;
     }
     static juce::Colour familyColour (const juce::String& family)
     {
-        static const std::map<juce::String, juce::String> rep { { "Drums", "Drums" }, { "Bass", "Bass" }, { "Guitars", "Rhythm Guitar" },
-                                                               { "Keys and Synths", "Keys" }, { "Vocals", "Lead Vocal" }, { "FX", "FX" }, { "Other", "Other" } };
-        auto it = rep.find (family);
-        return roleColour (it != rep.end() ? it->second : juce::String ("Other"), 0);
+        static const std::map<juce::String, juce::uint32> col {
+            { "Drums", 0xffe3262b }, { "Bass", 0xff8b5cf6 }, { "Rhythm Guitars", 0xff2f86e8 }, { "Lead Guitars", 0xff5cc8ff },
+            { "Keys and Synths", 0xff1fb34a }, { "Lead Vocals", 0xfff2c21b }, { "Backing Vocals", 0xffd98a1a }, { "FX", 0xfff2961e }, { "Other", 0xff8e8e95 } };
+        auto it = col.find (family);
+        return juce::Colour (it != col.end() ? it->second : 0xff8e8e95);
     }
     juce::Array<te::FolderTrack*> folders() const
     {
@@ -405,15 +408,19 @@ public:
                 if (folder == nullptr) continue;
                 folder->setName (fam);
                 folder->setColour (familyColour (fam));
+                setFolderCollapsed (*folder, true);   // closed to start with: click to open
             }
             te::Track* prev = nullptr;
             for (auto* t : folder->getAllSubTracks (false)) prev = t;
             for (auto* t : members)
+            {
                 if (t->getParentFolderTrack() != folder)
                 {
                     editPtr->moveTrack (t, te::TrackInsertPoint (folder, prev));
                     prev = t;
                 }
+                t->setColour (folder->getColour());   // a folder's tracks wear its colour
+            }
         }
     }
     /** Back to a plain list: every track out of its folder, the folders gone. */
@@ -429,6 +436,7 @@ public:
             }
         }
         for (auto* f : folders()) editPtr->deleteTrack (f);
+        for (auto* t : tracks()) t->setColour (roleColour (role (*t), t->getIndexInEditTrackList()));   // their own colours again
     }
 
     //==============================================================================
@@ -514,6 +522,44 @@ public:
         }
         return out;
     }
+    /** A section's level change (dB, whole mix), done by a trim on the master that works only in that section. */
+    static double sectionGainDb (const juce::ValueTree& sec) { return (double) sec.getProperty ("gainDb", 0.0); }
+    void setSectionGainDb (juce::ValueTree sec, double db)
+    {
+        sec.setProperty ("gainDb", juce::jlimit (-12.0, 12.0, db), &editPtr->getUndoManager());
+        syncSectionLevels();
+    }
+    /** The master trims match the sections' levels: one per section that has one, at its times; others go. */
+    void syncSectionLevels()
+    {
+        static const juce::Identifier tag { "cdSectionLevel" };
+        auto secs = sections();
+        for (auto* fx : masterChain())
+        {
+            const auto id = fx->state[tag].toString();
+            if (id.isEmpty()) continue;
+            bool keep = false;
+            for (auto& sec : secs) keep = keep || (sec["id"].toString() == id && std::abs (sectionGainDb (sec)) > 0.01);
+            if (! keep) removeEffect (*fx);
+        }
+        for (auto& sec : secs)
+        {
+            const double g = sectionGainDb (sec);
+            if (std::abs (g) <= 0.01) continue;
+            CDEffect* trim = nullptr;
+            for (auto* fx : masterChain()) if (fx->state[tag].toString() == sec["id"].toString()) trim = fx;
+            if (trim == nullptr)
+            {
+                trim = addMasterEffect ("trim", 0);   // first on the master: the glue and mastering hear the change
+                if (trim == nullptr) continue;
+                trim->state.setProperty (tag, sec["id"].toString(), &editPtr->getUndoManager());
+            }
+            if (std::abs (trim->stored (trim->indexOf ("gain_db")) - g) > 0.001) trim->set (trim->indexOf ("gain_db"), (float) g);
+            auto now = trim->sections();
+            const juce::Range<double> want ((double) sec["start"], (double) sec["end"]);
+            if (now.size() != 1 || now[0] != want) trim->setSections ({ want });
+        }
+    }
     static juce::String sectionColourName (const juce::String& name)
     {
         return name.trimCharactersAtEnd (" 0123456789").toLowerCase();
@@ -591,7 +637,10 @@ public:
         t.state.setProperty (roleId, r, &t.edit.getUndoManager());
         t.setColour (roleColour (r, t.getIndexInEditTrackList()));   // the colour follows what's on the track
         if (auto* f = t.getParentFolderTrack(); f != nullptr && f->getName() != familyOf (r))
+        {
             if (auto* s = sessionOf (t.edit)) s->placeInFolders();   // grouped: it moves to its family's folder
+        }
+        else if (f != nullptr) t.setColour (f->getColour());
     }
     /** The Session that owns an edit (for static helpers that need it). */
     static Session* sessionOf (te::Edit& e) { for (auto* s : live()) if (&s->edit() == &e) return s; return nullptr; }

@@ -829,7 +829,9 @@ public:
                 g.setColour (col.withAlpha (0.85f)); g.fillRoundedRectangle (block, 2.5f);
                 g.setColour (juce::Colours::white); g.setFont (neo::caps (8.5f));
                 const bool hasDir = sec["directions"].toString().isNotEmpty();
-                g.drawText (sec["name"].toString().toUpperCase() + (hasDir ? "  *" : ""), block.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
+                const double gl = Session::sectionGainDb (sec);
+                g.drawText (sec["name"].toString().toUpperCase() + (std::abs (gl) > 0.01 ? "  " + juce::String (gl > 0 ? "+" : "") + juce::String (gl, 0) + " DB" : juce::String())
+                            + (hasDir ? "  *" : ""), block.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
             }
             if (dragRange && std::abs (dragB - dragA) > 0.01)
             {
@@ -2129,6 +2131,7 @@ private:
     {
         session.edit().getUndoManager().beginNewTransaction ("Add section");
         session.addSection (name, a, b);
+        session.syncSectionLevels();   // a section it trimmed keeps its level change where it still is
         repaintAll();
     }
     void askText (const juce::String& title, const juce::String& message, const juce::String& initial, std::function<void (juce::String)> done, bool multiLine = false)
@@ -2246,7 +2249,16 @@ private:
         const double a = sec["start"], b = sec["end"];
         m.addSectionHeader (sec["name"].toString() + ":  " + timeString (a, false) + " - " + timeString (b, false));
         if (sec["directions"].toString().isNotEmpty()) m.addItem (-1, "\"" + sec["directions"].toString() + "\"", false);
-        m.addItem (1, "Directions for Claude...");
+        {   // the whole mix louder or quieter in this section
+            juce::PopupMenu lv;
+            const double g = Session::sectionGainDb (sec);
+            for (int d : { 3, 2, 1, -1, -2, -3 })
+                lv.addItem (10 + d, (d > 0 ? "+" : "") + juce::String (d) + " dB", true, std::abs (g - d) < 0.01);
+            lv.addSeparator();
+            lv.addItem (10, "No change (0 dB)", std::abs (g) > 0.01, std::abs (g) <= 0.01);
+            m.addSubMenu ("Level" + (std::abs (g) > 0.01 ? juce::String ("  (") + (g > 0 ? "+" : "") + juce::String (g, 0) + " dB)" : juce::String()), lv);
+        }
+        m.addItem (1, "Special instructions for Claude...");
         m.addItem (2, "Rename...");
         m.addItem (3, "Loop it");
         m.addItem (4, "Add a note for Claude here...");
@@ -2277,7 +2289,12 @@ private:
                 });
             if (r == 3) { safe->session.setLoop (a, b); safe->session.setLooping (true); }
             if (r == 4) safe->addNoteAt (a, b, nullptr);
-            if (r == 5) { um.beginNewTransaction ("Remove section"); safe->session.sectionsTree().removeChild (sec, &um); }
+            if (r == 5) { um.beginNewTransaction ("Remove section"); safe->session.sectionsTree().removeChild (sec, &um); safe->session.syncSectionLevels(); }
+            if (r >= 7 && r <= 13)
+            {
+                um.beginNewTransaction ("Section level");
+                safe->session.setSectionGainDb (sec, (double) (r - 10));
+            }
             safe->repaintAll();
         });
     }

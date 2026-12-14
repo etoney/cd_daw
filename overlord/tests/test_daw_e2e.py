@@ -179,8 +179,8 @@ def test_claude_acts_on_sections_notes_and_folders(daw, tmp_path):
     ])
     vox = next(t for t in r["session"]["tracks"] if t["name"] == "Lead Vox")
     assert vox["chain"][-1]["type"] == "reverb" and vox["chain"][-1]["section"] == [{"start": 1.0, "end": 2.5}]
-    assert vox["folder"] == "Vocals"
-    assert {f["name"]: f["volume_db"] for f in r["session"]["folders"]} == {"Drums": -2.0, "Vocals": 0.0}
+    assert vox["folder"] == "Lead Vocals"
+    assert {f["name"]: f["volume_db"] for f in r["session"]["folders"]} == {"Drums": -2.0, "Lead Vocals": 0.0}
     r = daw.daw_command("notes", action="done", note=note)
     assert r["notes"][0]["done"] is True
 

@@ -992,7 +992,7 @@ private:
         juce::Array<juce::var> out;
         for (auto c : session.sections())
             out.add (obj ({ { "id", c["id"] }, { "name", c["name"] }, { "start", round3 ((double) c["start"]) }, { "end", round3 ((double) c["end"]) },
-                            { "directions", c["directions"] } }));
+                            { "directions", c["directions"] }, { "gain_db", round3 (Session::sectionGainDb (c)) } }));
         return out;
     }
     juce::var describeNotes()
@@ -1027,7 +1027,8 @@ private:
             if (name.isEmpty()) throw CommandError ("give the section a name (Intro, Verse 1, Chorus...)");
             if (! a.hasProperty ("start") || ! a.hasProperty ("end")) throw CommandError ("a section needs start and end (seconds)");
             um.beginNewTransaction ("Add section");
-            session.addSection (name, (double) a["start"], (double) a["end"], a.getProperty ("directions", "").toString());
+            auto sec = session.addSection (name, (double) a["start"], (double) a["end"], a.getProperty ("directions", "").toString());
+            if (a.hasProperty ("gain_db")) sec.setProperty ("gainDb", juce::jlimit (-12.0, 12.0, (double) a["gain_db"]), &um);
         }
         else if (action == "set" || action == "remove")
         {
@@ -1036,10 +1037,14 @@ private:
             um.beginNewTransaction (action == "set" ? "Change section" : "Remove section");
             if (action == "remove") session.sectionsTree().removeChild (c, &um);
             else
+            {
                 for (auto* k : { "name", "start", "end", "directions" })
                     if (a.hasProperty (k)) c.setProperty (k, a[k], &um);
+                if (a.hasProperty ("gain_db")) c.setProperty ("gainDb", juce::jlimit (-12.0, 12.0, (double) a["gain_db"]), &um);
+            }
         }
         else if (action != "list") throw CommandError ("sections action is list, add, set or remove");
+        if (action != "list") session.syncSectionLevels();
         return obj ({ { "sections", describeSections() } });
     }
     /** Notes on the timeline: list, add {text, start, end, track}, done {note}, reopen {note}, remove {note}. */

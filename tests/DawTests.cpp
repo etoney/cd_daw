@@ -1472,8 +1472,13 @@ int main (int argc, char** argv)
         // folders
         c.run ("folders", cdd::obj ({ { "action", "group" } }));
         juce::StringArray names; for (auto* f : s.folders()) names.add (f->getName());
-        check (names.joinIntoString (",") == "Drums,Bass,Guitars,Vocals", "folders by instrument, in mixing order (" + names.joinIntoString (", ") + ")");
-        check (byName ("Kick").getParentFolderTrack() == s.folderNamed ("Drums") && byName ("Gtr R").getParentFolderTrack() == s.folderNamed ("Guitars"),
+        check (names.joinIntoString (",") == "Drums,Bass,Rhythm Guitars,Lead Vocals", "folders by instrument, in mixing order (" + names.joinIntoString (", ") + ")");
+        check (cdd::Session::folderCollapsed (*s.folderNamed ("Drums")) && byName ("Snare").getColour() == s.folderNamed ("Drums")->getColour()
+               && byName ("Gtr L").getColour() == s.folderNamed ("Rhythm Guitars")->getColour(), "folders start closed; their tracks wear the folder's colour");
+        cdd::Session::setRole (byName ("Gtr L"), "Lead Guitar");
+        check (byName ("Gtr L").getParentFolderTrack() == s.folderNamed ("Lead Guitars"), "lead guitars have their own folder");
+        cdd::Session::setRole (byName ("Gtr L"), "Rhythm Guitar");
+        check (byName ("Kick").getParentFolderTrack() == s.folderNamed ("Drums") && byName ("Gtr R").getParentFolderTrack() == s.folderNamed ("Rhythm Guitars"),
                "each track in its family's folder");
         check (s.tracks().size() == 6, "the tracks are all still there (" + juce::String (s.tracks().size()) + ")");
         s.renderMix (out, 32);
@@ -1540,6 +1545,18 @@ int main (int argc, char** argv)
         const double tailAfterInside = rms (vox, 3.1, 3.6), tailAfterOutside = rms (vox, 0.6, 1.1);
         check (tailAfterInside > -60.0 && tailAfterOutside < -100.0, "a reverb on one hit rings on after it; the other hit stays dry ("
                + juce::String (tailAfterInside, 1) + " vs " + juce::String (tailAfterOutside, 1) + " dB)");
+        {   // a section's level: the whole mix louder there, by a trim on the master that works only in it
+            s.renderMix (out, 32);
+            const double was = rms (out, 2.7, 3.3), verseWas = rms (out, 0.2, 0.8);
+            c.run ("sections", cdd::obj ({ { "action", "set" }, { "section", "Chorus" }, { "gain_db", 2.0 } }));
+            s.renderMix (out, 32);
+            check (std::abs (rms (out, 2.7, 3.3) - was - 2.0) < 0.2 && std::abs (rms (out, 0.2, 0.8) - verseWas) < 0.1,
+                   "a section's level: the chorus +2 dB, the verse as it was (" + juce::String (rms (out, 2.7, 3.3) - was, 2) + " dB)");
+            int trims = 0; for (auto* fx : s.masterChain()) trims += fx->state["cdSectionLevel"].toString().isNotEmpty() ? 1 : 0;
+            c.run ("sections", cdd::obj ({ { "action", "set" }, { "section", "Chorus" }, { "gain_db", 0.0 } }));
+            int after = 0; for (auto* fx : s.masterChain()) after += fx->state["cdSectionLevel"].toString().isNotEmpty() ? 1 : 0;
+            check (trims == 1 && after == 0, "back to 0 dB: its trim goes");
+        }
         bool threw = false;
         try { c.run ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "eq" }, { "section", "Solo" } })); } catch (const std::exception&) { threw = true; }
         check (threw, "a section that doesn't exist is refused");

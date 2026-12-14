@@ -196,7 +196,7 @@ private:
     {
         static const std::map<juce::String, double> m {
             { "Lead Vocal", 0 }, { "Backing Vocal", -6 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
-            { "Bass", -4 }, { "Kick", -3 }, { "Snare", -3 }, { "Toms", -8 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
+            { "Bass", -4 }, { "Kick", -3 }, { "Snare", -3 }, { "Toms", -10 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
             { "Hi-Hat", -13 }, { "Cymbals", -13 },
             { "Percussion", -10 }, { "Keys", -6 }, { "Piano", -6 }, { "Synth", -6 }, { "Strings", -7 }, { "FX", -8 }, { "Other", -6 } };
         auto it = m.find (role);
@@ -291,6 +291,7 @@ private:
     Measure mixM, refM;
     std::map<juce::String, Measure> trackM;   // by track id
     std::map<juce::String, double> peakCache; // source file -> its true peak
+    std::map<juce::String, std::vector<bool>> activityCache;   // track id -> when it plays
     juce::File refCachedFile; juce::Time refCachedTime; Measure refCached;
     double lastGain = 0, lastLufs = 0;
     bool limited = false;   // MASTER stopped short of its loudness rather than limit harder
@@ -330,6 +331,43 @@ private:
                 peak = juce::jmax (peak, it->second);
             }
         return peak;
+    }
+    /** When a track plays: one flag per half second of the song (from its source files, read once). */
+    const std::vector<bool>& activityOf (const juce::var& t)
+    {
+        const auto id = t["id"].toString();
+        auto it = activityCache.find (id);
+        if (it != activityCache.end()) return it->second;
+        std::vector<bool> act;
+        if (auto* clips = t.getProperty ("clips", {}).getArray())
+            for (auto& c : *clips)
+            {
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (c["file"].toString())));
+                if (rd == nullptr || rd->sampleRate <= 0) continue;
+                const int block = (int) (rd->sampleRate * 0.5);
+                const auto n = (int) (rd->lengthInSamples / block);
+                std::vector<double> rms ((size_t) juce::jmax (0, n), 0.0);
+                juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), block);
+                double top = 0;
+                for (int k = 0; k < n; ++k)
+                {
+                    rd->read (&b, 0, block, (juce::int64) k * block, true, true);
+                    double sum = 0;
+                    for (int ch = 0; ch < b.getNumChannels(); ++ch) { auto* d = b.getReadPointer (ch); for (int i = 0; i < block; ++i) sum += (double) d[i] * d[i]; }
+                    rms[(size_t) k] = sum / (block * b.getNumChannels());
+                    top = juce::jmax (top, rms[(size_t) k]);
+                }
+                const int start = (int) std::round (((double) c["start"] - (double) c.getProperty ("offset", 0.0)) / 0.5);
+                for (int k = 0; k < n; ++k)
+                {
+                    const int at = start + k;
+                    if (at < 0) continue;
+                    if ((int) act.size() <= at) act.resize ((size_t) at + 1, false);
+                    if (rms[(size_t) k] > top * 0.003) act[(size_t) at] = true;   // within 25 dB of its loudest
+                }
+            }
+        return activityCache.emplace (id, std::move (act)).first->second;
     }
     /** Where a track's peaks sit after its input trim (and a transient shaper's push): what a clipper's ceiling is set from. */
     double peakAfterTrimDb (const juce::var& t)
@@ -406,6 +444,7 @@ private:
         if (isRunning()) throw CommandError ("Crucible is already working (" + runKind.toStdString() + "): wait for it, or ask mix-status");
         if (what != "mix" && what != "refine" && what != "master") throw CommandError ("mix, refine or master");
         if (session.tracks().isEmpty()) throw CommandError ("add stems first");
+        activityCache.clear();   // clips may have moved since
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
         tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_automix");
         tmp.createDirectory();
@@ -980,21 +1019,36 @@ private:
         // 1. balance: each kind of track where it sits in a rock mix
         double balanceErr = 0; int moved = 0;
         {
-            std::map<juce::String, int> count;
             struct B { juce::var t; double L, T; };
             std::vector<B> active;
             for (auto& t : *heard.getArray())
             {
                 auto it = trackM.find (t["id"].toString());
                 if (it == trackM.end() || ! it->second.ok || it->second.lufs < -60) continue;
-                ++count[t["role"].toString()];
                 active.push_back ({ t, it->second.activeLufs > -99 ? it->second.activeLufs : it->second.lufs, 0 });   // as loud as it is while it plays
             }
             std::vector<double> offs;
+            // tracks of one kind share its place only while they play together: a verse vocal and a chorus vocal
+            // each sit where one lead vocal does; a vocal and its doubles share it
+            std::map<juce::String, double> together;
             for (auto& b : active)
             {
-                const auto role = b.t["role"].toString();
-                b.T = balanceTarget (balanceRole (b.t)) - 10.0 * std::log10 ((double) juce::jmax (1, count[role]));
+                double c = 1.0;
+                const auto& mine = activityOf (b.t);
+                int playing = 0; for (auto a : mine) playing += a ? 1 : 0;
+                for (auto& o : active)
+                {
+                    if (&o == &b || o.t["role"].toString() != b.t["role"].toString()) continue;
+                    const auto& theirs = activityOf (o.t);
+                    int both = 0;
+                    for (size_t k = 0; k < juce::jmin (mine.size(), theirs.size()); ++k) both += mine[k] && theirs[k] ? 1 : 0;
+                    c += playing > 0 ? (double) both / playing : 1.0;
+                }
+                together[b.t["id"].toString()] = c;
+            }
+            for (auto& b : active)
+            {
+                b.T = balanceTarget (balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
                 if (! faderLocked (b.t["id"].toString())) offs.push_back (b.L - b.T);
             }
             if (offs.size() >= 2)
@@ -1015,6 +1069,28 @@ private:
                 }
                 balanceErr /= (double) offs.size();
                 const double shift = highest > 6.0 ? 6.0 - highest : 0.0;   // nothing past the top of its fader
+                // the kit against itself: hats, cymbals and toms never end up near the snare, whatever the other moves
+                // (or the user's level changes elsewhere) did to the anchor
+                {
+                    std::map<juce::String, double> after;   // id -> its loudness while it plays, once the moves are made
+                    for (auto& b : active) after[b.t["id"].toString()] = b.L;
+                    for (auto& [t, m0] : moves) after[t["id"].toString()] += m0 + shift;
+                    double snare = -1000;
+                    for (auto& b : active) if (balanceRole (b.t) == "Snare") snare = juce::jmax (snare, after[b.t["id"].toString()]);
+                    if (snare > -999)
+                        for (auto& b : active)
+                        {
+                            const auto r = balanceRole (b.t);
+                            const double gap = r == "Hi-Hat" ? 10.0 : r == "Cymbals" ? 8.0 : r == "Toms" ? 3.0 : -1.0;
+                            const auto id = b.t["id"].toString();
+                            if (gap < 0 || faderLocked (id)) continue;
+                            const double over = after[id] - (snare - gap);
+                            if (over <= 0.5) continue;
+                            bool found2 = false;
+                            for (auto& mv : moves) if (mv.first["id"].toString() == id) { mv.second -= over; found2 = true; }
+                            if (! found2) moves.push_back ({ b.t, -over - shift });
+                        }
+                }
                 for (auto& [t, m0] : moves)
                 {
                     const double m = std::round ((m0 + shift) * 10.0) / 10.0;
@@ -1045,6 +1121,7 @@ private:
                 auto it = trackM.find (t["id"].toString());
                 if (it == trackM.end() || ! it->second.ok || it->second.level[band] < -120) continue;
                 if (fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
+                if (d < 0 && (balanceRole (t) == "Hi-Hat" || balanceRole (t) == "Cymbals")) continue;   // brightness never comes from turning up the hats
                 powers.push_back ({ std::pow (10.0, it->second.level[band] / 10.0), t });
             }
             if (powers.empty()) continue;
