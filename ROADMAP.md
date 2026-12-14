@@ -65,6 +65,7 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
 - Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
 - Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
 - A tuner built in.
+- Folders by instrument type (Drums, Guitars, Bass, Vocals, Keys and synths, FX), made from each track's type: each folder has its own volume (and mute/solo) to move the whole group at once, folds open or closed, and can later work as a bus (its own chain: glue compression on the drums, one reverb for the vocals).
 - Select several tracks at once (Shift/Cmd-click their headers) and move their volume, pan, mute, solo or track type together; volume moves keep each track's level relative to the others.
 - Crash protection: other companies' plugins run separately from the DAW so a crashing plugin can't take the session down; frequent auto-saves.
 - Genre templates: start from tracks, track types and chains already set up (for example "Metal: 2 rhythm guitars, lead, bass, drums, vocal"). No pop.
