@@ -1373,7 +1373,8 @@ public:
     explicit LimiterEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "gain_db", "Gain", 0, 30, 0, "dB" },
         { "ceiling_db", "Ceiling", -12, 0, -1, "dB" },
-        { "release_ms", "Release", 10, 1000, 100, "ms", 100 } }, 1.0f) {}
+        { "release_ms", "Release", 10, 1000, 100, "ms", 100 },
+        { "output_db", "Output", -30, 0, 0, "dB" } }, 1.0f) {}   // on a track: gain in, the same out, so only the peaks change
     CDD_EFFECT (LimiterEffect, "cdLimiter", "Limiter", "limiter")
     int latencySamples() const override { return look; }
 private:
@@ -1404,6 +1405,7 @@ private:
         const float gain = juce::Decibels::decibelsToGain (p ("gain_db")), ceiling = juce::Decibels::decibelsToGain (p ("ceiling_db"));
         const float relC = (float) std::exp (-1.0 / (sampleRate * juce::jmax (1.0f, p ("release_ms")) * 0.001));
         const int cap = (int) minVal.size();
+        const float outG = juce::Decibels::decibelsToGain (p ("output_db"));
         auto* L = blk.getChannelPointer (0);
         auto* R = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
         for (size_t i = 0; i < blk.getNumSamples(); ++i)
@@ -1437,8 +1439,8 @@ private:
             const float outL = delayL[(size_t) pos] * g, outR = delayR[(size_t) pos] * g;
             delayL[(size_t) pos] = l; delayR[(size_t) pos] = r;
             pos = (pos + 1) % look;
-            L[i] = juce::jlimit (-ceiling, ceiling, outL);
-            if (R != nullptr) R[i] = juce::jlimit (-ceiling, ceiling, outR);
+            L[i] = juce::jlimit (-ceiling, ceiling, outL) * outG;
+            if (R != nullptr) R[i] = juce::jlimit (-ceiling, ceiling, outR) * outG;
         }
     }
 };

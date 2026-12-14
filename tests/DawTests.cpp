@@ -1396,7 +1396,7 @@ int main (int argc, char** argv)
             double gain = 0, ceil = 0, clipCeil = 0;
             for (auto* fx : s.masterChain())
             {
-                if (juce::String (fx->kind()) == "limiter") { gain = fx->stored (fx->indexOf ("gain_db")); ceil = fx->stored (fx->indexOf ("ceiling_db")); }
+                if (juce::String (fx->kind()) == "limiter" && (bool) fx->state["cdMastering"]) { gain = fx->stored (fx->indexOf ("gain_db")); ceil = fx->stored (fx->indexOf ("ceiling_db")); }
                 if (juce::String (fx->kind()) == "clipper" && (bool) fx->state["cdMastering"]) clipCeil = fx->stored (fx->indexOf ("ceiling_db"));
             }
             return gain - (ceil - clipCeil);
@@ -1411,14 +1411,14 @@ int main (int argc, char** argv)
         check (lim && std::abs (s.masterVolumeDb()) < 0.05, "MASTER: a limiter at the end of the master, the master fader at 0 dB");
         // back to mixing: the mastering chain steps aside, and comes back on MASTER
         st = am.runNow ("refine");
-        bool limOn = false; for (auto* fx : s.masterChain()) limOn = limOn || (juce::String (fx->kind()) == "limiter" && fx->isEnabled());
+        bool limOn = false; for (auto* fx : s.masterChain()) limOn = limOn || (juce::String (fx->kind()) == "limiter" && (bool) fx->state["cdMastering"] && fx->isEnabled());
         s.renderMix (mixed, 32);
         mm = cdd::analysis::measureFile (mixed);
         check (! limOn && st["stage"] == "mixed" && std::abs (mm.truePeakDb + 6.0) < 0.6, "REFINE after MASTER: the mastering chain is off, the mix at -6 dBFS again ("
                + juce::String (mm.truePeakDb, 2) + ")");
         st = am.runNow ("master");
         ms = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
-        int limiters = 0; for (auto* fx : s.masterChain()) limiters += juce::String (fx->kind()) == "limiter" ? 1 : 0;
+        int limiters = 0; for (auto* fx : s.masterChain()) limiters += juce::String (fx->kind()) == "limiter" && (bool) fx->state["cdMastering"] ? 1 : 0;
         check (limiters == 1 && (std::abs (ms.lufs + 9.0) < 0.5 || (stoppedShort() && ms.lufs > -11.5)) && ms.truePeakDb <= -0.9 && limiting() <= cdd::AutoMix::maxLimiting + 0.05,
                "MASTER again: the same chain, the same loudness (" + juce::String (ms.lufs, 2) + ")");
 

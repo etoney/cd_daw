@@ -195,7 +195,7 @@ private:
     static double balanceTarget (const juce::String& role)
     {
         static const std::map<juce::String, double> m {
-            { "Lead Vocal", 0 }, { "Backing Vocal", -6 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
+            { "Lead Vocal", 1.5 }, { "Backing Vocal", -5 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
             { "Bass", -4 }, { "Kick", -3 }, { "Snare", -3 }, { "Toms", -10 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
             { "Hi-Hat", -13 }, { "Cymbals", -13 },
             { "Percussion", -10 }, { "Keys", -6 }, { "Piano", -6 }, { "Synth", -6 }, { "Strings", -7 }, { "FX", -8 }, { "Other", -6 } };
@@ -799,6 +799,13 @@ private:
             if (juce::String (fx->kind()) == "clipper" && ! (bool) fx->state[masteringId]) return fx;
         return nullptr;
     }
+    /** The mix limiter: the master's limiter that isn't part of the mastering chain. */
+    CDEffect* mixLimiter()
+    {
+        for (auto* fx : session.masterChain())
+            if (juce::String (fx->kind()) == "limiter" && ! (bool) fx->state[masteringId]) return fx;
+        return nullptr;
+    }
     /** The mix glue: the master's compressor that isn't part of the mastering chain. */
     CDEffect* mixGlue()
     {
@@ -1072,11 +1079,20 @@ private:
                 // the kit against itself: hats, cymbals and toms never end up near the snare, whatever the other moves
                 // (or the user's level changes elsewhere) did to the anchor
                 {
-                    std::map<juce::String, double> after;   // id -> its loudness while it plays, once the moves are made
-                    for (auto& b : active) after[b.t["id"].toString()] = b.L;
-                    for (auto& [t, m0] : moves) after[t["id"].toString()] += m0 + shift;
-                    double snare = -1000;
-                    for (auto& b : active) if (balanceRole (b.t) == "Snare") snare = juce::jmax (snare, after[b.t["id"].toString()]);
+                    std::map<juce::String, double> after, afterTop;   // id -> its loudness while it plays (and its loudest moment), once the moves are made
+                    for (auto& b : active)
+                    {
+                        const auto& tm = trackM[b.t["id"].toString()];
+                        after[b.t["id"].toString()] = b.L;
+                        afterTop[b.t["id"].toString()] = tm.topLufs > -99 ? tm.topLufs : b.L;
+                    }
+                    for (auto& [t, m0] : moves) { after[t["id"].toString()] += m0 + shift; afterTop[t["id"].toString()] += m0 + shift; }
+                    double snare = -1000, snareTop = -1000;
+                    for (auto& b : active) if (balanceRole (b.t) == "Snare")
+                    {
+                        snare = juce::jmax (snare, after[b.t["id"].toString()]);
+                        snareTop = juce::jmax (snareTop, afterTop[b.t["id"].toString()]);
+                    }
                     if (snare > -999)
                         for (auto& b : active)
                         {
@@ -1084,7 +1100,9 @@ private:
                             const double gap = r == "Hi-Hat" ? 10.0 : r == "Cymbals" ? 8.0 : r == "Toms" ? 3.0 : -1.0;
                             const auto id = b.t["id"].toString();
                             if (gap < 0 || faderLocked (id)) continue;
-                            const double over = after[id] - (snare - gap);
+                            // while it plays, and at its loudest (a tom fill or a crash on its own is judged by its hits, not by the silence around them)
+                            const double topGap = r == "Hi-Hat" ? 8.0 : r == "Cymbals" ? 5.0 : 2.0;
+                            const double over = juce::jmax (after[id] - (snare - gap), afterTop[id] - (snareTop - topGap));
                             if (over <= 0.5) continue;
                             bool found2 = false;
                             for (auto& mv : moves) if (mv.first["id"].toString() == id) { mv.second -= over; found2 = true; }
@@ -1217,13 +1235,29 @@ private:
                 const double peakIn = peakAfterTrimDb (t);
                 double shave = 0;
                 juce::String what;
+                // sustained parts (guitars, bass, keys, vocals) are never clipped: on a dense sound it's heard as distortion
+                const bool sustained = role.contains ("Vocal") || role.contains ("Guitar") || role == "Bass"
+                                       || juce::StringArray { "Keys", "Piano", "Strings" }.contains (role);
+                auto tm = trackM.find (id);
                 if (clip.isObject() && (bool) clip.getProperty ("on", true))
                 {
-                    shave = juce::jlimit (0.0, 9.0, 2.0 + 0.5 * clipPush);
-                    what = "the drums stop setting the mix's peaks";
+                    if (Session::isDrumRole (role))
+                    {
+                        shave = juce::jlimit (0.0, 12.0, 2.0 + 0.7 * clipPush);   // drum hits take hard clipping without it being heard
+                        what = "the drums stop setting the mix's peaks";
+                    }
+                    else if (sustained)
+                    {
+                        shave = -3.0;   // a clipper an earlier MIX put here: its ceiling goes above the peaks, so it does nothing
+                        what = "a sustained part isn't clipped (it would be heard as distortion; its limiter holds the peaks instead)";
+                    }
+                    else if (tm != trackM.end() && tm->second.ok)
+                    {
+                        shave = juce::jlimit (0.0, 6.0, 0.5 * (tm->second.plr - (planPlr() + 4.0)) + 0.5 * juce::jmax (0.0, clipPush - 3.0));
+                        what = "its spikes don't set the mix's peaks";
+                    }
                 }
-                auto tm = trackM.find (id);
-                const bool spiky = tm != trackM.end() && tm->second.ok && ! role.contains ("Vocal")
+                const bool spiky = tm != trackM.end() && tm->second.ok && ! sustained
                                    && tm->second.plr > planPlr() + 6.0;
                 if (spiky && ! clip.isObject() && ! removedByUser (id, "clipper"))
                 {
@@ -1235,14 +1269,36 @@ private:
                                                       + juce::String (planPlr(), 0) + "); a clipper right after its trim shaves " + juce::String (shave, 1)
                                                       + " dB off those spikes, so they don't set the mix's peaks" } }));
                 }
-                else if (clip.isObject() && ! fxLocked (id, clip) && shave > 0 && peakIn > -60.0)
+                else if (clip.isObject() && ! fxLocked (id, clip) && (shave > 0 || ! what.isEmpty()) && peakIn > -60.0)
                 {
                     const double ceil = std::round (juce::jlimit (-36.0, 0.0, peakIn - shave) * 10.0) / 10.0;
+                    const juce::String said = shave < 0 ? juce::String ("above") : juce::String (shave, 1) + " dB under";
                     if (std::abs ((double) clip["settings"]["ceiling_db"] - ceil) >= 0.3 || std::abs ((double) clip["settings"]["drive_db"]) > 0.05)
                         steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", clip["id"] },
                                           { "settings", obj ({ { "drive_db", 0.0 }, { "ceiling_db", ceil } }) },
-                                          { "reason", t["name"].toString() + "'s clipper: its ceiling " + juce::String (shave, 1) + " dB under its loudest hit ("
+                                          { "reason", t["name"].toString() + "'s clipper: its ceiling " + said + " its loudest hit ("
                                                       + juce::String (peakIn, 1) + " dBFS after its trim), shaving the very tops (too short to hear), so " + what } }));
+                }
+                // sustained parts: a look-ahead limiter right after the trim turns the loudest moments down smoothly
+                // (no clipping, so a dense guitar or a held vocal stays clean), so they don't set the mix's peaks
+                if (sustained && dynamicRole (role) && tm != trackM.end() && tm->second.ok && peakIn > -60.0)
+                {
+                    const double hold = std::round (juce::jlimit (0.0, 6.0, 0.5 * juce::jmax (0.0, tm->second.plr - (planPlr() + 4.0))
+                                                                             + 0.4 * juce::jmax (0.0, clipPush - 2.0)) * 10.0) / 10.0;
+                    auto lim = fxOf (t, "limiter");
+                    const double in = std::round (juce::jlimit (0.0, 30.0, -1.0 - (peakIn - hold)) * 10.0) / 10.0;   // the held peak reaches -1
+                    auto settings = obj ({ { "gain_db", in }, { "ceiling_db", -1.0 }, { "release_ms", 80 }, { "output_db", -in } });
+                    const juce::String why = t["name"].toString() + "'s peak limiter: holds its loudest moments " + juce::String (hold, 1)
+                                             + " dB down, smoothly (it looks ahead, so nothing is clipped), so they don't set the mix's peaks";
+                    if (! lim.isObject() && hold >= 1.0 && ! removedByUser (id, "limiter"))
+                    {
+                        int at = fxOf (t, "trim").isObject() ? (int) fxOf (t, "trim")["number"] + 1 : 1;
+                        steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "limiter" }, { "position", at },
+                                          { "settings", settings }, { "reason", why } }));
+                    }
+                    else if (lim.isObject() && ! fxLocked (id, lim)
+                             && std::abs ((double) lim["settings"]["gain_db"] - in) >= 0.3)
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", lim["id"] }, { "settings", settings }, { "reason", why } }));
                 }
             }
             const double into = mixM.lufs - session.masterVolumeDb();   // the mix's loudness on the master, before its level
@@ -1258,7 +1314,7 @@ private:
                                                       + " dB, so the whole mix's loud and quiet parts sit a little closer together" } }));
                 }
             // the mix clipper on the master: only once the drum clippers alone aren't enough
-            const double mixDrive = std::round (juce::jlimit (0.0, 6.0, 0.5 * (clipPush - 1.5)) * 10.0) / 10.0;
+            const double mixDrive = std::round (juce::jlimit (0.0, 3.0, 0.3 * (clipPush - 1.5)) * 10.0) / 10.0;   // the whole mix: gently (guitars crunch)
             auto* mc = mixClipper();
             if (mixDrive > 0.2 || mc != nullptr)
                 if (mc == nullptr || ! fxLocked ("master", obj ({ { "id", mc->itemID.toString() } })))
@@ -1277,6 +1333,33 @@ private:
                     }
                     else if (std::abs (mc->stored (mc->indexOf ("drive_db")) - mixDrive) >= 0.3 || std::abs (mc->stored (mc->indexOf ("ceiling_db")) - ceil) >= 0.5)
                         steps.add (obj ({ { "command", "set-effect" }, { "track", "master" }, { "effect", mc->itemID.toString() }, { "settings", settings }, { "reason", why } }));
+                }
+            // the mix limiter, after the mix clipper: what's still too peaky comes down smoothly (it looks ahead, so a
+            // dense guitar isn't clipped), only the loudest moments, and the level of the rest stays where it is
+            // the peaks are held a set distance over the mix's loudness (not under its last peak, which would ratchet down
+            // pass after pass): a little over the planned peak-to-loudness at first, the plan itself once the passes push
+            auto* ml = mixLimiter();
+            if (clipPush >= 2.5 || ml != nullptr)
+                if (ml == nullptr || ! fxLocked ("master", obj ({ { "id", ml->itemID.toString() } })))
+                {
+                    const double over = planPlr() + juce::jmax (0.0, 4.0 - 0.6 * (clipPush - 2.5));   // from 4 dB over the plan down to the plan
+                    const double cap = mixM.lufs - session.masterVolumeDb() + over;                        // on the master, before its level
+                    const double in = std::round (juce::jlimit (0.0, 30.0, -1.0 - cap) * 10.0) / 10.0;
+                    auto settings = obj ({ { "gain_db", in }, { "ceiling_db", -1.0 }, { "release_ms", 120 }, { "output_db", -in } });
+                    const juce::String why = "Mix limiter: holds the whole mix's loudest moments to " + juce::String (over, 1)
+                                             + " dB over its loudness, smoothly (it looks ahead, so nothing is clipped); the rest of the mix stays at its level";
+                    if (ml == nullptr)
+                    {
+                        int at = 0;
+                        // after the mix clipper (its drive raises the level), before any mastering
+                        if (auto* c = mixClipper()) at = session.masterChain().indexOf (c) + 2;
+                        else if (auto* g = mixGlue()) at = session.masterChain().indexOf (g) + (mixDrive > 0.2 ? 3 : 2);
+                        auto a = obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "limiter" }, { "settings", settings }, { "reason", why } });
+                        if (at > 0) a.getDynamicObject()->setProperty ("position", at);
+                        steps.add (a);
+                    }
+                    else if (std::abs (ml->stored (ml->indexOf ("gain_db")) - in) >= 0.3)
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", "master" }, { "effect", ml->itemID.toString() }, { "settings", settings }, { "reason", why } }));
                 }
         }
 
@@ -1409,7 +1492,7 @@ private:
                          + " dB more dynamic than planned (peak-to-loudness " + juce::String (m.plr, 1) + " dB, the reference " + juce::String (refM.plr, 1)
                          + ", loudness " + juce::String (m.lufs, 1) + " LUFS at a true peak of " + juce::String (m.truePeakDb, 1) + " dBFS); the clipper and limiter make up the difference.");
         const double need = masterLufs - m.lufs;   // how much louder the master has to get
-        const double drive = std::round (juce::jlimit (0.5, 4.0, 0.35 * need) * 10.0) / 10.0;
+        const double drive = std::round (juce::jlimit (0.5, 3.0, 0.3 * need) * 10.0) / 10.0;
         const double ceil = std::round (juce::jlimit (-24.0, -0.5, m.truePeakDb) * 10.0) / 10.0;
         auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "softness", 0.6 }, { "output_db", 0.0 } });
         const juce::String cwhy = "The clipper shaves " + juce::String (drive, 1) + " dB off the very tops of the loudest peaks (too short to hear), "
