@@ -22,6 +22,7 @@ struct Measure
     double lufs = -100;           // integrated, gated
     double truePeakDb = -100;
     double plr = 0;               // true peak minus integrated loudness
+    double lra = 0;               // loudness range (LU): how much the 3-second loudness moves
     double share[numBands] {};    // each band's share of the whole (dB)
     double level[numBands] {};    // each band's power (dB, comparable between measurements)
     double sideToMidDb = -100;
@@ -30,11 +31,11 @@ struct Measure
 
 namespace analysis
 {
-/** BS.1770 integrated loudness of interleaved-free channel data (1 or 2 channels), gated (-70 LUFS, then -10 LU). */
-inline double integratedLufs (const juce::AudioBuffer<float>& b, double sr)
+/** The K-weighted power of each sample, summed over the channels (BS.1770). */
+inline std::vector<double> kWeightedPower (const juce::AudioBuffer<float>& b, double sr)
 {
     const int chans = juce::jmin (2, b.getNumChannels()), n = b.getNumSamples();
-    if (n < (int) (0.4 * sr) || chans == 0) return -100.0;
+    if (chans == 0) return {};
     // the K-weighting filters of BS.1770, worked out for this sample rate (as libebur128 does)
     double sb[3], sa[3], hb[3] { 1.0, -2.0, 1.0 }, ha[3];
     {
@@ -65,16 +66,31 @@ inline double integratedLufs (const juce::AudioBuffer<float>& b, double sr)
         }
     }
     if (chans == 1) for (auto& v : ms) v *= 2.0;   // a mono file is heard on both sides
-    // 400 ms blocks, 75 % overlap
-    const int blk = (int) (0.4 * sr), hop = blk / 4;
-    std::vector<double> blocks;
-    double run = 0; for (int i = 0; i < blk; ++i) run += ms[(size_t) i];
-    for (int s = 0; s + blk <= n; s += hop)
+    return ms;
+}
+inline double lkfs (double z) { return -0.691 + 10.0 * std::log10 (z + 1e-20); }
+
+/** Mean power in windows of `win` seconds every `hop` seconds. */
+inline std::vector<double> windows (const std::vector<double>& ms, double sr, double win, double hop)
+{
+    std::vector<double> out;
+    const int n = (int) ms.size(), w = (int) (win * sr), h = juce::jmax (1, (int) (hop * sr));
+    if (n < w || w <= 0) return out;
+    double run = 0; for (int i = 0; i < w; ++i) run += ms[(size_t) i];
+    for (int s = 0; s + w <= n; s += h)
     {
-        if (s > 0) { for (int i = s - hop; i < s; ++i) run -= ms[(size_t) i]; for (int i = s + blk - hop; i < s + blk; ++i) run += ms[(size_t) i]; }
-        blocks.push_back (run / blk);
+        if (s > 0) { for (int i = s - h; i < s; ++i) run -= ms[(size_t) i]; for (int i = s + w - h; i < s + w; ++i) run += ms[(size_t) i]; }
+        out.push_back (run / w);
     }
-    auto lk = [] (double z) { return -0.691 + 10.0 * std::log10 (z + 1e-20); };
+    return out;
+}
+
+/** BS.1770 integrated loudness, gated (-70 LUFS, then -10 LU). */
+inline double integratedFromPower (const std::vector<double>& ms, double sr)
+{
+    if (ms.size() < (size_t) (0.4 * sr)) return -100.0;
+    auto blocks = windows (ms, sr, 0.4, 0.1);
+    auto lk = lkfs;
     double sum = 0; int cnt = 0;
     for (auto z : blocks) if (lk (z) > -70.0) { sum += z; ++cnt; }
     if (cnt == 0) return -100.0;
@@ -82,6 +98,27 @@ inline double integratedLufs (const juce::AudioBuffer<float>& b, double sr)
     sum = 0; cnt = 0;
     for (auto z : blocks) if (lk (z) > rel) { sum += z; ++cnt; }
     return cnt > 0 ? lk (sum / cnt) : -100.0;
+}
+
+/** Loudness range (EBU Tech 3342): how much the 3-second loudness moves, 10th to 95th percentile, gated. */
+inline double loudnessRange (const std::vector<double>& ms, double sr)
+{
+    auto st = windows (ms, sr, 3.0, 0.5);
+    std::vector<double> l;
+    double sum = 0; int cnt = 0;
+    for (auto z : st) if (lkfs (z) > -70.0) { sum += z; ++cnt; }
+    if (cnt < 3) return 0.0;
+    const double rel = lkfs (sum / cnt) - 20.0;
+    for (auto z : st) if (lkfs (z) > rel) l.push_back (lkfs (z));
+    if (l.size() < 3) return 0.0;
+    std::sort (l.begin(), l.end());
+    auto at = [&] (double q) { return l[(size_t) juce::jlimit (0.0, (double) l.size() - 1, std::round (q * (l.size() - 1)))]; };
+    return at (0.95) - at (0.10);
+}
+
+inline double integratedLufs (const juce::AudioBuffer<float>& b, double sr)
+{
+    return integratedFromPower (kWeightedPower (b, sr), sr);
 }
 
 inline double truePeakDb (const juce::AudioBuffer<float>& b)
@@ -140,7 +177,11 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
     const int chans = juce::jmin (2, b.getNumChannels()), n = b.getNumSamples();
     if (n < (int) sr || chans == 0) return m;
     m.seconds = n / sr;
-    m.lufs = integratedLufs (b, sr);
+    {
+        const auto ms = kWeightedPower (b, sr);
+        m.lufs = integratedFromPower (ms, sr);
+        m.lra = loudnessRange (ms, sr);
+    }
     m.truePeakDb = truePeakDb (b);
     m.plr = m.lufs > -99 ? m.truePeakDb - m.lufs : 0;
     std::vector<float> mono ((size_t) n), side ((size_t) n, 0.0f);

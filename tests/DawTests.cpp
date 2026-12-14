@@ -355,7 +355,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 21, "21 effect types to choose from");
+        check (types["types"].size() == 22, "22 effect types to choose from");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -932,7 +932,7 @@ int main (int argc, char** argv)
         check (s.masterChain().isEmpty(), "master effects come off again");
     }
 
-    // width and mono bass, the level rider, noise and hum removal, more EQ bands
+    // width and mono bass, the leveler, noise and hum removal, more EQ bands
     if (only.isEmpty())
     {
         auto enginePtr = cdd::makeEngine ("DawTestsMore");
@@ -1259,6 +1259,16 @@ int main (int argc, char** argv)
             const double t = i / sr, a = 0.5 + 0.5 * std::sin (twoPi * 0.5 * t);
             return (float) (0.15 * a * (std::sin (twoPi * 330.0 * t + 0.3 * std::sin (twoPi * 5.0 * t)) + 0.4 * std::sin (twoPi * 990.0 * t) + 0.2 * std::sin (twoPi * 3300.0 * t)));
         });
+        // more drums (a hi-hat and two toms) and a double-tracked guitar part with no left/right in its names,
+        // one take recorded with two mics
+        auto hat = write ("08 HiHat.wav", 1, [&] (int, int i) { const double t = std::fmod (i / sr, 0.25); return (float) (0.25 * std::exp (-t / 0.02) * n1[(size_t) i]); });
+        auto tom1 = write ("09 Tom 1.wav", 1, [&] (int, int i) { const double t = std::fmod (i / sr, 2.0); return (float) (t < 0.4 ? 0.6 * std::exp (-t / 0.15) * std::sin (twoPi * 140.0 * t) : 0.0); });
+        auto tom2 = write ("10 Floor Tom.wav", 1, [&] (int, int i) { const double t = std::fmod (i / sr + 1.0, 2.0); return (float) (t < 0.4 ? 0.6 * std::exp (-t / 0.2) * std::sin (twoPi * 80.0 * t) : 0.0); });
+        auto gate = [&] (int i) { return std::sin (twoPi * 2.0 * i / sr) > -0.2 ? 1.0 : 0.05; };   // the part: both takes play it
+        auto takeA = lp (n2, 0.2), takeB = lp (n3, 0.2);
+        auto gtrA = write ("11 Rhythm Gtr A.wav", 1, [&] (int, int i) { return (float) (0.5 * gate (i) * takeA[(size_t) i]); });
+        auto gtrB = write ("12 Rhythm Gtr B.wav", 1, [&] (int, int i) { return (float) (0.5 * gate (i) * takeB[(size_t) i]); });
+        auto gtrA2 = write ("13 Gtr A Mic2.wav", 1, [&] (int, int i) { const int j = juce::jmax (0, i - 30); return (float) (0.35 * gate (j) * takeA[(size_t) j]); });
         // the reference: the same kind of song, balanced differently and mastered loud
         auto read1 = [] (const juce::File& f) { return readWav (f); };
         auto K = read1 (kick), S = read1 (snare), B = read1 (bass), GL = read1 (gtrL), GR = read1 (gtrR), V = read1 (vox);
@@ -1266,11 +1276,11 @@ int main (int argc, char** argv)
         {
             const float m = 0.8f * K.buf.getSample (0, i) + 0.7f * S.buf.getSample (0, i) + 0.6f * B.buf.getSample (0, i) + 1.4f * V.buf.getSample (0, i)
                             + (c == 0 ? 0.7f * GL.buf.getSample (0, i) : 0.7f * GR.buf.getSample (0, i));
-            return 0.85f * std::tanh (1.6f * m);
+            return 0.89f * std::tanh (3.0f * m);
         });
-        s.addStems ({ kick, snare, bass, bassDi, gtrL, gtrR, vox });
+        s.addStems ({ kick, snare, bass, bassDi, gtrL, gtrR, vox, hat, tom1, tom2, gtrA, gtrB, gtrA2 });
         auto names = [&] { juce::StringArray n; for (auto* t : s.tracks()) n.add (t->getName()); return n; };
-        check (s.tracks().size() == 7, "stages: seven stems in (" + names().joinIntoString (", ") + ")");
+        check (s.tracks().size() == 13, "stages: thirteen stems in (" + names().joinIntoString (", ") + ")");
         check (cdd::AutoMix::isDi ("04 BassDI") && cdd::AutoMix::isDi ("Gtr DI") && cdd::AutoMix::isDi ("bass_di") && ! cdd::AutoMix::isDi ("Diary")
                && ! cdd::AutoMix::isDi ("Radio"), "DI tracks are known by their names");
         check (s.tracks()[0]->getColour().getRed() > 200 && s.tracks()[0]->getColour().getGreen() < 80, "a kick is red (drums)");
@@ -1296,7 +1306,22 @@ int main (int argc, char** argv)
         for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
         check (byName ("BassDI").isMuted (false), "MIX: the DI track is muted");
         check (cdd::Session::trimOf (byName ("Kick")) != nullptr && cdd::Session::trimOf (byName ("BassDI")) == nullptr, "MIX: stems gain staged (the DI left alone)");
-        check (cdd::Session::pan (byName ("Gtr L")) < -0.5 && cdd::Session::pan (byName ("Gtr R")) > 0.5, "MIX: the guitar pair panned apart");
+        check (cdd::Session::pan (byName ("Gtr L")) < -0.5 && cdd::Session::pan (byName ("Gtr R")) > 0.5, "MIX: the guitar pair panned apart (by their names)");
+        check (cdd::Session::pan (byName ("HiHat")) < -0.2 && cdd::Session::pan (byName ("Tom 1")) < 0.0 && cdd::Session::pan (byName ("Floor Tom")) > 0.3
+               && std::abs (cdd::Session::pan (byName ("Kick"))) < 0.01, "MIX: drums from the drummer's seat (hat " + juce::String (cdd::Session::pan (byName ("HiHat")), 2)
+               + ", tom " + juce::String (cdd::Session::pan (byName ("Tom 1")), 2) + ", floor " + juce::String (cdd::Session::pan (byName ("Floor Tom")), 2) + ")");
+        {
+            const double a2 = cdd::Session::pan (byName ("Mic2")), b = cdd::Session::pan (byName ("Gtr B"));
+            auto& ta = byName ("Rhythm Gtr A");
+            const double pa = cdd::Session::pan (ta);
+            check (pa < -0.5 && b > 0.5, "MIX: the double-tracked guitars found by listening and panned apart (A " + juce::String (pa, 2) + ", B " + juce::String (b, 2) + ")");
+            check (std::abs (a2 - pa) < 0.01, "MIX: two mics on one take stay together (" + juce::String (a2, 2) + ")");
+        }
+        check (cdd::Session::firstOfKind (byName ("Kick"), "clipper") != nullptr, "MIX: the kick gets a clipper for its peaks");
+        {
+            bool glue = false; for (auto* fx : s.masterChain()) glue = glue || juce::String (fx->kind()) == "compressor";
+            check (glue, "MIX: mix glue on the master");
+        }
         check (cdd::Session::firstOfKind (byName ("Lead Vox"), "compressor") != nullptr && cdd::Session::firstOfKind (byName ("Lead Vox"), "de-esser") != nullptr,
                "MIX: the vocal gets its chain");
         check (cdd::Session::firstOfKind (byName ("Gtr L"), "dynamic-eq") != nullptr && cdd::Session::firstOfKind (byName ("03 Bass"), "ducker") != nullptr,
@@ -1309,6 +1334,8 @@ int main (int argc, char** argv)
         s.renderMix (mixed, 32);
         auto mm = cdd::analysis::measureFile (mixed), rm = cdd::analysis::measureFile (ref);
         check (std::abs (mm.truePeakDb + 6.0) < 0.6, "MIX ends at -6 dBFS true peak (" + juce::String (mm.truePeakDb, 2) + ")");
+        check (mm.plr - rm.plr < cdd::AutoMix::masterMoreSquash + 2.5, "MIX: the mix reaches mastering nearly as dense as planned (peak-to-loudness "
+               + juce::String (mm.plr, 1) + " vs the reference's " + juce::String (rm.plr, 1) + ")");
         double worst = 0; for (int k = 1; k < cdd::Measure::numBands; ++k) worst = juce::jmax (worst, std::abs (mm.share[k] - rm.share[k]));
         check (worst < 4.0, "MIX: the tone is near the reference's in every band (furthest " + juce::String (worst, 1) + " dB)");
         check (s.pendingChanges() == 0 && s.changes.size() > 10, "MIX: every change recorded with its reason, none waiting for approval (" + juce::String (s.changes.size()) + ")");

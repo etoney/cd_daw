@@ -5,7 +5,7 @@
 //           ending with its true peak at -6 dBFS. No approvals.
 //   REFINE  after the user's own changes: whatever they changed is kept as they left it (locked), and the rest
 //           of the mix is fitted around it with the same passes.
-//   MASTER  the mastering chain on the master: tone, glue, and a limiter to -9 LUFS with the true peak at -1 dBFS,
+//   MASTER  the mastering chain on the master: tone, a clipper and a limiter to -9 LUFS with the true peak at -1 dBFS,
 //           then the master is exported to the project's Bounces folder.
 // The rules are the same as Overlord's (cd_mix_system overlord/chainmatch.py), so Claude and Crucible agree.
 #include "DawControl.h"
@@ -23,7 +23,7 @@ public:
     static constexpr double mixPeakDb = -6.0;        // the end of a mix: headroom for the master
     static constexpr double masterLufs = -9.0;       // loud rock
     static constexpr double masterPeakDb = -1.0;     // true peak
-    static constexpr double masterMoreSquash = 4.0;  // the master takes about this much peak-to-loudness off the mix
+    static constexpr double masterMoreSquash = 3.0;  // the master (clipper + limiter) takes about this much peak-to-loudness off the mix
     static constexpr int maxPasses = 6;
 
     AutoMix (Session& s, DawControl& c) : session (s), control (c) {}
@@ -82,7 +82,7 @@ private:
     {
         static const std::map<juce::String, std::vector<Base>> m {
             { "Lead Vocal", { { "eq", obj ({ { "highpass_hz", 90 } }), 1.0 },
-                              { "rider", obj ({ { "target_db", -18 }, { "range_db", 6 }, { "speed_ms", 300 } }), 1.0 },
+                              { "leveler", obj ({ { "target_db", -18 }, { "range_db", 6 }, { "speed_ms", 300 } }), 1.0 },
                               { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
                               { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 6 }, { "threshold_db", -10 } }), 1.0 },
                               { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 800 }, { "high_hz", 6000 } }), 1.0 },
@@ -92,10 +92,12 @@ private:
                                  { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 8 }, { "threshold_db", -12 } }), 1.0 },
                                  { "reverb", obj ({ { "size", 0.55 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.18 } } },
             { "Lead Guitar", { { "eq", obj ({ { "highpass_hz", 90 }, { "lowpass_hz", 12000 } }), 1.0 },
+                               { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
                                { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 },
                                { "delay", obj ({ { "time_ms", 375 }, { "feedback", 0.25 }, { "tone_hz", 4500 } }), 0.12 },
                                { "reverb", obj ({ { "size", 0.5 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.1 } } },
             { "Rhythm Guitar", { { "eq", obj ({ { "highpass_hz", 80 }, { "lowpass_hz", 13000 } }), 1.0 },
+                                 { "compressor", obj ({ { "threshold_db", -19 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 150 } }), 1.0 },
                                  { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 } } },
             { "Acoustic Guitar", { { "eq", obj ({ { "highpass_hz", 80 } }), 1.0 },
                                    { "compressor", obj ({ { "threshold_db", -21 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
@@ -105,20 +107,29 @@ private:
                         { "compressor", obj ({ { "threshold_db", -21 }, { "ratio", 4 }, { "attack_ms", 20 }, { "release_ms", 150 } }), 1.0 } } },
             { "Kick", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                         { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", -2 } }), 1.0 },
-                        { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 100 } }), 1.0 } } },
+                        { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 100 } }), 1.0 },
+                        { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "softness", 0.5 } }), 1.0 } } },
             { "Snare", { { "eq", obj ({ { "highpass_hz", 80 } }), 1.0 },
                          { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", 0 } }), 1.0 },
                          { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 } }), 1.0 },
+                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "softness", 0.5 } }), 1.0 },
                          { "reverb", obj ({ { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
-            { "Toms", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 } } },
-            { "Overheads", { { "eq", obj ({ { "highpass_hz", 200 } }), 1.0 } } },
+            { "Toms", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
+                        { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
+                        { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "softness", 0.5 } }), 1.0 } } },
+            { "Overheads", { { "eq", obj ({ { "highpass_hz", 200 } }), 1.0 },
+                             { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 } } },
             { "Room", { { "compressor", obj ({ { "threshold_db", -24 }, { "ratio", 6 }, { "attack_ms", 10 }, { "release_ms", 200 } }), 1.0 } } },
             { "Drums", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                          { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 15 }, { "release_ms", 120 } }), 1.0 } } },
-            { "Percussion", { { "eq", obj ({ { "highpass_hz", 150 } }), 1.0 } } },
-            { "Keys", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 } } },
-            { "Piano", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 } } },
-            { "Synth", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 } } },
+            { "Percussion", { { "eq", obj ({ { "highpass_hz", 150 } }), 1.0 },
+                              { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 } } },
+            { "Keys", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
+                        { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
+            { "Piano", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
+                         { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
+            { "Synth", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
+                         { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
             { "Strings", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
                            { "reverb", obj ({ { "size", 0.6 }, { "predelay_ms", 20 } }), 0.15 } } } };
         return m;
@@ -128,13 +139,17 @@ private:
     {
         static const std::map<juce::String, std::pair<double, double>> m {
             { "Lead Vocal", { -22, 3 } }, { "Backing Vocal", { -22, 4 } }, { "Acoustic Guitar", { -21, 3 } }, { "Bass", { -21, 4 } },
-            { "Kick", { -16, 4 } }, { "Snare", { -16, 4 } }, { "Drums", { -18, 3 } }, { "Room", { -24, 6 } } };
+            { "Kick", { -16, 4 } }, { "Snare", { -16, 4 } }, { "Drums", { -18, 3 } }, { "Room", { -24, 6 } },
+            { "Toms", { -16, 4 } }, { "Overheads", { -18, 2.5 } }, { "Percussion", { -18, 3 } },
+            { "Rhythm Guitar", { -19, 2.5 } }, { "Lead Guitar", { -20, 3 } }, { "Keys", { -20, 2.5 } }, { "Piano", { -20, 2.5 } },
+            { "Synth", { -20, 2.5 } }, { "Strings", { -22, 2 } } };
         auto it = m.find (role);
         return it != m.end() ? it->second : std::pair<double, double> { stagedDb - 4, 3 };
     }
     static bool dynamicRole (const juce::String& r)
     {
-        return juce::StringArray { "Lead Vocal", "Backing Vocal", "Bass", "Kick", "Snare", "Drums", "Acoustic Guitar" }.contains (r);
+        return juce::StringArray { "Lead Vocal", "Backing Vocal", "Bass", "Kick", "Snare", "Drums", "Acoustic Guitar", "Room", "Toms", "Overheads",
+                                   "Percussion", "Rhythm Guitar", "Lead Guitar", "Keys", "Piano", "Synth", "Strings" }.contains (r);
     }
     /** Where each kind of track sits in a rock mix (loudness against the lead vocal, in LU). Several tracks of
         one kind share it (two rhythm guitars each sit 3 LU lower, together where one would be). */
@@ -203,7 +218,7 @@ private:
         bool any() const { return fader || pan || mute || ! fx.isEmpty() || ! removed.isEmpty(); }
     };
     static inline const juce::Identifier stageId { "cdStage" }, snapId { "cdAutoSnapshot" }, locksId { "cdAutoLocks" },
-                                         pushId { "cdDynPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" };
+                                         pushId { "cdDynPush" }, clipPushId { "cdClipPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" };
 
     Session& session;
     DawControl& control;
@@ -474,6 +489,7 @@ private:
         {
             locks.clear(); saveLocks();
             session.edit().state.setProperty (pushId, 0.0, nullptr);
+            session.edit().state.setProperty (clipPushId, 0.0, nullptr);
         }
         masteringOff();
         s = control.run ("session", {});
@@ -534,6 +550,12 @@ private:
             steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "width" }, { "position", 1 },
                               { "settings", obj ({ { "width", 100 }, { "mono_below_hz", 120 } }) },
                               { "reason", "Keeps everything below 120 Hz in mono, so the kick and bass stay solid in the centre" } }));
+        // the mix glue on the master: a gentle bus compressor the passes set from the mix's loudness
+        if (mixGlue() == nullptr && ! removedByUser ("master", "compressor"))
+            steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "compressor" }, { "position", 2 },
+                              { "settings", obj ({ { "threshold_db", -20 }, { "ratio", 2 }, { "attack_ms", 30 }, { "release_ms", 150 } }) },
+                              { "reason", "Mix glue: a gentle 2:1 compressor on the whole mix (slow attack, so the drums keep their punch) that "
+                                          "holds the mix together and brings its loudest moments in, so mastering has little left to do" } }));
         // starting chains
         int added = 0;
         for (auto& t : *heard.getArray())
@@ -610,6 +632,195 @@ private:
             });
         }
         tasks.push_back ([this, n] { plan (n); });
+    }
+
+    /** The mix clipper: the master's clipper that isn't part of the mastering chain. */
+    CDEffect* mixClipper()
+    {
+        for (auto* fx : session.masterChain())
+            if (juce::String (fx->kind()) == "clipper" && ! (bool) fx->state[masteringId]) return fx;
+        return nullptr;
+    }
+    /** The mix glue: the master's compressor that isn't part of the mastering chain. */
+    CDEffect* mixGlue()
+    {
+        for (auto* fx : session.masterChain())
+            if (juce::String (fx->kind()) == "compressor" && ! (bool) fx->state[masteringId]) return fx;
+        return nullptr;
+    }
+
+    //==============================================================================
+    // Pans. The drums sit as the drummer hears them (a right-handed kit): hi-hat left, toms from high (left) to
+    // floor (right), ride right, overheads and rooms spread. Guitars and backing vocals are listened to: two tracks
+    // that play the same part in separate takes (their loudness moves together, the waveforms don't match) are
+    // a double, panned apart; two mics on one source (the waveforms match) stay together.
+    struct Env { std::vector<float> db; double rate = 0; };
+    static constexpr double envHop = 0.05;   // 50 ms frames
+    Env envelopeOf (te::AudioTrack& t) const
+    {
+        Env e; e.rate = Session::stemRate (t);
+        const double len = session.length().inSeconds();
+        if (e.rate <= 0 || len <= 0) return e;
+        auto x = Session::stemMono (t, 0, len, e.rate);
+        const int hop = juce::jmax (1, (int) (e.rate * envHop));
+        for (size_t i = 0; i + (size_t) hop <= x.size(); i += (size_t) hop)
+        {
+            double ss = 0; for (int k = 0; k < hop; ++k) ss += (double) x[i + (size_t) k] * x[i + (size_t) k];
+            e.db.push_back ((float) juce::jmax (-80.0, 10.0 * std::log10 (ss / hop + 1e-12)));
+        }
+        return e;
+    }
+    /** How alike two tracks' loudness moves over the song (-1..1), where either plays. */
+    static double envCorr (const Env& a, const Env& b)
+    {
+        const size_t n = juce::jmin (a.db.size(), b.db.size());
+        double sa = 0, sb = 0; int m = 0;
+        for (size_t i = 0; i < n; ++i) if (juce::jmax (a.db[i], b.db[i]) > -50.0f) { sa += a.db[i]; sb += b.db[i]; ++m; }
+        if (m < 40) return 0;
+        sa /= m; sb /= m;
+        double num = 0, da = 0, dbb = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (juce::jmax (a.db[i], b.db[i]) > -50.0f)
+            { const double x = a.db[i] - sa, y = b.db[i] - sb; num += x * y; da += x * x; dbb += y * y; }
+        return da > 0 && dbb > 0 ? num / std::sqrt (da * dbb) : 0;
+    }
+    /** How alike two tracks' waveforms are where both play loudest (0..1, within 5 ms either way): high for two mics on one source. */
+    double waveCorr (te::AudioTrack& ta, te::AudioTrack& tb, const Env& a, const Env& b) const
+    {
+        if (a.rate <= 0 || std::abs (a.rate - b.rate) > 1.0) return 0;
+        const size_t n = juce::jmin (a.db.size(), b.db.size());
+        const int w = (int) (2.0 / envHop);
+        if (n < (size_t) w) return 0;
+        double best = -1e9, run = 0; size_t at = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            run += juce::jmin (a.db[i], b.db[i]);
+            if (i >= (size_t) w) run -= juce::jmin (a.db[i - (size_t) w], b.db[i - (size_t) w]);
+            if (i + 1 >= (size_t) w && run > best) { best = run; at = i + 1 - (size_t) w; }
+        }
+        const int L = (int) (0.005 * a.rate);
+        const double from = juce::jmax (0.0, at * envHop - 0.005);
+        auto x = Session::stemMono (ta, from, 2.0 + 0.01, a.rate), y = Session::stemMono (tb, from, 2.0 + 0.01, a.rate);
+        const int len = (int) juce::jmin (x.size(), y.size()) - 2 * L;
+        if (len <= 0) return 0;
+        double ex = 0, ey = 0;
+        for (int i = L; i < L + len; ++i) { ex += (double) x[(size_t) i] * x[(size_t) i]; ey += (double) y[(size_t) i] * y[(size_t) i]; }
+        if (ex <= 0 || ey <= 0) return 0;
+        double top = 0;
+        for (int lag = -L; lag <= L; lag += 2)
+        {
+            double acc = 0;
+            for (int i = L; i < L + len; i += 2) acc += (double) x[(size_t) i] * y[(size_t) (i + lag)];
+            top = juce::jmax (top, std::abs (acc) * 2.0 / std::sqrt (ex * ey));
+        }
+        return juce::jmin (1.0, top);
+    }
+
+    void planPans (const juce::var& heard, juce::Array<juce::var>& steps, juce::StringArray& found)
+    {
+        int panned = 0;
+        auto pan = [&] (const juce::var& t, double v, const juce::String& why)
+        {
+            ++panned;
+            steps.add (obj ({ { "command", "set-track" }, { "track", t["id"] }, { "pan", std::round (v * 100.0) / 100.0 },
+                              { "reason", t["name"].toString() + ": " + why } }));
+        };
+        auto free = [&] (const juce::var& t) { return ! panLocked (t["id"].toString()) && std::abs ((double) t["pan"]) <= 0.05; };
+        auto lower = [] (const juce::var& t) { return " " + t["name"].toString().toLowerCase().replaceCharacters ("_-.()[]", "       ") + " "; };
+        auto has = [&] (const juce::var& t, std::initializer_list<const char*> words) { auto n = lower (t); for (auto* w : words) if (n.contains (w)) return true; return false; };
+        juce::Array<juce::var> toms, ohs, rooms, family[3];   // family: rhythm/acoustic guitars, lead guitars, backing vocals
+        for (auto& t : *heard.getArray())
+        {
+            if (! free (t)) continue;
+            const auto role = t["role"].toString();
+            const int side = sideOf (t["name"].toString());
+            const bool drum = juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Percussion" }.contains (role);
+            if (drum && has (t, { "hat", " hh ", "hihat" }))           { pan (t, -0.35, "the hi-hat sits to the drummer's left (drummer's view)"); continue; }
+            if (drum && has (t, { "ride" }))                           { pan (t, 0.4, "the ride sits to the drummer's right (drummer's view)"); continue; }
+            if (side != 0)
+            {
+                const double amt = role == "Overheads" || role == "Room" ? 1.0 : role.contains ("Guitar") ? 0.9 : 0.6;
+                pan (t, side * amt, "the " + juce::String (side < 0 ? "left" : "right") + " side of a pair (by its name)");
+                continue;
+            }
+            if (role == "Toms") toms.add (t);
+            else if (role == "Overheads" && ! has (t, { "crash", "china", "splash" })) ohs.add (t);
+            else if (role == "Room") rooms.add (t);
+            else if (role == "Rhythm Guitar" || role == "Acoustic Guitar") family[0].add (t);
+            else if (role == "Lead Guitar") family[1].add (t);
+            else if (role == "Backing Vocal") family[2].add (t);
+        }
+        // toms: high on the left to floor on the right, as the drummer sits
+        if (! toms.isEmpty())
+        {
+            std::stable_sort (toms.begin(), toms.end(), [&] (const juce::var& a, const juce::var& b) { return ! has (a, { "floor", " ft ", "low" }) && has (b, { "floor", " ft ", "low" }); });
+            for (int i = 0; i < toms.size(); ++i)
+            {
+                const double v = toms.size() == 1 ? (has (toms[i], { "floor", " ft ", "low" }) ? 0.45 : -0.25) : -0.35 + 0.85 * i / (toms.size() - 1);
+                pan (toms[i], v, "toms run from high on the drummer's left to the floor tom on the right (drummer's view)");
+            }
+        }
+        for (auto* pair : { &ohs, &rooms })
+            if (pair->size() == 2)
+            {
+                const double amt = pair == &ohs ? 1.0 : 0.9;
+                pan ((*pair)[0], -amt, "the overheads (or room mics) spread wide, left first (drummer's view)");
+                pan ((*pair)[1], amt, "the overheads (or room mics) spread wide, right second (drummer's view)");
+            }
+        // guitars and backing vocals: listen for doubles
+        const double amounts[3][3] { { 0.9, 0.6, 0.4 }, { 0.5, 0.3, 0.2 }, { 0.5, 0.3, 0.2 } };
+        const char* what[3] { "guitar", "lead guitar", "backing vocal" };
+        int doubles = 0;
+        for (int f = 0; f < 3; ++f)
+        {
+            auto& ts = family[f];
+            if (ts.size() < 2) continue;
+            std::vector<Env> env;
+            for (auto& t : ts) env.push_back (trackById (t["id"].toString()) ? envelopeOf (*trackById (t["id"].toString())) : Env {});
+            // same source (two mics on one amp, a DI and its amp): they move as one
+            std::vector<int> group ((size_t) ts.size());
+            for (int i = 0; i < ts.size(); ++i) group[(size_t) i] = i;
+            struct P { int a, b; double ec; };
+            std::vector<P> pairs;
+            for (int i = 0; i < ts.size(); ++i)
+                for (int j = i + 1; j < ts.size(); ++j)
+                {
+                    const double ec = envCorr (env[(size_t) i], env[(size_t) j]);
+                    if (ec < 0.5) continue;
+                    auto* ta = trackById (ts[i]["id"].toString()); auto* tb = trackById (ts[j]["id"].toString());
+                    const double wc = ta && tb ? waveCorr (*ta, *tb, env[(size_t) i], env[(size_t) j]) : 0;
+                    if (wc > 0.7) group[(size_t) j] = group[(size_t) i];   // one source
+                    else pairs.push_back ({ i, j, ec });
+                }
+            std::sort (pairs.begin(), pairs.end(), [] (const P& x, const P& y) { return x.ec > y.ec; });
+            std::vector<bool> used ((size_t) ts.size(), false);
+            auto members = [&] (int g) { juce::Array<int> m; for (int k = 0; k < ts.size(); ++k) if (group[(size_t) k] == group[(size_t) g]) m.add (k); return m; };
+            int k = 0;
+            for (auto& pr : pairs)
+            {
+                if (group[(size_t) pr.a] == group[(size_t) pr.b] || used[(size_t) group[(size_t) pr.a]] || used[(size_t) group[(size_t) pr.b]]) continue;
+                used[(size_t) group[(size_t) pr.a]] = used[(size_t) group[(size_t) pr.b]] = true;
+                const double amt = amounts[f][juce::jmin (k, 2)];
+                ++k; ++doubles;
+                const juce::String why = juce::String ("a double-tracked ") + what[f] + " (it plays the same part as "
+                                         + ts[pr.b]["name"].toString() + " in a separate take): the two go to opposite sides, so the part sounds wide";
+                for (int m : members (pr.a)) pan (ts[m], -amt, why);
+                for (int m : members (pr.b)) pan (ts[m], amt, juce::String ("a double-tracked ") + what[f] + " (the other take of "
+                                                       + ts[pr.a]["name"].toString() + "): the two go to opposite sides, so the part sounds wide");
+            }
+            // what's left of this family: spread a little either side
+            int left = 0;
+            juce::Array<int> rest;
+            for (int i = 0; i < ts.size(); ++i) if (group[(size_t) i] == i && ! used[(size_t) i]) rest.add (i);
+            if (rest.size() >= 2)
+                for (int g : rest)
+                {
+                    const double v = (left++ % 2 == 0 ? -1.0 : 1.0) * (f == 2 ? 0.3 : 0.35);
+                    for (int m : members (g)) pan (ts[m], v, juce::String ("one of several ") + what[f] + " parts: spread a little to one side so they don't pile up in the centre");
+                }
+        }
+        if (panned > 0) found.add ("panned " + juce::String (panned) + " track" + (panned == 1 ? "" : "s")
+                                   + (doubles > 0 ? " (" + juce::String (doubles) + " double" + (doubles == 1 ? "" : "s") + " found)" : juce::String()));
     }
 
     void plan (int n)
@@ -733,62 +944,96 @@ private:
         }
         if (worst.isNotEmpty()) found.add ("tone: " + worst + " " + (worstD > 0 ? "+" : "") + juce::String (worstD, 1) + " dB vs the reference");
 
-        // 3. dynamics: a mix that swings about as much as the reference will once it's mastered
+        // 3. dynamics, in two parts. The compressors (on the tracks, and the mix glue on the master) even out how much
+        //    the loudness moves (the loudness range) until it's close to the reference's. They can't bring the peaks
+        //    in (their attack lets hits through), so the clippers do: on the drums, and lightly on the whole mix, until
+        //    the mix's peak-to-loudness is within about 3 dB of the reference's. Mastering then has little left to do.
         double dynErr = 0;
         {
-            const double target = refM.plr + masterMoreSquash;
-            const double d = mixM.plr - target;
             double push = (double) session.edit().state.getProperty (pushId, 0.0);
-            if (std::abs (d) >= 1.5)
+            double clipPush = (double) session.edit().state.getProperty (clipPushId, 0.0);
+            const double dL = mixM.lra - (refM.lra + 1.0);
+            if (std::abs (dL) >= 1.0)
             {
-                dynErr = std::abs (d) - 1.5;
-                push = juce::jlimit (-8.0, 8.0, push + 0.6 * d);
+                dynErr += std::abs (dL) - 1.0;
+                push = juce::jlimit (-6.0, 16.0, push + 0.8 * dL);
                 session.edit().state.setProperty (pushId, push, nullptr);
-                found.add ("dynamics: " + juce::String (std::abs (d), 1) + " dB " + (d > 0 ? "too much swing" : "too squashed"));
+                found.add ("loudness range " + juce::String (mixM.lra, 1) + " LU (the reference " + juce::String (refM.lra, 1) + ")");
+            }
+            const double dP = mixM.plr - (refM.plr + masterMoreSquash);
+            if (std::abs (dP) >= 1.0)
+            {
+                dynErr += std::abs (dP) - 1.0;
+                clipPush = juce::jlimit (0.0, 12.0, clipPush + 0.8 * dP);
+                session.edit().state.setProperty (clipPushId, clipPush, nullptr);
+                found.add ("peaks " + juce::String (std::abs (dP), 1) + " dB " + (dP > 0 ? "too high" : "too low") + " for their loudness");
             }
             for (auto& t : *heard.getArray())
             {
                 const auto role = t["role"].toString(), id = t["id"].toString();
-                if (! dynamicRole (role)) continue;
-                auto comp = fxOf (t, "compressor");
-                if (! comp.isObject() || fxLocked (id, comp)) continue;
-                const auto [anchor, base] = compAnchor (role);
-                const double thr = std::round ((push >= 0 ? anchor - juce::jmin (4.0, push / 2) : anchor + juce::jmin (4.0, -push / 2)) * 10.0) / 10.0;
-                const double ratio = std::round ((push >= 0 ? juce::jmin (6.0, base + juce::jmin (2.0, push / 3)) : juce::jmax (1.5, base - juce::jmin (2.0, -push / 3))) * 10.0) / 10.0;
-                if (std::abs ((double) comp["settings"]["threshold_db"] - thr) < 0.5 && std::abs ((double) comp["settings"]["ratio"] - ratio) < 0.25) continue;
-                steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", comp["id"] },
-                                  { "settings", obj ({ { "threshold_db", thr }, { "ratio", ratio } }) },
-                                  { "reason", t["name"].toString() + " reaches its compressor at about -18 dBFS (gain staged); " + juce::String (thr, 1) + " dB at "
-                                              + juce::String (ratio, 1) + ":1 " + (push >= 0 ? "evens out its peaks" : "gives back punch")
-                                              + " so the mix swings like the reference will after mastering" } }));
+                if (dynamicRole (role))
+                {
+                    auto comp = fxOf (t, "compressor");
+                    if (comp.isObject() && ! fxLocked (id, comp))
+                    {
+                        const auto [anchor, base] = compAnchor (role);
+                        const double thr = std::round ((push >= 0 ? anchor - juce::jmin (8.0, push / 2) : anchor + juce::jmin (4.0, -push / 2)) * 10.0) / 10.0;
+                        const double ratio = std::round ((push >= 0 ? juce::jmin (8.0, base + juce::jmin (4.0, push / 3)) : juce::jmax (1.5, base - juce::jmin (2.0, -push / 3))) * 10.0) / 10.0;
+                        if (std::abs ((double) comp["settings"]["threshold_db"] - thr) >= 0.5 || std::abs ((double) comp["settings"]["ratio"] - ratio) >= 0.25)
+                            steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", comp["id"] },
+                                              { "settings", obj ({ { "threshold_db", thr }, { "ratio", ratio } }) },
+                                              { "reason", t["name"].toString() + " reaches its compressor at about -18 dBFS (gain staged); " + juce::String (thr, 1) + " dB at "
+                                                          + juce::String (ratio, 1) + ":1 " + (push >= 0 ? "evens out how much it moves" : "gives back its movement")
+                                                          + ", so the mix's loudness moves about as much as the reference's" } }));
+                    }
+                }
+                auto clip = fxOf (t, "clipper");
+                if (clip.isObject() && ! fxLocked (id, clip))
+                {
+                    const double drive = std::round (juce::jlimit (0.0, 6.0, 1.5 + 0.5 * clipPush) * 10.0) / 10.0;
+                    if (std::abs ((double) clip["settings"]["drive_db"] - drive) >= 0.3)
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", clip["id"] }, { "settings", obj ({ { "drive_db", drive } }) },
+                                          { "reason", t["name"].toString() + "'s clipper shaves about " + juce::String (drive, 1)
+                                                      + " dB off the very tops of its hits (too short to hear), so the drums stop setting the mix's peaks" } }));
+                }
             }
+            const double into = mixM.lufs - session.masterVolumeDb();   // the mix's loudness on the master, before its level
+            if (auto* glue = mixGlue())
+                if (! fxLocked ("master", obj ({ { "id", glue->itemID.toString() } })))
+                {
+                    const double thr = std::round (juce::jlimit (-40.0, -3.0, into + 8.0 - 0.5 * juce::jmax (0.0, push)) * 10.0) / 10.0;
+                    const double ratio = std::round (juce::jlimit (2.0, 4.0, 2.0 + juce::jmax (0.0, push) / 6.0) * 10.0) / 10.0;
+                    if (std::abs (glue->stored (glue->indexOf ("threshold_db")) - thr) >= 0.5 || std::abs (glue->stored (glue->indexOf ("ratio")) - ratio) >= 0.25)
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", "master" }, { "effect", glue->itemID.toString() },
+                                          { "settings", obj ({ { "threshold_db", thr }, { "ratio", ratio } }) },
+                                          { "reason", "Mix glue: " + juce::String (ratio, 1) + ":1 from " + juce::String (thr, 1)
+                                                      + " dB, so the whole mix's loud and quiet parts sit a little closer together" } }));
+                }
+            // the mix clipper on the master: only once the drum clippers alone aren't enough
+            const double mixDrive = std::round (juce::jlimit (0.0, 3.0, 0.3 * (clipPush - 3.0)) * 10.0) / 10.0;
+            auto* mc = mixClipper();
+            if (mixDrive > 0.2 || mc != nullptr)
+                if (mc == nullptr || ! fxLocked ("master", obj ({ { "id", mc->itemID.toString() } })))
+                {
+                    const double ceil = std::round (juce::jlimit (-24.0, 0.0, mixM.truePeakDb - session.masterVolumeDb()) * 10.0) / 10.0;
+                    auto settings = obj ({ { "drive_db", mixDrive }, { "ceiling_db", ceil }, { "softness", 0.3 } });
+                    const juce::String why = "Mix clipper: shaves " + juce::String (mixDrive, 1) + " dB off the very tops of the whole mix's peaks "
+                                             "(whatever the drum clippers didn't catch), too short to hear";
+                    if (mc == nullptr)
+                    {
+                        int at = 0;
+                        if (auto* g = mixGlue()) at = session.masterChain().indexOf (g) + 2;   // just after the glue
+                        auto a = obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "clipper" }, { "settings", settings }, { "reason", why } });
+                        if (at > 0) a.getDynamicObject()->setProperty ("position", at);
+                        steps.add (a);
+                    }
+                    else if (std::abs (mc->stored (mc->indexOf ("drive_db")) - mixDrive) >= 0.3 || std::abs (mc->stored (mc->indexOf ("ceiling_db")) - ceil) >= 0.5)
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", "master" }, { "effect", mc->itemID.toString() }, { "settings", settings }, { "reason", why } }));
+                }
         }
 
-        // 4. pans, on the first pass: left/right pairs by name, double-tracked rhythm guitars apart
-        if (n == 1)
-        {
-            int panned = 0, gtr = 0;
-            for (auto& t : *heard.getArray())
-            {
-                const auto id = t["id"].toString(), role = t["role"].toString(), name = t["name"].toString();
-                if (panLocked (id) || std::abs ((double) t["pan"]) > 0.05) continue;
-                int side = sideOf (name);
-                double amount = role == "Overheads" || role == "Room" ? 1.0 : role.contains ("Guitar") ? 0.8 : 0.6;
-                if (side == 0 && role == "Rhythm Guitar")
-                {
-                    int rhythm = 0;
-                    for (auto& x : *heard.getArray()) if (x["role"].toString() == "Rhythm Guitar" && sideOf (x["name"].toString()) == 0) ++rhythm;
-                    if (rhythm >= 2) { side = (gtr % 2 == 0) ? -1 : 1; amount = gtr < 2 ? 0.8 : 0.6; ++gtr; }
-                }
-                if (side == 0) continue;
-                ++panned;
-                steps.add (obj ({ { "command", "set-track" }, { "track", id }, { "pan", side * amount },
-                                  { "reason", name + (sideOf (name) != 0 ? " is the " + juce::String (side < 0 ? "left" : "right") + " side of a pair"
-                                                                         : " is one of the double-tracked rhythm guitars") + ": panned "
-                                              + (side < 0 ? "left" : "right") + ", so the mix opens up and the centre stays clear for the vocal, kick, snare and bass" } }));
-            }
-            if (panned > 0) found.add ("panned " + juce::String (panned) + " track" + (panned == 1 ? "" : "s"));
-        }
+        // 4. pans, on the first pass: the drums from the drummer's seat, pairs by name, doubles found by listening
+        if (n == 1) planPans (heard, steps, found);
 
         const double score = toneErr + dynErr + balanceErr;
         summary.add ("Pass " + juce::String (n) + ": " + (found.isEmpty() ? juce::String ("close to the reference") : found.joinIntoString (", ")) + ".");
@@ -834,9 +1079,11 @@ private:
             if ((bool) fx->state[masteringId] && juce::String (fx->kind()) == kind) return fx;
         return nullptr;
     }
-    CDEffect* addMastering (const juce::String& kind, const juce::var& settings, const juce::String& why)
+    CDEffect* addMastering (const juce::String& kind, const juce::var& settings, const juce::String& why, int position = 0)
     {
-        auto r = control.run ("add-effect", obj ({ { "track", "master" }, { "type", kind }, { "settings", settings }, { "reason", why } }));
+        auto a = obj ({ { "track", "master" }, { "type", kind }, { "settings", settings }, { "reason", why } });
+        if (position > 0) a.getDynamicObject()->setProperty ("position", position);
+        auto r = control.run ("add-effect", a);
         const auto id = r["result"]["id"].toString();
         for (auto* fx : session.masterChain())
             if (fx->itemID.toString() == id) { fx->state.setProperty (masteringId, true, nullptr); return fx; }
@@ -872,9 +1119,18 @@ private:
                           "The mix comes into the mastering chain at the level it was finished at");
         if (std::abs (mixLevel) > 0.05)
             control.run ("set-master", obj ({ { "volume_db", 0.0 }, { "reason", "The master fader at 0 dB: the mastering chain sets the level now" } }));
-        for (auto* kind : { "eq", "compressor", "limiter" })
+        for (auto* kind : { "eq", "limiter" })
             if (auto* fx = masteringFx (kind)) if (! fx->isEnabled())
                 setMastering (fx, juce::var (new juce::DynamicObject()), "Back on for mastering");
+        // listen to the mix as it arrives: the clipper and the limiter's gain out of the way for that
+        if (auto* lim = masteringFx ("limiter"))
+            setMastering (lim, obj ({ { "gain_db", 0.0 } }), "The limiter's gain back to 0 while the mix is measured");
+        if (auto* c = masteringFx ("clipper"))
+            control.run ("set-effect", obj ({ { "track", "master" }, { "effect", c->itemID.toString() }, { "on", false }, { "reason", "Out of the way while the mix is measured" } }));
+        // an older master's own glue compressor: the mix glue does that job now
+        if (auto* c = masteringFx ("compressor")) if (c->isEnabled())
+            control.run ("set-effect", obj ({ { "track", "master" }, { "effect", c->itemID.toString() }, { "on", false },
+                                             { "reason", "The mix glue on the master does this job now; the clipper and limiter finish it" } }));
         fraction = 0.1;
         tasks.push_back ([this] { masterTone(); });
     }
@@ -898,12 +1154,23 @@ private:
         if (eq == nullptr) addMastering ("eq", settings, why);
         else if (low != 0 || lowMid != 0 || presence != 0 || air != 0) setMastering (eq, settings, why);
 
-        // glue: about 2 dB off the loudest moments, slow enough to keep the drums' punch
-        const double thr = juce::jlimit (-40.0, -6.0, std::round ((m.lufs + 8.0) * 10.0) / 10.0);
-        auto glue = obj ({ { "threshold_db", thr }, { "ratio", 2.0 }, { "attack_ms", 30 }, { "release_ms", 150 }, { "makeup_db", 0.0 } });
-        const juce::String gwhy = "Glue: 2:1 from " + juce::String (thr, 1) + " dB (8 dB above the mix's average loudness), a slow 30 ms attack so the drums keep their punch";
-        if (auto* c = masteringFx ("compressor")) setMastering (c, glue, gwhy);
-        else addMastering ("compressor", glue, gwhy);
+        // the clipper: shaves the very tops of the loudest peaks first, so the limiter has less to do
+        if (m.plr > refM.plr + masterMoreSquash + 2.0)
+            summary.add ("The mix reached mastering " + juce::String (m.plr - refM.plr - masterMoreSquash, 1)
+                         + " dB more dynamic than planned; the clipper and limiter make up the difference.");
+        const double need = masterLufs - m.lufs;   // how much louder the master has to get
+        const double drive = std::round (juce::jlimit (0.5, 3.0, 0.35 * need) * 10.0) / 10.0;
+        const double ceil = std::round (juce::jlimit (-24.0, -0.5, m.truePeakDb) * 10.0) / 10.0;
+        auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "softness", 0.6 }, { "output_db", 0.0 } });
+        const juce::String cwhy = "The clipper shaves " + juce::String (drive, 1) + " dB off the very tops of the loudest peaks (too short to hear), "
+                                  "so the limiter after it can bring the master up with less work";
+        if (auto* c = masteringFx ("clipper")) setMastering (c, clip, cwhy);
+        else
+        {
+            int at = 0;
+            if (auto* lim = masteringFx ("limiter")) at = session.masterChain().indexOf (lim) + 1;   // just before the limiter
+            addMastering ("clipper", clip, cwhy, at);
+        }
         if (masteringFx ("limiter") == nullptr)
             addMastering ("limiter", obj ({ { "gain_db", 0.0 }, { "ceiling_db", masterPeakDb - 0.3 }, { "release_ms", 100 } }),
                           "The limiter: the master's loudness, with no peak past the ceiling");
@@ -949,11 +1216,16 @@ private:
         masterFile = dir.getNonexistentChildFile (base + " - Master", ".wav", false);
         if (! session.renderMix (masterFile, 24)) throw CommandError ("the master couldn't be exported");
         auto* lim = masteringFx ("limiter");
-        summary.add ("Mastered to " + juce::String (m.lufs, 1) + " LUFS with the true peak at " + juce::String (m.truePeakDb, 1) + " dBFS (the limiter adds "
-                     + juce::String (lim != nullptr ? lim->stored (lim->indexOf ("gain_db")) : 0.0, 1) + " dB). Exported: " + masterFile.getFileName());
-        if (lim != nullptr && lim->stored (lim->indexOf ("gain_db")) > 12.0)
-            summary.add ("The mix is very dynamic, so the limiter works hard to get there. If the master sounds squashed, more compression "
-                         "in the mix (REFINE after turning up the compressors you want harder) lets the limiter do less.");
+        auto* clip = masteringFx ("clipper");
+        // how hard the limiter works at the loudest peaks: its gain, less the room between the clipper's ceiling and its own
+        const double peakIn = clip != nullptr ? clip->stored (clip->indexOf ("ceiling_db")) : -6.0;
+        const double gr = lim != nullptr ? juce::jmax (0.0, lim->stored (lim->indexOf ("gain_db")) - (lim->stored (lim->indexOf ("ceiling_db")) - peakIn)) : 0.0;
+        summary.add ("Mastered to " + juce::String (m.lufs, 1) + " LUFS with the true peak at " + juce::String (m.truePeakDb, 1) + " dBFS: the clipper shaves "
+                     + juce::String (clip != nullptr ? clip->stored (clip->indexOf ("drive_db")) : 0.0, 1) + " dB off the peaks and the limiter takes up to "
+                     + juce::String (gr, 1) + " dB off the loudest moments. Exported: " + masterFile.getFileName());
+        if (refM.plr - m.plr > 2.0)
+            summary.add ("The master swings less than the reference (peak-to-loudness " + juce::String (m.plr, 1) + " dB against "
+                         + juce::String (refM.plr, 1) + "): it may sound squashed. Check it against REF.");
         session.edit().state.setProperty (stageId, "mastered", nullptr);
         saveSnapshot();
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}

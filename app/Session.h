@@ -401,7 +401,8 @@ public:
     static CDEffect* addEffectIn (te::PluginList& list, te::Edit& edit, const juce::String& kind, int position, te::Plugin* before)
     {
         const EffectType* type = nullptr;
-        for (auto& et : effectTypes()) if (kind.equalsIgnoreCase (et.kind) || kind.equalsIgnoreCase (et.display)) type = &et;
+        const auto k = kind.equalsIgnoreCase ("rider") || kind.equalsIgnoreCase ("level rider") ? juce::String ("leveler") : kind;   // its old name
+        for (auto& et : effectTypes()) if (k.equalsIgnoreCase (et.kind) || k.equalsIgnoreCase (et.display)) type = &et;
         if (type == nullptr) return nullptr;
         auto existing = chainIn (list);
         int index;

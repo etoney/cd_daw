@@ -664,7 +664,7 @@ private:
     }
 };
 
-/** A level rider: rides the track's level toward a target, phrase by phrase, within a set range: quiet lines
+/** The leveler: rides the track's level toward a target, phrase by phrase, within a set range: quiet lines
     come up and loud ones come down, smoother than a compressor. Below the gate (breaths, silence) it holds. */
 class RiderEffect : public CDEffect
 {
@@ -674,7 +674,7 @@ public:
         { "range_db", "Range", 0, 12, 6, "dB" },
         { "speed_ms", "Speed", 50, 2000, 300, "ms", 300 },
         { "gate_db", "Gate", -70, -20, -45, "dB" } }, 1.0f) {}
-    CDD_EFFECT (RiderEffect, "cdRider", "Level Rider", "rider")
+    CDD_EFFECT (RiderEffect, "cdRider", "Leveler", "leveler")
     std::atomic<float> rideDb { 0.0f };
 private:
     double ms = 0; float gDb = 0;
@@ -1252,6 +1252,56 @@ private:
 //==============================================================================
 /** Every effect type: what Claude asks for, what the menu shows, and its session type name. */
 //==============================================================================
+/** A clipper: shaves off the tops of the loudest peaks (drum hits, the odd spike) so the rest can be louder.
+    drive_db pushes the sound into the ceiling; softness rounds the corner (0 hard, 1 soft). Works at 4x the
+    sample rate, so the shaved tops don't fold back as harshness. */
+class ClipperEffect : public CDEffect
+{
+public:
+    explicit ClipperEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "drive_db", "Drive", 0, 24, 0, "dB" },
+        { "ceiling_db", "Ceiling", -24, 0, -1, "dB" },
+        { "softness", "Softness", 0, 1, 0.5f, "" },
+        { "output_db", "Output", -24, 12, 0, "dB" } }, 1.0f) {}
+    CDD_EFFECT (ClipperEffect, "cdClipper", "Clipper", "clipper")
+    int latencySamples() const override { return lat; }
+private:
+    std::unique_ptr<juce::dsp::Oversampling<float>> os;
+    int lat = 0;
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        os = std::make_unique<juce::dsp::Oversampling<float>> (2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+        os->initProcessing ((size_t) s.maximumBlockSize);
+        lat = (int) std::lround (os->getLatencyInSamples());
+    }
+    void resetState() override { if (os) os->reset(); }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        if (os == nullptr) return;
+        const float drive = juce::Decibels::decibelsToGain (p ("drive_db")), ceil = juce::Decibels::decibelsToGain (p ("ceiling_db"));
+        const float out = juce::Decibels::decibelsToGain (p ("output_db")), soft = juce::jlimit (0.0f, 1.0f, p ("softness"));
+        const float knee = 1.0f - 0.5f * soft;   // below this (in ceilings) the sound passes untouched
+        auto up = os->processSamplesUp (blk);
+        for (size_t c = 0; c < up.getNumChannels(); ++c)
+        {
+            auto* d = up.getChannelPointer (c);
+            for (size_t i = 0; i < up.getNumSamples(); ++i)
+            {
+                const float u = d[i] * drive / ceil, a = std::abs (u);
+                float y = a;
+                if (a > knee)   // a smooth curve from the knee up to the ceiling, flat above it
+                {
+                    const float w = 1.0f - knee;
+                    y = w <= 1.0e-6f ? 1.0f : knee + w * std::tanh ((a - knee) / w);
+                }
+                d[i] = std::copysign (juce::jmin (y, 1.0f), u) * ceil * out;
+            }
+        }
+        os->processSamplesDown (blk);
+    }
+};
+
+//==============================================================================
 /** The last thing on a master: brings the level up (gain) and never lets a peak past the ceiling.
     Looks ahead 5 ms, so the gain comes down smoothly before each peak instead of clipping it. */
 class LimiterEffect : public CDEffect
@@ -1345,10 +1395,10 @@ inline const std::vector<EffectType>& effectTypes()
         { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
         { "phase", "Phase", PhaseEffect::xmlTypeName },
         { "width", "Stereo Width", WidthEffect::xmlTypeName },
-        { "rider", "Level Rider", RiderEffect::xmlTypeName },
+        { "leveler", "Leveler", RiderEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
-        { "limiter", "Limiter", LimiterEffect::xmlTypeName } };
+        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Clipper", ClipperEffect::xmlTypeName } };
     return t;
 }
 
@@ -1376,6 +1426,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<DenoiseEffect>();
     pm.createBuiltInType<ResonanceEffect>();
     pm.createBuiltInType<LimiterEffect>();
+    pm.createBuiltInType<ClipperEffect>();
 }
 
 //==============================================================================

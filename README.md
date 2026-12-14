@@ -33,7 +33,7 @@ programs and keep their own terms.
   shelves and four mid bands), compressor, gate, saturation, reverb, delay, chorus, flanger, phaser, **dynamic EQ**,
   **ducker**, **de-esser**, **resonance suppressor**, **transient shaper** (attack and sustain), **multiband
   compressor** (lows, mids and highs each held separately), **phase** (polarity flip and a fine delay), **stereo
-  width** (with the low end kept mono below a frequency), **level rider** (quiet lines up, loud ones down, toward a
+  width** (with the low end kept mono below a frequency), **leveler** (quiet lines up, loud ones down, toward a
   target) or **noise removal** (mains hum notched out, and the steady hiss under the playing turned down; it learns
   the noise by itself). The de-esser turns down "s" sounds only while they happen (LISTEN plays what it
   takes out); the resonance suppressor finds narrow peaks that ring out and cuts them only while they stick out. A dynamic EQ or ducker

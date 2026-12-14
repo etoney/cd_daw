@@ -33,7 +33,7 @@ where the user keeps or rejects each one): move or nudge clips to line them up, 
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
 gate, saturation, reverb, delay, chorus, flanger, phaser, dynamic EQ, ducker,
 de-esser, resonance suppressor, transient shaper, multiband compressor, phase, stereo
-width, level rider, noise removal; daw_effect_types lists their settings). The EQ has
+width, leveler, noise removal, clipper, limiter; daw_effect_types lists their settings). The EQ has
 high/low-pass, low/high shelves and four mid bands. The master has its own chain
 (track "master" in daw_edit: glue compression, width with mono_below_hz for the low end);
 set-master sets its level. Every mix ends at -6 dBFS true peak (headroom for a mastering
@@ -55,7 +55,9 @@ everything is on the tracks. To mix toward a reference: daw_references (add the
 song), daw_fill_chains (plan; show it and ask; then apply), daw_render compare=true,
 and run daw_fill_chains again to refine. daw_versions keeps takes to compare.
 Crucible also mixes on its own (its MIX, REFINE and MASTER buttons; daw_stage presses
-them): MIX runs every step and pass with no approvals and ends at -6 dBFS; the user then
+them): MIX runs every step and pass with no approvals and ends at -6 dBFS (the drums panned from
+the drummer's seat, doubles found by listening and panned apart; compressors even out the
+loudness range, clippers on the drums and the mix bring the peaks in, so mastering has little to do); the user then
 makes their own changes; REFINE keeps those exactly as they are and fits the rest of the
 mix around them; MASTER adds the mastering chain (-9 LUFS, true peak -1 dBFS) and exports
 the master. When the user asks Crucible to mix, use daw_stage rather than daw_fill_chains.
