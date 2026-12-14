@@ -62,6 +62,7 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
   and find the song's tempo so the grid lines up with it.
 
 ### Also planned
+- A mastering page: MASTER opens its own page built for mastering, with the meters and graphs mastering needs (loudness over time, short-term and integrated LUFS, true peak, loudness range and PLR, gain reduction, spectrum against the reference, stereo correlation and width) and one or more export targets to tick (for example Spotify, Apple Music, YouTube, CD, loud rock -9 LUFS). Each target gets its own file, with the target added to the file name ("Skin to Skin - Master - Spotify.wav").
 - Platform exports: one click to the right loudness for Spotify, YouTube and Apple Music, checked against distortion (true peak).
 - Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
 - A tuner built in.

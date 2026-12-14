@@ -71,6 +71,7 @@ endif()
 # the app
 juce_add_gui_app(Crucible
     PRODUCT_NAME "CDMC Crucible"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/app/assets/crucible-icon.png"
     COMPANY_NAME "Castle Danger Music Company"
     BUNDLE_ID com.castledanger.crucible
     DOCUMENT_EXTENSIONS crucible cdsession
