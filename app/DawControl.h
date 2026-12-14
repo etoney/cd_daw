@@ -332,7 +332,7 @@ public:
                            { "clips", cl } }));
         }
         auto& tp = session.transport();
-        return obj ({ { "app", appName }, { "version", CD_DAW_VERSION },
+        return obj ({ { "app", appName }, { "version", CD_DAW_VERSION }, { "build", CD_DAW_BUILD },
                       { "file", session.file().getFullPathName() }, { "project", session.projectFolder().getFullPathName() }, { "saved", ! session.edit().hasChangedSinceSaved() },
                       { "length", round3 (session.length().inSeconds()) },
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },

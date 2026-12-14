@@ -859,6 +859,8 @@ public:
         loopBtn.onClick = [this] { toggleLoop(); };
         stopBtn.setTooltip ("Stop");
         loopBtn.setTooltip ("Loop (L). Drag along the top of the ruler to set where.");
+        addChildComponent (updateLamp);
+        updateLamp.onShown = [this] { repaint (logoArea); };
         stageBar.onVersions = [this] { showVersions(); };
         stageBar.onExport = [this] { exportMix(); };
         meters.statusText = [this] { return footerStatus(); };
@@ -957,7 +959,7 @@ public:
             const float h = juce::jmin (34.0f, lr.getHeight() - 14.0f), w = h * (float) logo.getWidth() / (float) logo.getHeight();
             g.setOpacity (1.0f);
             g.drawImage (logo, juce::Rectangle<float> (lr.getX(), lr.getY(), juce::jmin (w, lr.getWidth()), h), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yTop);
-            g.setFont (neo::caps (7.5f)); g.setColour (neo::textFaint);
+            g.setFont (neo::caps (7.5f)); g.setColour (updateLamp.isVisible() ? juce::Colours::transparentBlack : neo::textFaint);
             g.drawText ("BY CASTLE DANGER MUSIC COMPANY", logoArea.withTrimmedTop ((int) h + 3).withTrimmedLeft (2), juce::Justification::topLeft, true);
         }
 
@@ -1048,6 +1050,7 @@ public:
         auto centred = [cy] (juce::Rectangle<int> a, int h) { return a.withHeight (h).withY (cy - h / 2); };
 
         logoArea = top.removeFromLeft (juce::jmin (200, juce::jmax (120, top.getWidth() - 1140)));
+        updateLamp.setBounds (logoArea.getX(), logoArea.getY() + 35, juce::jmin (logoArea.getWidth(), 150), 16);   // over the byline
         top.removeFromLeft (12);
         aiArea = centred (top.removeFromRight (148), 50);
         top.removeFromRight (10);
@@ -1189,6 +1192,7 @@ public:
 
     // for the tests and the snapshot
     SidePanel& getSide() { return side; }
+    UpdateLamp& getUpdateLamp() { return updateLamp; }
     Session& getSession() { return session; }
     View& getView() { return view; }
     void selectTrack (te::AudioTrack* t)
@@ -1478,6 +1482,7 @@ private:
         if (auto* dev = dm.deviceManager.getCurrentAudioDevice())
             fmt << "  /  " << dev->getCurrentBitDepth() << "-bit  /  " << dev->getName();
         const bool saved = ! session.edit().hasChangedSinceSaved() && session.file() != juce::File();
+        fmt << "  /  v" << CD_DAW_VERSION << " build " << CD_DAW_BUILD;
         return fmt + "\n" + sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String())
              + (saved ? "  -  all changes saved" : "  -  unsaved changes (click to save)");
     }
@@ -1679,6 +1684,7 @@ private:
     IconButton toStartBtn { "Back to the start", IconButton::toStart }, stopBtn { "Stop", IconButton::stop },
                playBtn { "Play", IconButton::play }, loopBtn { "Loop", IconButton::loop };
     juce::Image logo;
+    UpdateLamp updateLamp;
     juce::Rectangle<int> clockArea, aiArea, logoArea, sigArea, tempoArea, keyArea, meterArea, hoverArea;
     std::unique_ptr<TempoKeyJob> tkJob;
     juce::String tkSignature;

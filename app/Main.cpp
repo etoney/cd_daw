@@ -42,7 +42,7 @@ private:
     struct Window : public juce::DocumentWindow
     {
         Window (tracktion::Engine& e, cdd::Session& s)
-            : DocumentWindow (cdd::appName, neo::bg, DocumentWindow::allButtons)
+            : DocumentWindow (cdd::appName + juce::String (" (build ") + CD_DAW_BUILD + ")", neo::bg, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new cdd::CrucibleRoot<cdd::DawView> (e, s), false);

@@ -2,6 +2,7 @@
 // Pieces of Crucible's header and track headers: the transport's icon buttons, the LCD readouts, the L/R meter and
 // the little pictures for each kind of track.
 #include "NeonTheme.h"
+#include "CDUpdate.h"
 
 namespace cdd
 {
@@ -78,6 +79,69 @@ public:
     }
 private:
     Icon icon;
+};
+
+/** The update lamp, in Crucible's look: hidden until castledangermusic.com lists a newer build; click it for the
+    download page. The check itself is the one every Castle Danger plugin shares (CDUpdate.h, once a day). */
+class UpdateLamp : public juce::Component, private juce::Timer
+{
+public:
+    static juce::String currentVersion()
+    {
+        const juce::String build (CD_DAW_BUILD);
+        return build.containsOnly ("0123456789") && build.isNotEmpty() ? juce::String (CD_DAW_VERSION) + "." + build : juce::String();
+    }
+    UpdateLamp()
+    {
+        setVisible (false);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        const auto current = currentVersion();
+        if (current.isEmpty()) return;   // a build of your own (and the tests): nothing to compare, the site isn't asked
+        checker = cdupdate::Checker::get();
+        juce::Component::SafePointer<UpdateLamp> safe (this);
+        checker->whenReady ([safe, current] (const juce::var& m)
+        {
+            if (safe != nullptr) safe->show (cdupdate::evaluate (m, "crucible", current, "https://castledangermusic.com/project/crucible/"));
+        });
+    }
+    void showForTesting (const juce::String& v) { show ({ v, "https://castledangermusic.com/project/crucible/" }); }
+    const cdupdate::Result& getResult() const { return result; }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        const float pulse = 0.5f + 0.5f * std::sin (phase), glow = hover ? 1.0f : 0.55f + 0.45f * pulse;
+        g.setColour (juce::Colour (0xff1a0c0d)); g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+        g.setColour (neo::red.withAlpha (hover ? 0.95f : 0.5f + 0.3f * pulse)); g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.0f);
+        const float d = r.getHeight() - 6.0f;
+        neo::drawLamp (g, { r.getX() + 4.0f + d * 0.5f, r.getCentreY() }, d * 0.5f, neo::teal.withAlpha (0.4f + 0.6f * glow), true);
+        auto build = result.latest.fromLastOccurrenceOf (".", false, false);
+        g.setFont (neo::caps (7.5f)); g.setColour (neo::text.withAlpha (hover ? 1.0f : 0.9f));
+        g.drawText ("UPDATE: BUILD " + build + "  >", r.withTrimmedLeft (d + 10.0f).toNearestInt(), juce::Justification::centredLeft, true);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hover = false; repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (result.available() && getLocalBounds().contains (e.getPosition())) juce::URL (result.url).launchInDefaultBrowser();
+    }
+    std::function<void()> onShown;
+private:
+    void show (const cdupdate::Result& r)
+    {
+        result = r;
+        setVisible (r.available());
+        setTooltip (r.available() ? "Build " + r.latest.fromLastOccurrenceOf (".", false, false) + " is on castledangermusic.com: click for the download page" : juce::String());
+        if (r.available()) startTimerHz (20); else stopTimer();
+        if (onShown) onShown();
+        repaint();
+    }
+    void setTooltip (const juce::String& t) { setHelpText (t); setTitle (t); }
+    void timerCallback() override { phase += 0.16f; repaint(); }
+    std::shared_ptr<cdupdate::Checker> checker;
+    cdupdate::Result result;
+    float phase = 0;
+    bool hover = false;
 };
 
 namespace ui

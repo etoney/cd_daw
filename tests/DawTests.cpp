@@ -1469,6 +1469,13 @@ int main (int argc, char** argv)
                && cdd::AutoMix::isDoubleTake ("46_WhispersDT2") && ! cdd::AutoMix::isDoubleTake ("44_Whispers") && ! cdd::AutoMix::isDoubleTake ("23_BassDI"),
                "double tracks are found by name (LeadVox2, LeadVox2DT1, LeadVox2DT2)");
         check (cdd::guessRole ("09_Ride") == "Overheads" && cdd::guessRole ("45_WhispersDT1") == "Backing Vocal", "a ride is a cymbal; whispers are backing vocals");
+        {   // the update lamp: the site lists Crucible by version.build
+            auto manifest = juce::JSON::parse (R"({ "schema": 1, "plugins": { "crucible": { "name": "CDMC Crucible", "version": "0.1.0.20",
+                                                    "url": "https://castledangermusic.com/project/crucible/" } } })");
+            check (cdupdate::evaluate (manifest, "crucible", "0.1.0.19", "").available() && ! cdupdate::evaluate (manifest, "crucible", "0.1.0.20", "").available()
+                   && ! cdupdate::evaluate (manifest, "crucible", "0.1.0.21", "").available(), "update lamp: a newer build on the site lights it, the same or older doesn't");
+            check (cdd::UpdateLamp::currentVersion().isEmpty() == (juce::String (CD_DAW_BUILD) == "dev"), "update lamp: a local build doesn't ask the site");
+        }
         int t = -1; bool m = false;
         check (cdd::tempokey::parseKey ("F#m", t, m) && t == 6 && m, "keys read back: F#m");
         check (cdd::tempokey::parseKey ("Bb", t, m) && t == 10 && ! m, "keys read back: Bb");
@@ -1501,6 +1508,7 @@ int main (int argc, char** argv)
             if (shots != juce::File())
             {
                 s.setLoop (4.0, 12.0);
+                v.getUpdateLamp().showForTesting ("0.1.0.20");
                 v.getView().pps = 1010.0 / s.length().inSeconds();
                 v.resized();
                 auto img = v.createComponentSnapshot (v.getLocalBounds());

@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(CD_DAW VERSION 0.1.0)
+set(CD_DAW_BUILD "dev" CACHE STRING "The build number (CI's run number), shown in the app")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,7 +42,8 @@ set(DAW_DEFS
     JUCE_WEB_BROWSER=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
     TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
-    "CD_DAW_VERSION=\"${PROJECT_VERSION}\"")
+    "CD_DAW_VERSION=\"${PROJECT_VERSION}\""
+    "CD_DAW_BUILD=\"${CD_DAW_BUILD}\"")
 set(DAW_LIBS
     tracktion::tracktion_core tracktion::tracktion_engine tracktion::tracktion_graph
     juce::juce_audio_devices juce::juce_audio_processors juce::juce_audio_utils
@@ -59,6 +61,13 @@ juce_add_binary_data(CrucibleAssets HEADER_NAME CrucibleAssets.h NAMESPACE Cruci
 set_target_properties(CrucibleAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
 list(APPEND DAW_LIBS CrucibleAssets)
 
+# each build its own bundle version (0.1.0.19), so the installer and the Finder can tell builds apart
+if(CD_DAW_BUILD MATCHES "^[0-9]+$")
+    set(CD_DAW_BUILD_VERSION "${PROJECT_VERSION}.${CD_DAW_BUILD}")
+else()
+    set(CD_DAW_BUILD_VERSION "${PROJECT_VERSION}")
+endif()
+
 # the app
 juce_add_gui_app(Crucible
     PRODUCT_NAME "CDMC Crucible"
@@ -66,6 +75,7 @@ juce_add_gui_app(Crucible
     BUNDLE_ID com.castledanger.crucible
     DOCUMENT_EXTENSIONS crucible cdsession
     VERSION ${PROJECT_VERSION}
+    BUILD_VERSION ${CD_DAW_BUILD_VERSION}
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Recording"
     NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE
