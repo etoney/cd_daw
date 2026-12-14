@@ -237,6 +237,9 @@ private:
     void showMenu()
     {
         juce::PopupMenu m;
+        m.addItem (4, "Highlight part of it... (Cmd/Ctrl-drag across it)");
+        m.addItem (5, "Highlight the whole clip (for effects, a section, a note)");
+        m.addSeparator();
         m.addItem (1, "Start at 0:00");
         m.addItem (2, "Start at the playhead");
         m.addSeparator();
@@ -248,6 +251,22 @@ private:
             if (r == 1) safe->nudge (0.0);
             if (r == 2) safe->nudge (safe->session.transport().getPosition().inSeconds());
             if (r == 3) safe->deleteClip();
+            if (r == 5)
+            {   // the clip's span on its track, and the menu for it at once
+                auto* at = dynamic_cast<te::AudioTrack*> (safe->clip->getClipTrack());
+                const auto pos = safe->clip->getPosition();
+                safe->view.hlTrack = at;
+                safe->view.hlStart = pos.getStart().inSeconds();
+                safe->view.hlEnd = pos.getEnd().inSeconds();
+                if (auto* p = safe->getParentComponent()) p->repaint();
+                if (safe->view.onHighlightMenu) safe->view.onHighlightMenu (at, safe->view.hlStart, safe->view.hlEnd);
+            }
+            if (r == 4)
+            {
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Highlight part of a track",
+                        "Hold Cmd (Ctrl on Windows) and drag across the track over the part you want: a white box marks it. "
+                        "Then right-click inside the box for an effect on just that part, a song section, a note for Claude, or a loop.");
+            }
         });
     }
     void timerCallback() override
@@ -796,6 +815,12 @@ public:
         {
             auto strip = juce::Rectangle<int> (0, timeBottom() + 1, getWidth(), secH - 2);
             g.setColour (juce::Colour (0xff0b0b0c)); g.fillRect (strip);
+            if (session.sections().isEmpty() && ! dragRange)
+            {   // empty: say what it's for
+                g.setFont (neo::caps (8.0f)); g.setColour (neo::textFaint);
+                g.drawText ("SONG SECTIONS: DRAG HERE TO MARK A VERSE, CHORUS... (OR CMD/CTRL-DRAG OVER A TRACK, THEN RIGHT-CLICK)",
+                            strip.reduced (8, 0), juce::Justification::centredLeft, true);
+            }
             for (auto sec : session.sections())
             {
                 const int x1 = view.x ((double) sec["start"]), x2 = view.x ((double) sec["end"]);
