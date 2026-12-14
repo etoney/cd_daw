@@ -54,7 +54,9 @@ public:
     StageBar (Session& s, AutoMix& a) : session (s), autoMix (a)
     {
         for (auto* b : { &mixBtn, &turnTab, &refineBtn, &masterBtn }) addAndMakeVisible (*b);
-        for (auto* b : { &reviewBtn, &reportBtn, &versionsBtn, &exportBtn }) addAndMakeVisible (*b);
+        for (auto* b : { &reviewBtn, &reportBtn, &versionsBtn, &saveBtn, &exportBtn }) addAndMakeVisible (*b);
+        saveBtn.setTooltip ("Save the session (Cmd/Ctrl+S). A new session asks where.");
+        saveBtn.onClick = [this] { if (onSave) onSave(); };
         reviewBtn.setTooltip ("Ask Claude to review the mix (before MIX: the setup; after MIX: what stands out against the reference; "
                               "after MASTER: the master). Claude's findings show in CLAUDE'S CHANGES.");
         reviewBtn.onClick = [this] { if (onReview) onReview(); };
@@ -79,7 +81,7 @@ public:
     }
 
     std::function<void (const juce::String&)> onStarted;
-    std::function<void()> onVersions, onExport, onReview;
+    std::function<void()> onVersions, onExport, onReview, onSave;
 
     void paint (juce::Graphics& g) override
     {
@@ -136,6 +138,7 @@ public:
         masterBtn.setBounds (take (112));
         r.removeFromLeft (14);
         exportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
+        saveBtn.setBounds (r.removeFromRight (64)); r.removeFromRight (6);
         versionsBtn.setBounds (r.removeFromRight (86)); r.removeFromRight (6);
         reportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
         reviewBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (12);
@@ -154,6 +157,9 @@ public:
         masterBtn.setEnabled (! running && any && st != "stems");
         reportBtn.setEnabled (! autoMix.report().isEmpty());
         exportBtn.setEnabled (any);
+        const bool unsaved = session.edit().hasChangedSinceSaved() || session.file() == juce::File();
+        saveBtn.getProperties().set ("lit", any && unsaved);   // lit while there's something to save
+        saveBtn.getProperties().set ("accent", (juce::int64) neo::amber.getARGB());
         reviewBtn.setEnabled (! running && any);
         mixBtn.label = running && doingKind == "mix" ? "MIXING" : "MIX";
         refineBtn.label = running && doingKind == "refine" ? "REFINING" : "REFINE";
@@ -184,7 +190,7 @@ private:
     Session& session;
     AutoMix& autoMix;
     FlowTab mixBtn { "MIX", 1 }, turnTab { "YOUR TURN", 2 }, refineBtn { "REFINE", 3 }, masterBtn { "MASTER", 4 };
-    juce::TextButton reviewBtn { "REVIEW" }, reportBtn { "REPORT" }, versionsBtn { "VERSIONS" }, exportBtn { "EXPORT" };
+    juce::TextButton reviewBtn { "REVIEW" }, reportBtn { "REPORT" }, versionsBtn { "VERSIONS" }, saveBtn { "SAVE" }, exportBtn { "EXPORT" };
     juce::Rectangle<int> arrow1, arrow2, arrow3, statusArea;
     juce::String doingKind;
     bool refined = false;   // REFINE has run since the last MIX (kept in the session)

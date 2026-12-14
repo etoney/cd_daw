@@ -1258,6 +1258,96 @@ private:
 };
 
 //==============================================================================
+/** While MIX, REFINE or MASTER works: a see-through window over everything, with what it's doing, a moving
+    picture and STOP. Stopping leaves what's done so far, so the user can change something before going on. */
+class WorkingOverlay : public juce::Component, private juce::Timer
+{
+public:
+    explicit WorkingOverlay (AutoMix& a) : autoMix (a)
+    {
+        addAndMakeVisible (stopBtn);
+        stopBtn.getProperties().set ("primary", true);
+        stopBtn.setTooltip ("Stop here: nothing more is done (what's done stays, and undo takes it back). "
+                            "Make your changes, then REFINE (or MASTER) to carry on.");
+        stopBtn.onClick = [this] { autoMix.stop(); if (onStopped) onStopped(); };
+        setInterceptsMouseClicks (true, true);
+        setWantsKeyboardFocus (true);
+    }
+    std::function<void()> onStopped;
+    void showNow (bool on)
+    {
+        if (on == isVisible()) return;
+        setVisible (on);
+        if (on) { toFront (true); startTimerHz (30); } else stopTimer();
+    }
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.58f));
+        auto card = cardArea().toFloat();
+        juce::Path p; p.addRoundedRectangle (card, 14.0f);
+        juce::DropShadow (juce::Colours::black.withAlpha (0.8f), 30, {}).drawForPath (g, p);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xf01c1c20), card.getX(), card.getY(), juce::Colour (0xf00e0e10), card.getX(), card.getBottom(), false));
+        g.fillPath (p);
+        g.setColour (neo::red.withAlpha (0.6f)); g.strokePath (p, juce::PathStrokeType (1.2f));
+
+        // the moving picture: a turning red ring round a living waveform
+        auto ring = card.withHeight (150.0f).withSizeKeepingCentre (120.0f, 120.0f).translated (0, 18.0f);
+        const auto c = ring.getCentre();
+        const float rad = ring.getWidth() * 0.5f;
+        g.setColour (juce::Colour (0xff26262b)); g.drawEllipse (ring.reduced (4.0f), 5.0f);
+        juce::Path arc;
+        const float a0 = phase * 2.4f;
+        arc.addCentredArc (c.x, c.y, rad - 4.0f, rad - 4.0f, 0.0f, a0, a0 + juce::MathConstants<float>::pi * 1.2f, true);
+        juce::DropShadow (neo::red.withAlpha (0.8f), 10, {}).drawForPath (g, arc);
+        g.setColour (neo::teal); g.strokePath (arc, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        for (int i = 0; i < 9; ++i)
+        {
+            const float x = c.x - 40.0f + i * 10.0f;
+            const float h = 8.0f + 26.0f * std::abs (std::sin (phase * 3.0f + i * 0.7f)) * (1.0f - std::abs (i - 4) / 6.0f);
+            g.setColour (neo::red.withAlpha (0.55f + 0.45f * (h / 34.0f)));
+            g.fillRoundedRectangle (x - 3.0f, c.y - h * 0.5f, 6.0f, h, 3.0f);
+        }
+
+        auto text = card.withTrimmedTop (170.0f).reduced (28.0f, 0).toNearestInt();
+        const auto kind = autoMix.kind();
+        g.setFont (neo::caps (20.0f)); g.setColour (neo::text);
+        g.drawText (kind == "refine" ? "REFINING" : kind == "master" ? "MASTERING" : "MIXING", text.removeFromTop (30), juce::Justification::centred);
+        g.setFont (neo::caps (9.5f)); g.setColour (neo::textFaint);
+        const int pass = autoMix.passNow();
+        g.drawText (kind == "master" ? juce::String ("LOUDNESS, TONE, PEAKS") : pass > 0 ? "PASS " + juce::String (pass) + " OF UP TO 6" : juce::String ("GETTING READY"),
+                    text.removeFromTop (18), juce::Justification::centred);
+        text.removeFromTop (8);
+        g.setFont (neo::font (13.0f)); g.setColour (neo::textDim);
+        g.drawFittedText (autoMix.doing(), text.removeFromTop (36), juce::Justification::centred, 2);
+        text.removeFromTop (8);
+        auto bar = text.removeFromTop (8).toFloat();
+        g.setColour (juce::Colour (0xff26262b)); g.fillRoundedRectangle (bar, 4.0f);
+        g.setColour (neo::red); g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * (float) juce::jlimit (0.0, 1.0, autoMix.progress())), 4.0f);
+        text.removeFromTop (6);
+        g.setFont (neo::font (11.0f)); g.setColour (neo::textFaint);
+        g.drawFittedText ("STOP halts it after the step it's on. What's done stays (undo takes it back); change anything, then "
+                          + juce::String (kind == "master" ? "MASTER again." : "REFINE to carry on: it keeps your changes."),
+                          text.removeFromTop (32), juce::Justification::centred, 2);
+    }
+    void resized() override
+    {
+        auto card = cardArea();
+        stopBtn.setBounds (card.removeFromBottom (64).withSizeKeepingCentre (150, 36));
+    }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::escapeKey) { stopBtn.triggerClick(); return true; }
+        return true;   // nothing else while it works
+    }
+private:
+    AutoMix& autoMix;
+    juce::TextButton stopBtn { "STOP" };
+    float phase = 0;
+    juce::Rectangle<int> cardArea() const { return getLocalBounds().withSizeKeepingCentre (440, 440); }
+    void timerCallback() override { phase += 0.06f; repaint (cardArea()); }
+};
+
+//==============================================================================
 /** A button that's on only while it's held down. */
 class HoldButton : public juce::TextButton
 {
@@ -1289,7 +1379,7 @@ public:
         session.onEditAboutToChange = [this] { autoMix.cancel(); detach(); };
         addAndMakeVisible (stageBar);
         control.onStage = [this] (const juce::String& c, const juce::var& a) { return autoMix.command (c, a); };
-        autoMix.onProgress = [this] { needsRefresh = true; stageBar.refresh(); };
+        autoMix.onProgress = [this] { needsRefresh = true; stageBar.refresh(); if (working.isVisible()) working.repaint(); };
 
         for (auto* b : std::initializer_list<juce::Button*> { &audioBtn, &toStartBtn, &stopBtn, &playBtn, &loopBtn, &snapBtn, &addBtn })
             addAndMakeVisible (*b);
@@ -1303,6 +1393,10 @@ public:
         stageBar.onVersions = [this] { showVersions(); };
         stageBar.onExport = [this] { exportMix(); };
         stageBar.onReview = [this] { askForReview(); };
+        stageBar.onSave = [this] { saveSession (false); };
+        stageBar.onStarted = [this] (const juce::String&) { working.showNow (true); };
+        addChildComponent (working);
+        working.onStopped = [this] { working.showNow (false); needsRefresh = true; stageBar.refresh(); repaintAll(); };
         meters.statusText = [this] { return footerStatus(); };
         meters.onStatusClick = [this] { saveSession (false); };
         audioBtn.onClick = [this] { showAudioSettings(); };
@@ -1502,6 +1596,7 @@ public:
         auto r = getLocalBounds();
         auto top = r.removeFromTop (headerH).reduced (14, 9);
         stageBar.setBounds (r.removeFromTop (StageBar::height));
+        working.setBounds (getLocalBounds());
         const int cy = top.getCentreY();
         auto centred = [cy] (juce::Rectangle<int> a, int h) { return a.withHeight (h).withY (cy - h / 2); };
 
@@ -1750,6 +1845,7 @@ private:
         const bool ai = aiNearby && aiNearby();
         if (ai != aiShown) { aiShown = ai; repaint(); }
         if (beforeDirty) { beforeDirty = false; refPlayer.sessionChanged (session); }   // remade only if the clips changed
+        working.showNow (autoMix.isRunning());   // also when Claude started it
         refPlayer.follow (session.transport().isPlaying(), session.transport().getPosition().inSeconds());
         if (heldWhich == ReferencePlayer::before && refPlayer.hearing() == ReferencePlayer::live && refPlayer.beforeReady())
             refPlayer.hold (ReferencePlayer::before);   // it was still being made when you pressed
@@ -2366,6 +2462,7 @@ private:
     ChainPanel& chainPanel = side.getChain();
     ReferenceLane refLane { session, view, refPlayer };
     MeterBar meters { refPlayer.output() };
+    WorkingOverlay working { autoMix };
     juce::Viewport viewport;
     juce::ScrollBar hbar { false };
     juce::Slider zoom;

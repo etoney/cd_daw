@@ -1594,6 +1594,17 @@ int main (int argc, char** argv)
                    && std::abs (cdd::Session::volumeDb (byName ("Snare")) - 0.0) < 0.01, "moving one picked track's level moves the others by as much");
             area.pick (byName ("Kick"), {});
             check (v.getView().selection.size() == 1, "a plain click picks just one again");
+            // STOP on the working window: MIX stops after the step it's on; stopped in its passes, it counts as mixed
+            auto& am = v.getAutoMix();
+            am.start ("mix");
+            for (int i = 0; i < 1200 && am.isRunning() && am.passNow() < 1; ++i) pump (50);
+            check (am.isRunning() && am.passNow() >= 1, "MIX runs in steps (pass " + juce::String (am.passNow()) + ")");
+            pump (100);
+            if (shots != juce::File()) snapshot (v, shots.getChildFile ("working.png"));
+            am.stop();
+            bool said = false; for (auto& l : am.report()) said = said || l.contains ("You stopped");
+            check (! am.isRunning() && am.stage() == "mixed" && said, "STOP: nothing more is done, the mix counts as mixed, and the report says what to do next");
+            pump (100);
             if (shots != juce::File())
             {
                 v.getView().hlTrack = &byName ("Gtr L"); v.getView().hlStart = 1.0; v.getView().hlEnd = 2.0;

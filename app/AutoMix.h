@@ -57,6 +57,31 @@ public:
     }
 
     bool isRunning() const { return ! tasks.empty(); }
+    /** STOP on the working window: nothing more is done. What was done so far stays (and can be undone). Stopped
+        during the passes of MIX or REFINE, the mix counts as mixed, and whatever the user changes next is kept by
+        REFINE; stopped earlier in MIX, MIX starts over. */
+    void stop()
+    {
+        if (tasks.empty()) return;
+        stopTimer();
+        tasks.clear();
+        const auto where = doingNow;
+        if ((runKind == "mix" || runKind == "refine") && pass > 0)
+        {
+            session.edit().state.setProperty (stageId, "mixed", nullptr);
+            saveSnapshot();   // what the user changes from here on is theirs: REFINE keeps it
+            summary.add ("You stopped it at \"" + where + "\". Make your changes, then REFINE carries on and keeps them.");
+        }
+        else if (runKind == "master")
+            summary.add ("You stopped MASTER at \"" + where + "\". Change what you like, then MASTER again.");
+        else
+            summary.add ("You stopped MIX at \"" + where + "\", before its passes. Press MIX to start again.");
+        doingNow = "Stopped";
+        finished();
+        if (onProgress) onProgress();
+    }
+    const juce::String& kind() const { return runKind; }
+    int passNow() const { return pass; }
     /** Stops (another session is being opened). */
     void cancel() { stopTimer(); if (! tasks.empty()) { tasks.clear(); error = "stopped (the session changed)"; } }
     juce::String stage() const { auto s = session.edit().state[stageId].toString(); return s.isEmpty() ? juce::String ("stems") : s; }
