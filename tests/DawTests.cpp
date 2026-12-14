@@ -1614,11 +1614,11 @@ int main (int argc, char** argv)
             // STOP on the working window: MIX stops after the step it's on; stopped in its passes, it counts as mixed
             auto& am = v.getAutoMix();
             am.start ("mix");
-            for (int i = 0; i < 1200 && am.isRunning() && am.passNow() < 1; ++i) pump (50);
-            check (am.isRunning() && am.passNow() >= 1, "MIX runs in steps (pass " + juce::String (am.passNow()) + ")");
             pump (100);
-            if (shots != juce::File()) snapshot (v, shots.getChildFile ("working.png"));
-            am.stop();
+            if (shots != juce::File() && am.isRunning()) snapshot (v, shots.getChildFile ("working.png"));
+            for (int i = 0; i < 2400 && am.isRunning() && am.passNow() < 1; ++i) pump (25);
+            check (am.isRunning() && am.passNow() >= 1, "MIX runs in steps (pass " + juce::String (am.passNow()) + ")");
+            am.stop();   // at once: a small session can finish its passes quickly
             bool said = false; for (auto& l : am.report()) said = said || l.contains ("You stopped");
             check (! am.isRunning() && am.stage() == "mixed" && said, "STOP: nothing more is done, the mix counts as mixed, and the report says what to do next");
             pump (100);
