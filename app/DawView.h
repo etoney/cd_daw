@@ -22,7 +22,52 @@ struct View
     bool snap = true;
     te::Clip* selected = nullptr;
     te::AudioTrack* selectedTrack = nullptr;   // its chain shows on the right
+    juce::Array<te::AudioTrack*> selection;    // tracks picked together (Shift: a range, Option/Alt: one more)
+    te::AudioTrack* anchor = nullptr;          // where a Shift range starts
+    // a highlighted part of a track (Cmd/Ctrl-drag over it): effects on just that part, a section, a note
+    te::AudioTrack* hlTrack = nullptr;
+    double hlStart = 0, hlEnd = 0;
+    bool hasHighlight() const { return hlTrack != nullptr && hlEnd - hlStart > 0.01; }
     std::function<void()> changed;
+    std::function<void (te::AudioTrack*, double, double)> onHighlightMenu;   // right-click on the highlight
+
+    /** The rows, top to bottom: folders (a slim row) and the tracks in them (hidden while the folder is closed). */
+    struct Row { te::Track* track = nullptr; bool folder = false; int y = 0, h = 0; };
+    static constexpr int trackH = 100, folderH = 46;
+    std::vector<Row> rows;
+    int totalH = 0;
+    void layout (Session& s)
+    {
+        rows.clear();
+        int y = 0;
+        std::function<void (te::Track&, bool)> add = [&] (te::Track& t, bool shown)
+        {
+            if (auto* f = dynamic_cast<te::FolderTrack*> (&t))
+            {
+                if (shown) { rows.push_back ({ f, true, y, folderH }); y += folderH; }
+                const bool open = shown && ! Session::folderCollapsed (*f);
+                for (auto* sub : f->getAllSubTracks (false)) add (*sub, open);
+            }
+            else if (auto* a = dynamic_cast<te::AudioTrack*> (&t))
+            {
+                if (shown) { rows.push_back ({ a, false, y, trackH }); y += trackH; }
+            }
+        };
+        for (auto* t : te::getAllTracks (s.edit()))
+            if (t->getParentFolderTrack() == nullptr && (dynamic_cast<te::AudioTrack*> (t) != nullptr || dynamic_cast<te::FolderTrack*> (t) != nullptr))
+                add (*t, true);
+        totalH = y;
+    }
+    const Row* rowOf (const te::Track* t) const
+    {
+        for (auto& r : rows) if (r.track == t) return &r;
+        return nullptr;
+    }
+    const Row* rowAt (int y) const
+    {
+        for (auto& r : rows) if (y >= r.y && y < r.y + r.h) return &r;
+        return nullptr;
+    }
 
     int x (double t) const { return (int) std::round ((t - start) * pps); }
     double t (int px) const { return start + px / pps; }
@@ -118,6 +163,8 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        forwarding = forward && forward (e.getEventRelativeTo (getParentComponent()), 0);   // highlighting, or the highlight's menu
+        if (forwarding) return;
         grabKeyboardFocus();
         view.select (clip.get());
         if (e.mods.isPopupMenu()) { showMenu(); return; }
@@ -128,6 +175,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (forwarding) { forward (e.getEventRelativeTo (getParentComponent()), 1); return; }
         if (e.mods.isPopupMenu()) return;
         if (! dragging && e.getDistanceFromDragStart() < 3) return;
         dragging = true;
@@ -155,7 +203,12 @@ public:
         repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override { dragging = false; snappedNow = false; repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (forwarding) { forward (e.getEventRelativeTo (getParentComponent()), 2); forwarding = false; return; }
+        dragging = false; snappedNow = false; repaint();
+    }
+    std::function<bool (const juce::MouseEvent&, int)> forward;   // set by the lanes
 
     bool keyPressed (const juce::KeyPress& k) override
     {
@@ -209,7 +262,7 @@ private:
     std::function<te::AudioTrack*(int)> findTrack;
     std::unique_ptr<te::SmartThumbnail> thumb;
     double dragStart = 0.0;
-    bool dragging = false, snappedNow = false;
+    bool dragging = false, snappedNow = false, forwarding = false;
 };
 
 //==============================================================================
@@ -301,8 +354,20 @@ public:
         solo.setColour (juce::TextButton::textColourOnId, neo::cyan);
         mute.setToggleState (t.isMuted (false), juce::dontSendNotification);
         solo.setToggleState (t.isSolo (false), juce::dontSendNotification);
-        mute.onClick = [this] { track->edit.getUndoManager().beginNewTransaction ("Mute"); Session::setMute (*track, mute.getToggleState()); if (onMuteSolo) onMuteSolo(); };
-        solo.onClick = [this] { track->edit.getUndoManager().beginNewTransaction ("Solo"); Session::setSolo (*track, solo.getToggleState()); if (onMuteSolo) onMuteSolo(); };
+        mute.onClick = [this]
+        {
+            track->edit.getUndoManager().beginNewTransaction ("Mute");
+            Session::setMute (*track, mute.getToggleState());
+            for (auto* p : others()) Session::setMute (*p, mute.getToggleState());   // the picked tracks together
+            if (onMuteSolo) onMuteSolo();
+        };
+        solo.onClick = [this]
+        {
+            track->edit.getUndoManager().beginNewTransaction ("Solo");
+            Session::setSolo (*track, solo.getToggleState());
+            for (auto* p : others()) Session::setSolo (*p, solo.getToggleState());
+            if (onMuteSolo) onMuteSolo();
+        };
         mute.setTooltip ("Mute"); solo.setTooltip ("Solo");
 
         volume.setScrollWheelEnabled (false);   // scrolling over a track moves the list, never its level or pan
@@ -328,21 +393,37 @@ public:
         pan.updateText();
         volume.onDragStart = [this] { track->edit.getUndoManager().beginNewTransaction ("Level"); };
         pan.onDragStart = [this] { track->edit.getUndoManager().beginNewTransaction ("Pan"); };
-        volume.onValueChange = [this] { Session::setVolumeDb (*track, volume.getValue()); };
-        pan.onValueChange = [this] { Session::setPan (*track, pan.getValue()); };
+        volume.onValueChange = [this]
+        {   // the picked tracks move by as much, each from where it is
+            const double d = volume.getValue() - lastVol;
+            Session::setVolumeDb (*track, volume.getValue());
+            for (auto* p : others()) Session::setVolumeDb (*p, juce::jlimit (-60.0, 6.0, Session::volumeDb (*p) + d));
+            lastVol = volume.getValue();
+            if (! others().isEmpty() && onGroupMoved) onGroupMoved();
+        };
+        pan.onValueChange = [this]
+        {
+            const double d = pan.getValue() - lastPan;
+            Session::setPan (*track, pan.getValue());
+            for (auto* p : others()) Session::setPan (*p, juce::jlimit (-1.0, 1.0, Session::pan (*p) + d));
+            lastPan = pan.getValue();
+            if (! others().isEmpty() && onGroupMoved) onGroupMoved();
+        };
+        lastVol = volume.getValue(); lastPan = pan.getValue();
         addAndMakeVisible (volume);
         addAndMakeVisible (pan);
     }
 
     te::AudioTrack& getTrack() { return *track; }
+    juce::Slider& getVolume() { return volume; }
     /** Shows what the session says now (after Claude or an undo changed it). */
     void refresh()
     {
         if (! name.isBeingEdited()) name.setText (track->getName(), juce::dontSendNotification);
         mute.setToggleState (track->isMuted (false), juce::dontSendNotification);
         solo.setToggleState (track->isSolo (false), juce::dontSendNotification);
-        if (! volume.isMouseButtonDown()) volume.setValue (Session::volumeDb (*track), juce::dontSendNotification);
-        if (! pan.isMouseButtonDown()) pan.setValue (Session::pan (*track), juce::dontSendNotification);
+        if (! volume.isMouseButtonDown()) { volume.setValue (Session::volumeDb (*track), juce::dontSendNotification); lastVol = volume.getValue(); }
+        if (! pan.isMouseButtonDown()) { pan.setValue (Session::pan (*track), juce::dontSendNotification); lastPan = pan.getValue(); }
         volume.getProperties().set ("accent0", (juce::int64) track->getColour().getARGB());
         roleTag.setBounds (roleTag.getBounds().withWidth (juce::jmin (getWidth() - 130, roleTag.idealWidth())));
         volume.repaint(); roleTag.repaint();
@@ -351,7 +432,20 @@ public:
     std::function<void()> onMuteSolo;
     std::function<void(te::AudioTrack&)> onSelect;
     std::function<void(te::AudioTrack&)> onRoleChanged;
-    bool selected = false;
+    std::function<void(te::AudioTrack&, juce::ModifierKeys)> onPick;   // a click: select it, Shift a range, Option/Alt add or drop
+    std::function<juce::Array<te::AudioTrack*>()> selectionNow;       // the tracks picked together
+    std::function<void()> onGroupMoved;
+    bool selected = false, picked = false;
+    /** The other picked tracks, when this one is among them. */
+    juce::Array<te::AudioTrack*> others() const
+    {
+        juce::Array<te::AudioTrack*> out;
+        if (! selectionNow) return out;
+        auto sel = selectionNow();
+        if (sel.size() < 2 || ! sel.contains (track.get())) return out;
+        for (auto* t : sel) if (t != track.get()) out.add (t);
+        return out;
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -360,7 +454,9 @@ public:
         g.setGradientFill (juce::ColourGradient (juce::Colour (selected ? 0xff1f1f23 : 0xff19191c), r.getX(), r.getY(),
                                                  juce::Colour (0xff111113), r.getX(), r.getBottom(), false));
         g.fillRoundedRectangle (r, 7.0f);
-        g.setColour (selected ? col.withAlpha (0.85f) : neo::edge); g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, selected ? 1.5f : 1.0f);
+        if (picked) { g.setColour (juce::Colours::white.withAlpha (0.05f)); g.fillRoundedRectangle (r, 7.0f); }
+        g.setColour (selected ? col.withAlpha (0.85f) : picked ? juce::Colours::white.withAlpha (0.55f) : neo::edge);
+        g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, selected || picked ? 1.5f : 1.0f);
         g.setColour (juce::Colours::white.withAlpha (0.05f)); g.drawLine (r.getX() + 7.0f, r.getY() + 1.0f, r.getRight() - 7.0f, r.getY() + 1.0f, 1.0f);
         {   // the colour strip, glowing
             auto strip = r.removeFromLeft (5.0f).reduced (0, 6.0f).translated (3.0f, 0);
@@ -399,7 +495,11 @@ public:
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (onSelect) onSelect (*track);
+        if (! e.mods.isPopupMenu() || ! picked)
+        {
+            if (onPick) onPick (*track, e.mods);
+            else if (onSelect) onSelect (*track);
+        }
         if (! e.mods.isPopupMenu()) return;
         juce::PopupMenu m;
         m.addItem (1, "Rename");
@@ -418,6 +518,7 @@ public:
 private:
     te::AudioTrack::Ptr track;
     juce::Rectangle<int> iconArea;
+    double lastVol = 0, lastPan = 0;
     juce::Label name;
     RoleTag roleTag { *track };
     juce::TextButton mute { "M" }, solo { "S" };
@@ -425,11 +526,11 @@ private:
 };
 
 //==============================================================================
-/** The lanes: one row per track, holding its clips. Lives inside a vertical Viewport with the headers. */
+/** The lanes: one row per track (and a slim one per folder), holding the clips. Lives inside a vertical Viewport
+    with the headers. Cmd/Ctrl-drag highlights part of a track; right-click the highlight for what to do with it. */
 class Lanes : public juce::Component
 {
 public:
-    static constexpr int rowH = 100;
     Lanes (Session& s, View& v) : session (s), view (v) {}
 
     void rebuild()
@@ -448,6 +549,7 @@ public:
             for (auto* cv : clips) have = have || &cv->getClip() == c;
             if (have) continue;
             auto* cv = clips.add (new ClipView (session, view, *c, [this] (int sy) { return trackAtScreenY (sy); }));
+            cv->forward = [this] (const juce::MouseEvent& e, int phase) { return highlightMouse (e, phase); };
             addAndMakeVisible (cv);
         }
         resized();
@@ -459,22 +561,37 @@ public:
     te::AudioTrack* trackAtScreenY (int screenY)
     {
         const int y = getLocalPoint (nullptr, juce::Point<int> (0, screenY)).y;
-        auto all = session.tracks();
-        const int i = y / rowH;
-        return juce::isPositiveAndBelow (i, all.size()) ? all[i] : nullptr;
-    }
-    int rowOf (const te::Track* t)
-    {
-        return session.tracks().indexOf (const_cast<te::AudioTrack*> (dynamic_cast<const te::AudioTrack*> (t)));
+        if (auto* r = view.rowAt (y)) return dynamic_cast<te::AudioTrack*> (r->track);
+        return nullptr;
     }
 
     void paint (juce::Graphics& g) override
     {
-        auto all = session.tracks();
-        for (int i = 0; i < all.size(); ++i)
+        int i = 0;
+        for (auto& r : view.rows)
         {
-            auto row = juce::Rectangle<int> (0, i * rowH, getWidth(), rowH);
-            g.setColour (i % 2 ? neo::panel.withAlpha (0.55f) : neo::panel.withAlpha (0.35f));
+            auto row = juce::Rectangle<int> (0, r.y, getWidth(), r.h);
+            if (r.folder)
+            {   // a folder: a band in its colour, with its tracks' clips as thin bars
+                auto* f = dynamic_cast<te::FolderTrack*> (r.track);
+                const auto col = f->getColour();
+                g.setColour (col.withAlpha (0.07f)); g.fillRect (row.reduced (0, 1));
+                g.setColour (col.withAlpha (0.35f)); g.drawHorizontalLine (r.y + r.h - 1, 0, (float) getWidth());
+                auto subs = f->getAllSubTracks (false);
+                const int bars = juce::jmax (1, subs.size());
+                const float bh = juce::jlimit (2.0f, 5.0f, (float) (r.h - 12) / (float) bars);
+                for (int k = 0; k < subs.size(); ++k)
+                    if (auto* at = dynamic_cast<te::AudioTrack*> (subs[k]))
+                        for (auto* c : at->getClips())
+                        {
+                            const auto pos = c->getPosition();
+                            const int x1 = view.x (pos.getStart().inSeconds()), x2 = view.x (pos.getEnd().inSeconds());
+                            g.setColour (at->getColour().withAlpha (0.6f));
+                            g.fillRect ((float) x1, (float) r.y + 6.0f + k * bh, (float) juce::jmax (2, x2 - x1), juce::jmax (1.0f, bh - 1.0f));
+                        }
+                continue;
+            }
+            g.setColour (i++ % 2 ? neo::panel.withAlpha (0.55f) : neo::panel.withAlpha (0.35f));
             g.fillRect (row.reduced (0, 1));
         }
         // seconds grid
@@ -484,6 +601,13 @@ public:
             if (t >= 0) g.drawVerticalLine (view.x (t), 0.0f, (float) getHeight());
         g.setColour (neo::textFaint.withAlpha (0.6f));
         g.drawVerticalLine (view.x (0.0), 0.0f, (float) getHeight());
+        // where the song's sections change
+        for (auto sec : session.sections())
+            for (double t : { (double) sec["start"], (double) sec["end"] })
+            {
+                g.setColour (Session::sectionColour (sec["name"].toString()).withAlpha (0.45f));
+                g.drawVerticalLine (view.x (t), 0.0f, (float) getHeight());
+            }
     }
     void paintOverChildren (juce::Graphics& g) override
     {
@@ -497,6 +621,37 @@ public:
                 g.setColour (neo::red.withAlpha (0.45f)); g.drawVerticalLine (x1, 0.0f, (float) getHeight()); g.drawVerticalLine (x2, 0.0f, (float) getHeight());
             }
         }
+        // the highlight: bright on its track, faint across the rest
+        if (view.hasHighlight())
+            if (auto* r = view.rowOf (view.hlTrack))
+            {
+                const int x1 = view.x (view.hlStart), x2 = view.x (view.hlEnd);
+                g.setColour (juce::Colours::white.withAlpha (0.04f)); g.fillRect (x1, 0, x2 - x1, getHeight());
+                auto band = juce::Rectangle<int> (x1, r->y + 2, x2 - x1, r->h - 4).toFloat();
+                g.setColour (juce::Colours::white.withAlpha (0.16f)); g.fillRoundedRectangle (band, 3.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.8f)); g.drawRoundedRectangle (band, 3.0f, 1.2f);
+                g.setFont (neo::caps (8.5f));
+                g.drawText (timeString (view.hlStart, false) + " - " + timeString (view.hlEnd, false) + "   RIGHT-CLICK FOR EFFECTS, SECTION, NOTE",
+                            band.reduced (6, 4).toNearestInt(), juce::Justification::topLeft, true);
+            }
+        // notes for Claude: a yellow line where each starts (on its track, or across all of them)
+        for (auto n : session.notes())
+        {
+            const int x = view.x ((double) n["start"]);
+            const bool done = (bool) n["done"];
+            int y0 = 0, y1 = getHeight();
+            for (auto* t : session.tracks())
+                if (t->itemID.toString() == n["track"].toString())
+                    if (auto* r = view.rowOf (t)) { y0 = r->y; y1 = r->y + r->h; }
+            g.setColour (neo::amber.withAlpha (done ? 0.25f : 0.8f));
+            const float dash[] { 4.0f, 3.0f };
+            g.drawDashedLine (juce::Line<float> ((float) x, (float) y0, (float) x, (float) y1), dash, 2, 1.2f);
+            if ((double) n["end"] > (double) n["start"] + 0.01)
+            {
+                g.setColour (neo::amber.withAlpha (done ? 0.03f : 0.07f));
+                g.fillRect (x, y0, view.x ((double) n["end"]) - x, y1 - y0);
+            }
+        }
         const int px = view.x (session.transport().getPosition().inSeconds());
         g.setColour (neo::red.withAlpha (0.35f)); g.fillRect (px - 1, 0, 4, getHeight());
         g.setColour (neo::teal); g.fillRect (px, 0, 2, getHeight());
@@ -507,24 +662,70 @@ public:
         for (auto* cv : clips)
         {
             auto& c = cv->getClip();
-            const int row = rowOf (c.getClipTrack() != nullptr ? dynamic_cast<te::Track*> (c.getClipTrack()) : nullptr);
+            const auto* r = view.rowOf (c.getClipTrack() != nullptr ? dynamic_cast<te::Track*> (c.getClipTrack()) : nullptr);
             const auto pos = c.getPosition();
             const int x1 = view.x (pos.getStart().inSeconds()), x2 = view.x (pos.getEnd().inSeconds());
-            cv->setBounds (x1, row * rowH + 2, juce::jmax (4, x2 - x1), rowH - 4);
-            cv->setVisible (row >= 0 && x2 > 0 && x1 < getWidth());
+            if (r != nullptr) cv->setBounds (x1, r->y + 2, juce::jmax (4, x2 - x1), r->h - 4);
+            cv->setVisible (r != nullptr && x2 > 0 && x1 < getWidth());
         }
+    }
+
+    // Cmd/Ctrl-drag: highlight part of a track (from the lane or over its clips)
+    bool highlightMouse (const juce::MouseEvent& e, int phase)   // 0 down, 1 drag, 2 up
+    {
+        if (phase == 0)
+        {
+            if (e.mods.isPopupMenu() && view.hasHighlight())
+            {
+                const auto* r = view.rowOf (view.hlTrack);
+                const double t = view.t (e.x);
+                if (r != nullptr && e.y >= r->y && e.y < r->y + r->h && t >= view.hlStart && t <= view.hlEnd)
+                {
+                    if (view.onHighlightMenu) view.onHighlightMenu (view.hlTrack, view.hlStart, view.hlEnd);
+                    return true;
+                }
+                return false;
+            }
+            highlighting = e.mods.isCommandDown() && ! e.mods.isPopupMenu();
+            if (! highlighting) return false;
+            const auto* r = view.rowAt (e.y);
+            view.hlTrack = r != nullptr ? dynamic_cast<te::AudioTrack*> (r->track) : nullptr;
+            view.hlStart = view.hlEnd = snapBeat (view.t (e.x));
+            repaint();
+            return true;
+        }
+        if (! highlighting) return false;
+        const double a = snapBeat (view.t (e.getMouseDownX())), b = snapBeat (view.t (e.x));
+        view.hlStart = juce::jmax (0.0, juce::jmin (a, b));
+        view.hlEnd = juce::jmax (0.0, juce::jmax (a, b));
+        if (phase == 2) highlighting = false;
+        repaint();
+        return true;
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (highlightMouse (e, 0)) return;
+        if (view.hasHighlight()) { view.hlTrack = nullptr; }
         view.select (nullptr);
         session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
         repaint();
     }
+    void mouseDrag (const juce::MouseEvent& e) override { highlightMouse (e, 1); }
+    void mouseUp (const juce::MouseEvent& e) override { highlightMouse (e, 2); }
 
 private:
     Session& session;
     View& view;
     juce::OwnedArray<ClipView> clips;
+    bool highlighting = false;
+    double snapBeat (double t) const
+    {
+        t = juce::jmax (0.0, t);
+        if (! view.snap) return t;
+        auto& ts = session.edit().tempoSequence;   // to the nearest 16th note
+        const auto b = ts.toBeats (te::TimePosition::fromSeconds (t)).inBeats();
+        return ts.toTime (te::BeatPosition::fromBeats (std::round (b * 4.0) / 4.0)).inSeconds();
+    }
 };
 
 //==============================================================================
@@ -532,10 +733,15 @@ class Ruler : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     static constexpr int loopH = 11;   // the loop strip along the top
+    static constexpr int secH = 17;    // the song's sections and the notes, along the bottom
+    int timeBottom() const { return getHeight() - secH; }
+    std::function<void (double, double)> onRangeMenu;          // a range dragged in the sections strip
+    std::function<void (juce::ValueTree)> onSectionMenu, onNoteMenu;
     Ruler (Session& s, View& v) : session (s), view (v)
     {
         setTooltip ("Click or drag to move the playhead. Drag along the top strip to set the loop (it snaps to beats); "
-                    "click the loop to turn it on or off (L).");
+                    "click the loop to turn it on or off (L). Drag along the bottom strip to mark a song section or add a note for Claude; "
+                    "click a section or a note's flag for more.");
     }
     void paint (juce::Graphics& g) override
     {
@@ -543,6 +749,7 @@ public:
         g.fillRect (getLocalBounds());
         g.setColour (juce::Colour (0xff0a0a0b)); g.fillRect (0, 0, getWidth(), loopH);
         g.setColour (neo::edge); g.drawHorizontalLine (loopH, 0, (float) getWidth()); g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+        g.drawHorizontalLine (timeBottom(), 0, (float) getWidth());
         // bars, faintly, from the song's tempo
         {
             auto& ts = session.edit().tempoSequence;
@@ -564,8 +771,8 @@ public:
         {
             if (t < 0) continue;
             const int x = view.x (t);
-            g.setColour (neo::edgeHi); g.drawVerticalLine (x, (float) getHeight() - 7, (float) getHeight());
-            g.setColour (neo::textDim); g.drawText (timeString (t, false), x + 3, loopH + 1, 60, getHeight() - loopH - 3, juce::Justification::centredLeft);
+            g.setColour (neo::edgeHi); g.drawVerticalLine (x, (float) timeBottom() - 7, (float) timeBottom());
+            g.setColour (neo::textDim); g.drawText (timeString (t, false), x + 3, loopH + 1, 60, timeBottom() - loopH - 3, juce::Justification::centredLeft);
         }
         // the loop
         const auto lp = session.loop();
@@ -585,12 +792,55 @@ public:
                 g.setColour (juce::Colour (0xff3a3a40)); g.fillRoundedRectangle (bar, 2.5f);
             }
         }
+        // the song's sections, and the notes for Claude
+        {
+            auto strip = juce::Rectangle<int> (0, timeBottom() + 1, getWidth(), secH - 2);
+            g.setColour (juce::Colour (0xff0b0b0c)); g.fillRect (strip);
+            for (auto sec : session.sections())
+            {
+                const int x1 = view.x ((double) sec["start"]), x2 = view.x ((double) sec["end"]);
+                auto block = juce::Rectangle<int> (x1, strip.getY() + 1, juce::jmax (2, x2 - x1 - 1), strip.getHeight() - 2).toFloat();
+                const auto col = Session::sectionColour (sec["name"].toString());
+                g.setColour (col.withAlpha (0.85f)); g.fillRoundedRectangle (block, 2.5f);
+                g.setColour (juce::Colours::white); g.setFont (neo::caps (8.5f));
+                const bool hasDir = sec["directions"].toString().isNotEmpty();
+                g.drawText (sec["name"].toString().toUpperCase() + (hasDir ? "  *" : ""), block.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
+            }
+            if (dragRange && std::abs (dragB - dragA) > 0.01)
+            {
+                const int x1 = view.x (juce::jmin (dragA, dragB)), x2 = view.x (juce::jmax (dragA, dragB));
+                g.setColour (juce::Colours::white.withAlpha (0.25f)); g.fillRect (x1, strip.getY(), x2 - x1, strip.getHeight());
+            }
+            for (auto n : session.notes())
+            {
+                const float x = (float) view.x ((double) n["start"]);
+                juce::Path flag;
+                flag.addTriangle (x, (float) strip.getY(), x + 8.0f, (float) strip.getY() + 4.0f, x, (float) strip.getY() + 8.0f);
+                g.setColour (neo::amber.withAlpha ((bool) n["done"] ? 0.35f : 1.0f));
+                g.fillPath (flag);
+                g.fillRect (x - 0.5f, (float) strip.getY(), 1.2f, (float) strip.getHeight());
+            }
+        }
         const int px = view.x (session.transport().getPosition().inSeconds());
         juce::Path tri; tri.addTriangle ((float) px - 6, (float) loopH + 1, (float) px + 7, (float) loopH + 1, (float) px + 0.5f, (float) loopH + 10);
         g.setColour (neo::teal); g.fillPath (tri);
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        inStrip = e.y > timeBottom();
+        if (inStrip)
+        {   // a note's flag or a section: its menu; elsewhere drag a range
+            const double t = view.t (e.x);
+            for (auto n : session.notes())
+                if (std::abs (view.x ((double) n["start"]) - e.x) <= 5) { inStrip = false; if (onNoteMenu) onNoteMenu (n); return; }
+            if (e.mods.isPopupMenu())
+            {
+                for (auto sec : session.sections())
+                    if (t >= (double) sec["start"] && t < (double) sec["end"]) { inStrip = false; if (onSectionMenu) onSectionMenu (sec); return; }
+            }
+            dragRange = true; dragA = dragB = snapBeat (t);
+            return;
+        }
         inLoop = e.y <= loopH + 1;
         if (! inLoop) { mouseDrag (e); return; }
         const auto lp = session.loop();
@@ -602,6 +852,7 @@ public:
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (inStrip) { if (dragRange) { dragB = snapBeat (view.t (e.x)); repaint(); } return; }
         if (! inLoop)
         {
             session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
@@ -629,6 +880,18 @@ public:
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (inStrip)
+        {
+            inStrip = false;
+            const bool moved = dragRange && std::abs (dragB - dragA) > 0.05;
+            const double a = juce::jmin (dragA, dragB), b = juce::jmax (dragA, dragB);
+            dragRange = false; repaint();
+            if (moved) { if (onRangeMenu) onRangeMenu (a, b); }
+            else
+                for (auto sec : session.sections())   // a click on a section: its menu
+                    if (a >= (double) sec["start"] && a < (double) sec["end"]) { if (onSectionMenu) onSectionMenu (sec); break; }
+            return;
+        }
         if (inLoop && e.getDistanceFromDragStart() < 3 && grab == whole) session.setLooping (! session.looping());   // click the loop: on or off
         if (auto* p = getParentComponent()) p->repaint();
         repaint();
@@ -638,7 +901,8 @@ private:
     Session& session;
     View& view;
     enum Grab { newRange, startEdge, endEdge, whole } grab = newRange;
-    bool inLoop = false;
+    bool inLoop = false, inStrip = false, dragRange = false;
+    double dragA = 0, dragB = 0;
     std::pair<double, double> downLoop;
     double snapBeat (double t) const
     {
@@ -652,15 +916,111 @@ private:
 
 //==============================================================================
 /** Headers on the left and lanes on the right, scrolling up and down together. */
+/** A folder's header: open or close it, its name and colour, how many tracks, mute, solo and its level. */
+class FolderHeader : public juce::Component
+{
+public:
+    explicit FolderHeader (te::FolderTrack& f) : folder (&f)
+    {
+        for (auto* b : { &mute, &solo }) { b->setClickingTogglesState (true); addAndMakeVisible (*b); }
+        mute.setColour (juce::TextButton::textColourOnId, neo::amber);
+        solo.setColour (juce::TextButton::textColourOnId, neo::cyan);
+        mute.setTooltip ("Mute the folder"); solo.setTooltip ("Solo the folder");
+        mute.onClick = [this] { folder->edit.getUndoManager().beginNewTransaction ("Mute folder"); Session::setFolderMute (*folder, mute.getToggleState()); if (onChanged) onChanged(); };
+        solo.onClick = [this] { folder->edit.getUndoManager().beginNewTransaction ("Solo folder"); Session::setFolderSolo (*folder, solo.getToggleState()); if (onChanged) onChanged(); };
+        volume.setSliderStyle (juce::Slider::LinearHorizontal);
+        volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 18);
+        volume.setRange (-60.0, 12.0, 0.1);
+        volume.setSkewFactorFromMidPoint (-12.0);
+        volume.setDoubleClickReturnValue (true, 0.0);
+        volume.setTextValueSuffix (" dB");
+        volume.setScrollWheelEnabled (false);
+        volume.setTooltip ("The whole folder's level: every track in it moves together (double-click: 0 dB)");
+        volume.onDragStart = [this] { folder->edit.getUndoManager().beginNewTransaction ("Folder level"); };
+        volume.onValueChange = [this] { Session::setFolderVolumeDb (*folder, volume.getValue()); };
+        addAndMakeVisible (volume);
+        refresh();
+    }
+    te::FolderTrack& getFolder() { return *folder; }
+    std::function<void()> onChanged, onToggle, onUngroup;
+    void refresh()
+    {
+        mute.setToggleState (folder->isMuted (false), juce::dontSendNotification);
+        solo.setToggleState (folder->isSolo (false), juce::dontSendNotification);
+        if (! volume.isMouseButtonDown()) volume.setValue (Session::folderVolumeDb (*folder), juce::dontSendNotification);
+        volume.getProperties().set ("accent0", (juce::int64) folder->getColour().getARGB());
+        repaint();
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (4.0f, 2.0f);
+        const auto col = folder->getColour();
+        g.setGradientFill (juce::ColourGradient (col.withAlpha (0.20f).overlaidWith (juce::Colour (0xff1c1c20)), r.getX(), r.getY(),
+                                                 juce::Colour (0xff121214), r.getX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (col.withAlpha (0.6f)); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+        // open / closed
+        juce::Path tri;
+        const auto c = arrowArea.toFloat().getCentre();
+        if (Session::folderCollapsed (*folder)) tri.addTriangle (c.x - 3.0f, c.y - 5.0f, c.x - 3.0f, c.y + 5.0f, c.x + 4.0f, c.y);
+        else tri.addTriangle (c.x - 5.0f, c.y - 3.0f, c.x + 5.0f, c.y - 3.0f, c.x, c.y + 4.0f);
+        g.setColour (neo::text); g.fillPath (tri);
+        g.setColour (col); g.setFont (neo::caps (12.0f));
+        g.drawText (folder->getName().toUpperCase(), nameArea, juce::Justification::centredLeft, true);
+        g.setColour (neo::textFaint); g.setFont (neo::caps (8.5f));
+        const int n = folder->getAllSubTracks (false).size();
+        g.drawText (juce::String (n) + (n == 1 ? " TRACK" : " TRACKS"), nameArea.translated (0, 13), juce::Justification::centredLeft, true);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10, 6);
+        arrowArea = r.removeFromLeft (16);
+        r.removeFromLeft (4);
+        auto right = r.removeFromRight (150);
+        nameArea = r.withTrimmedBottom (r.getHeight() / 2 - 2).withY (r.getY() + 2);
+        auto top = right.removeFromTop (16);
+        solo.setBounds (top.removeFromRight (22).reduced (1, 0)); top.removeFromRight (3);
+        mute.setBounds (top.removeFromRight (22).reduced (1, 0));
+        right.removeFromTop (2);
+        volume.setBounds (right.removeFromTop (16));
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu m;
+            m.addItem (1, Session::folderCollapsed (*folder) ? "Open the folder" : "Close the folder");
+            m.addItem (2, "Take the tracks out of their folders");
+            juce::Component::SafePointer<FolderHeader> safe (this);
+            m.showMenuAsync ({}, [safe] (int r)
+            {
+                if (safe == nullptr) return;
+                if (r == 1 && safe->onToggle) safe->onToggle();
+                if (r == 2 && safe->onUngroup) safe->onUngroup();
+            });
+            return;
+        }
+        if (onToggle) onToggle();
+    }
+private:
+    te::FolderTrack::Ptr folder;
+    juce::TextButton mute { "M" }, solo { "S" };
+    juce::Slider volume;
+    juce::Rectangle<int> arrowArea, nameArea;
+};
+
+/** Headers on the left and lanes on the right, scrolling up and down together. */
 class TracksArea : public juce::Component
 {
 public:
     static constexpr int headerW = 280;
-    TracksArea (Session& s, View& v) : session (s), lanes (s, v) { addAndMakeVisible (lanes); }
+    TracksArea (Session& s, View& v) : session (s), view (v), lanes (s, v) { addAndMakeVisible (lanes); }
 
     void rebuild()
     {
         headers.clear();
+        folderHeaders.clear();
+        view.layout (session);
         for (auto* t : session.tracks())
         {
             auto* h = headers.add (new TrackHeader (*t));
@@ -673,36 +1033,115 @@ public:
                     if (onTracksChanged) onTracksChanged();
                 });
             };
-            h->onMuteSolo = [this] { lanes.repaintClips(); };
+            h->onMuteSolo = [this] { refresh(); };
             h->onSelect = [this] (te::AudioTrack& tr) { if (onSelectTrack) onSelectTrack (tr); };
-            h->onRoleChanged = [this] (te::AudioTrack& tr) { lanes.repaintClips(); if (onSelectTrack) onSelectTrack (tr); };
-            addAndMakeVisible (h);
+            h->onPick = [this] (te::AudioTrack& tr, juce::ModifierKeys m) { pick (tr, m); };
+            h->selectionNow = [this] { return view.selection; };
+            h->onGroupMoved = [this] { for (auto* x : headers) if (x->picked) x->refresh(); };
+            h->onRoleChanged = [this, h] (te::AudioTrack& tr)
+            {
+                const auto r = Session::role (tr);
+                for (auto* p : h->others()) Session::setRole (*p, r);   // the picked tracks become the same type
+                lanes.repaintClips();
+                if (onSelectTrack) onSelectTrack (tr);
+                if (! session.folders().isEmpty() && onTracksChanged) onTracksChanged();
+            };
+            addChildComponent (h);
         }
+        for (auto* f : session.folders())
+        {
+            auto* fh = folderHeaders.add (new FolderHeader (*f));
+            fh->onChanged = [this] { refresh(); };
+            fh->onToggle = [this, fh]
+            {
+                Session::setFolderCollapsed (fh->getFolder(), ! Session::folderCollapsed (fh->getFolder()));
+                relayout();
+            };
+            fh->onUngroup = [this] { if (onUngroup) onUngroup(); };
+            addChildComponent (fh);
+        }
+        markSelected (view.selectedTrack);
         lanes.rebuild();
-        resized();
+        relayout();
     }
-    void clear() { headers.clear(); lanes.clear(); }
-    void refresh() { for (auto* h : headers) { h->refresh(); h->repaint(); } lanes.resized(); lanes.repaintClips(); }
-    int contentHeight() const { return headers.size() * Lanes::rowH; }
+    /** Folders opened or closed: rows move, nothing is rebuilt. */
+    void relayout()
+    {
+        view.layout (session);
+        resized();
+        lanes.resized();
+        lanes.repaint();
+        if (onLayoutChanged) onLayoutChanged();
+    }
+    void clear() { headers.clear(); folderHeaders.clear(); lanes.clear(); }
+    void refresh()
+    {
+        for (auto* h : headers) { h->refresh(); h->repaint(); }
+        for (auto* f : folderHeaders) f->refresh();
+        lanes.resized(); lanes.repaintClips(); lanes.repaint();
+    }
+    int contentHeight() const { return view.totalH; }
+    TrackHeader* headerFor (te::AudioTrack& t) { for (auto* h : headers) if (&h->getTrack() == &t) return h; return nullptr; }
     Lanes& getLanes() { return lanes; }
-    std::function<void()> onTracksChanged;
+    std::function<void()> onTracksChanged, onLayoutChanged, onUngroup;
     std::function<void(te::AudioTrack&)> onSelectTrack;
     void markSelected (te::AudioTrack* t)
     {
-        for (auto* h : headers) { const bool s = &h->getTrack() == t; if (s != h->selected) { h->selected = s; h->repaint(); } }
+        for (auto* h : headers)
+        {
+            const bool s = &h->getTrack() == t, p = view.selection.size() > 1 && view.selection.contains (&h->getTrack());
+            if (s != h->selected || p != h->picked) { h->selected = s; h->picked = p; h->repaint(); }
+        }
+    }
+    /** A click on a track's header: just it; Shift: from the last one clicked to it; Option/Alt: add it or drop it. */
+    void pick (te::AudioTrack& t, juce::ModifierKeys m)
+    {
+        auto order = session.tracks();
+        if (m.isShiftDown() && view.anchor != nullptr && order.contains (view.anchor))
+        {
+            const int a = order.indexOf (view.anchor), b = order.indexOf (&t);
+            view.selection.clear();
+            for (int i = juce::jmin (a, b); i <= juce::jmax (a, b); ++i) view.selection.add (order[i]);
+        }
+        else if (m.isAltDown())
+        {
+            if (view.selection.isEmpty() && view.selectedTrack != nullptr) view.selection.add (view.selectedTrack);
+            if (view.selection.contains (&t) && view.selection.size() > 1) view.selection.removeFirstMatchingValue (&t);
+            else view.selection.addIfNotAlreadyThere (&t);
+            view.anchor = &t;
+        }
+        else
+        {
+            view.selection.clearQuick();
+            view.selection.add (&t);
+            view.anchor = &t;
+        }
+        if (onSelectTrack) onSelectTrack (view.selection.contains (&t) ? t : *view.selection.getFirst());
     }
 
     void resized() override
     {
-        for (int i = 0; i < headers.size(); ++i)
-            headers[i]->setBounds (0, i * Lanes::rowH, headerW, Lanes::rowH);
+        for (auto* h : headers)
+        {
+            const auto* r = view.rowOf (&h->getTrack());
+            h->setVisible (r != nullptr);
+            if (r != nullptr) h->setBounds (0, r->y, headerW, r->h);
+        }
+        for (auto* f : folderHeaders)
+        {
+            const auto* r = view.rowOf (&f->getFolder());
+            f->setVisible (r != nullptr);
+            if (r != nullptr) f->setBounds (0, r->y, headerW, r->h);
+        }
         lanes.setBounds (headerW, 0, juce::jmax (0, getWidth() - headerW), juce::jmax (getHeight(), contentHeight()));
     }
 
 private:
     Session& session;
+    View& view;
     Lanes lanes;
     juce::OwnedArray<TrackHeader> headers;
+    juce::OwnedArray<FolderHeader> folderHeaders;
 };
 
 //==============================================================================
@@ -918,6 +1357,16 @@ public:
         beforeBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::before, 0); else holdEnd (0); };
         refBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::reference, 0); else holdEnd (0); };
         addAndMakeVisible (masterBtn);
+        addAndMakeVisible (foldersBtn);
+        foldersBtn.setTooltip ("Put the tracks in folders by instrument (drums, bass, guitars, keys and synths, vocals, FX), each with its own "
+                               "level, mute and solo; click again to take them out. Click a folder to open or close it.");
+        foldersBtn.onClick = [this] { toggleFolders(); };
+        area.onLayoutChanged = [this] { layoutArea(); };
+        area.onUngroup = [this] { if (! session.folders().isEmpty()) toggleFolders(); };
+        view.onHighlightMenu = [this] (te::AudioTrack* t, double a, double b) { highlightMenu (t, a, b); };
+        ruler.onRangeMenu = [this] (double a, double b) { rangeMenu (a, b, nullptr); };
+        ruler.onSectionMenu = [this] (juce::ValueTree v) { sectionMenu (v); };
+        ruler.onNoteMenu = [this] (juce::ValueTree v) { noteMenu (v); };
         addAndMakeVisible (meters);
         for (auto* c : std::initializer_list<juce::Component*> { &snapBtn, &zoom, &audioBtn }) c->toFront (false);   // they sit in the footer
         masterBtn.setClickingTogglesState (false);
@@ -941,7 +1390,7 @@ public:
     }
 
     //==============================================================================
-    static constexpr int headerH = 74, stemsBarH = 30;
+    static constexpr int headerH = 74, stemsBarH = 46;
 
     void paint (juce::Graphics& g) override
     {
@@ -1022,7 +1471,12 @@ public:
             g.drawVerticalLine (bar.getRight() - 1, (float) bar.getY(), (float) bar.getBottom());
             g.setFont (neo::caps (10.0f)); g.setColour (neo::textDim);
             const int n = session.tracks().size();
-            g.drawText ("STEMS" + (n > 0 ? "  " + juce::String (n) : juce::String()), bar.reduced (14, 0), juce::Justification::centredLeft);
+            g.drawText ("STEMS" + (n > 0 ? "  " + juce::String (n) : juce::String()), bar.reduced (12, 0).removeFromTop (17), juce::Justification::bottomLeft);
+            if (view.selection.size() > 1)
+            {
+                g.setColour (neo::text);
+                g.drawText (juce::String (view.selection.size()) + " PICKED (ESC TO CLEAR)", bar.reduced (12, 0).removeFromTop (17), juce::Justification::bottomRight);
+            }
         }
 
         if (session.tracks().isEmpty()) drawDropHint (g);
@@ -1088,9 +1542,11 @@ public:
         auto stems = r.removeFromTop (stemsBarH);
         ruler.setBounds (stems.withTrimmedLeft (TracksArea::headerW));
         {   // the stems bar: the master's chain, and add stems
-            auto sb = stems.withWidth (TracksArea::headerW).reduced (8, 4);
-            addBtn.setBounds (sb.removeFromRight (92)); sb.removeFromRight (6);
-            masterBtn.setBounds (sb.removeFromRight (88));
+            auto sb = stems.withWidth (TracksArea::headerW).reduced (8, 0).withTrimmedTop (19).withTrimmedBottom (4);
+            const int w = (sb.getWidth() - 10) / 3;
+            foldersBtn.setBounds (sb.removeFromLeft (w)); sb.removeFromLeft (5);
+            masterBtn.setBounds (sb.removeFromLeft (w)); sb.removeFromLeft (5);
+            addBtn.setBounds (sb);
         }
         viewport.setBounds (r);
         layoutArea();
@@ -1124,6 +1580,14 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+        if (k == juce::KeyPress::escapeKey && (view.hasHighlight() || view.selection.size() > 1))
+        {
+            view.hlTrack = nullptr;
+            if (view.selectedTrack != nullptr) { view.selection.clearQuick(); view.selection.add (view.selectedTrack); }
+            area.markSelected (view.selectedTrack);
+            repaintAll();
+            return true;
+        }
         if (k.getModifiers().isCommandDown() == false)
         {
             const auto c = juce::CharacterFunctions::toUpperCase (k.getTextCharacter());
@@ -1193,11 +1657,15 @@ public:
     // for the tests and the snapshot
     SidePanel& getSide() { return side; }
     UpdateLamp& getUpdateLamp() { return updateLamp; }
+    TracksArea& getArea() { return area; }
+    void testToggleFolders() { toggleFolders(); }
     Session& getSession() { return session; }
     View& getView() { return view; }
     void selectTrack (te::AudioTrack* t)
     {
+        if (t != nullptr && ! view.selection.contains (t)) { view.selection.clearQuick(); view.selection.add (t); view.anchor = t; }
         view.selectedTrack = t;
+        repaint (0, headerH + StageBar::height, TracksArea::headerW, stemsBarH);
         area.markSelected (t);
         chainPanel.showTrack (t);
         masterBtn.setToggleState (false, juce::dontSendNotification);
@@ -1212,8 +1680,12 @@ public:
     }
     void rebuild()
     {
-        area.rebuild();
         auto all = session.tracks();
+        for (int i = view.selection.size(); --i >= 0;) if (! all.contains (view.selection[i])) view.selection.remove (i);
+        if (! all.contains (view.anchor)) view.anchor = nullptr;
+        if (! all.contains (view.hlTrack)) view.hlTrack = nullptr;
+        foldersBtn.setToggleState (! session.folders().isEmpty(), juce::dontSendNotification);
+        area.rebuild();
         if (chainPanel.showingMaster()) chainPanel.showMaster (session);
         else
         {
@@ -1244,6 +1716,7 @@ private:
         watched = {};
         view.selected = nullptr;
         view.selectedTrack = nullptr;
+        view.selection.clear(); view.anchor = nullptr; view.hlTrack = nullptr;
         holdEnd (-1);
         chainPanel.showTrack (nullptr);
         area.clear();
@@ -1487,6 +1960,207 @@ private:
              + (saved ? "  -  all changes saved" : "  -  unsaved changes (click to save)");
     }
 
+    //==============================================================================
+    // Folders, the highlight's menu, song sections and notes
+    void toggleFolders()
+    {
+        session.edit().getUndoManager().beginNewTransaction (session.folders().isEmpty() ? "Folders" : "No folders");
+        if (session.folders().isEmpty()) session.placeInFolders();
+        else session.removeFolders();
+        foldersBtn.setToggleState (! session.folders().isEmpty(), juce::dontSendNotification);
+        rebuild();
+    }
+    static juce::StringArray sectionNames() { return { "Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Solo", "Breakdown", "Outro" }; }
+    /** "Verse" if it's the first, then "Verse 2", "Verse 3"... */
+    juce::String numbered (const juce::String& base)
+    {
+        int n = 0;
+        for (auto sec : session.sections()) if (Session::sectionColourName (sec["name"].toString()) == base.toLowerCase()) ++n;
+        return n == 0 ? base : base + " " + juce::String (n + 1);
+    }
+    void addSectionAt (const juce::String& name, double a, double b)
+    {
+        session.edit().getUndoManager().beginNewTransaction ("Add section");
+        session.addSection (name, a, b);
+        repaintAll();
+    }
+    void askText (const juce::String& title, const juce::String& message, const juce::String& initial, std::function<void (juce::String)> done, bool multiLine = false)
+    {
+        auto* w = new juce::AlertWindow (title, message, juce::MessageBoxIconType::NoIcon, this);
+        w->addTextEditor ("text", initial);
+        if (multiLine)
+            if (auto* ed = w->getTextEditor ("text")) { ed->setMultiLine (true, true); ed->setReturnKeyStartsNewLine (true); ed->setSize (420, 110); }
+        w->addButton ("OK", 1, multiLine ? juce::KeyPress() : juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<DawView> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, done] (int r)
+        {
+            if (safe == nullptr || r != 1) return;
+            done (w->getTextEditorContents ("text").trim());
+        }), true);
+    }
+    void addNoteAt (double a, double b, te::AudioTrack* t)
+    {
+        askText ("Note for Claude", "What should change here? Claude reads the notes and works on that part (for example: "
+                 "\"too harsh here\", \"vocal gets lost\", \"more delay on the lead\").", {}, [this, a, b, t] (juce::String text)
+        {
+            if (text.isEmpty()) return;
+            session.edit().getUndoManager().beginNewTransaction ("Add note");
+            session.addNote (text, a, b, t != nullptr ? t->itemID.toString() : juce::String());
+            repaintAll();
+        });
+    }
+    /** The sections menu items (ids 200+), shared by the highlight's menu and the ruler's. */
+    juce::PopupMenu sectionsSubMenu()
+    {
+        juce::PopupMenu m;
+        auto names = sectionNames();
+        for (int i = 0; i < names.size(); ++i) m.addItem (200 + i, names[i]);
+        m.addSeparator();
+        m.addItem (299, "Another name...");
+        return m;
+    }
+    bool handleSectionChoice (int r, double a, double b)
+    {
+        if (r >= 200 && r < 200 + sectionNames().size()) { addSectionAt (numbered (sectionNames()[r - 200]), a, b); return true; }
+        if (r == 299)
+        {
+            askText ("Song section", "Its name:", {}, [this, a, b] (juce::String name) { if (name.isNotEmpty()) addSectionAt (name, a, b); });
+            return true;
+        }
+        return false;
+    }
+    void rangeMenu (double a, double b, te::AudioTrack* t)
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader (timeString (a, false) + " - " + timeString (b, false));
+        m.addSubMenu ("Mark as a song section", sectionsSubMenu());
+        m.addItem (2, "Add a note for Claude...");
+        m.addItem (3, "Loop it");
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, a, b, t] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (safe->handleSectionChoice (r, a, b)) return;
+            if (r == 2) safe->addNoteAt (a, b, t);
+            if (r == 3) { safe->session.setLoop (a, b); safe->session.setLooping (true); safe->repaintAll(); }
+        });
+    }
+    void highlightMenu (te::AudioTrack* t, double a, double b)
+    {
+        if (t == nullptr) { rangeMenu (a, b, nullptr); return; }
+        juce::PopupMenu m, fx;
+        m.addSectionHeader (t->getName() + ":  " + timeString (a, false) + " - " + timeString (b, false));
+        const auto& types = effectTypes();
+        // the ones that ring on first: reverb and echo on a phrase
+        const juce::StringArray first { "reverb", "delay", "chorus", "flanger", "phaser", "saturation", "trim" };
+        for (int i = 0; i < (int) types.size(); ++i)
+            if (first.contains (types[(size_t) i].kind)) fx.addItem (100 + i, juce::String (types[(size_t) i].kind) == "trim" ? juce::String ("Level (louder or quieter)") : juce::String (types[(size_t) i].display));
+        fx.addSeparator();
+        for (int i = 0; i < (int) types.size(); ++i)
+            if (! first.contains (types[(size_t) i].kind)) fx.addItem (100 + i, types[(size_t) i].display);
+        m.addSubMenu ("Effect on just this part", fx);
+        m.addSubMenu ("Mark as a song section", sectionsSubMenu());
+        m.addItem (2, "Add a note for Claude...");
+        m.addItem (3, "Loop it");
+        m.addSeparator();
+        m.addItem (4, "Clear the highlight");
+        juce::Component::SafePointer<DawView> safe (this);
+        te::AudioTrack::Ptr track (t);
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, track, a, b] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (safe->handleSectionChoice (r, a, b)) return;
+            if (r >= 100 && r < 100 + (int) effectTypes().size()) { safe->addSectionEffect (*track, effectTypes()[(size_t) r - 100].kind, a, b); return; }
+            if (r == 2) safe->addNoteAt (a, b, track.get());
+            if (r == 3) { safe->session.setLoop (a, b); safe->session.setLooping (true); }
+            if (r == 4) safe->view.hlTrack = nullptr;
+            safe->repaintAll();
+        });
+    }
+    /** An effect on part of a track: only that part feeds it (a reverb's or echo's tail rings on after it). */
+    void addSectionEffect (te::AudioTrack& t, const juce::String& kind, double a, double b)
+    {
+        session.edit().getUndoManager().beginNewTransaction ("Effect on a part");
+        auto* fx = Session::addEffect (t, kind);
+        if (fx == nullptr) return;
+        fx->setSections ({ { a, b } });
+        const juce::StringArray wet { "reverb", "delay", "chorus", "flanger", "phaser" };
+        if (wet.contains (kind)) fx->set (fx->indexOf ("mix"), 0.35f);   // clearly there: it's what was asked for
+        if (kind == "trim") fx->set (fx->indexOf ("gain_db"), 3.0f);
+        view.hlTrack = nullptr;
+        selectTrack (&t);
+        needsRefresh = true;
+        repaintAll();
+    }
+    void sectionMenu (juce::ValueTree sec)
+    {
+        juce::PopupMenu m;
+        const double a = sec["start"], b = sec["end"];
+        m.addSectionHeader (sec["name"].toString() + ":  " + timeString (a, false) + " - " + timeString (b, false));
+        if (sec["directions"].toString().isNotEmpty()) m.addItem (-1, "\"" + sec["directions"].toString() + "\"", false);
+        m.addItem (1, "Directions for Claude...");
+        m.addItem (2, "Rename...");
+        m.addItem (3, "Loop it");
+        m.addItem (4, "Add a note for Claude here...");
+        m.addSeparator();
+        m.addItem (5, "Remove the section");
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, sec, a, b] (int r) mutable
+        {
+            if (safe == nullptr || r <= 0) return;
+            auto& um = safe->session.edit().getUndoManager();
+            if (r == 1)
+                safe->askText ("Directions: " + sec["name"].toString(), "What should happen in this section? Claude follows them (for example: "
+                               "\"chorus +2 dB\", \"vocal up 1 dB\", \"more delay on the lead\", \"drums hit harder\").",
+                               sec["directions"].toString(), [safe, sec] (juce::String d) mutable
+                               {
+                                   if (safe == nullptr) return;
+                                   safe->session.edit().getUndoManager().beginNewTransaction ("Directions");
+                                   sec.setProperty ("directions", d, &safe->session.edit().getUndoManager());
+                                   safe->repaintAll();
+                               }, true);
+            if (r == 2)
+                safe->askText ("Rename section", "Its name:", sec["name"].toString(), [safe, sec] (juce::String n) mutable
+                {
+                    if (safe == nullptr || n.isEmpty()) return;
+                    safe->session.edit().getUndoManager().beginNewTransaction ("Rename section");
+                    sec.setProperty ("name", n, &safe->session.edit().getUndoManager());
+                    safe->repaintAll();
+                });
+            if (r == 3) { safe->session.setLoop (a, b); safe->session.setLooping (true); }
+            if (r == 4) safe->addNoteAt (a, b, nullptr);
+            if (r == 5) { um.beginNewTransaction ("Remove section"); safe->session.sectionsTree().removeChild (sec, &um); }
+            safe->repaintAll();
+        });
+    }
+    void noteMenu (juce::ValueTree note)
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader (timeString ((double) note["start"], false) + ((bool) note["done"] ? "  (done)" : ""));
+        m.addItem (-1, "\"" + note["text"].toString() + "\"", false);
+        m.addItem (1, (bool) note["done"] ? "Not done yet" : "Mark done");
+        m.addItem (2, "Edit...");
+        m.addItem (3, "Delete the note");
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, note] (int r) mutable
+        {
+            if (safe == nullptr || r <= 0) return;
+            auto& um = safe->session.edit().getUndoManager();
+            if (r == 1) { um.beginNewTransaction ("Note"); note.setProperty ("done", ! (bool) note["done"], &um); }
+            if (r == 2)
+                safe->askText ("Note for Claude", "What should change here?", note["text"].toString(), [safe, note] (juce::String tx) mutable
+                {
+                    if (safe == nullptr || tx.isEmpty()) return;
+                    safe->session.edit().getUndoManager().beginNewTransaction ("Note");
+                    note.setProperty ("text", tx, &safe->session.edit().getUndoManager());
+                    safe->repaintAll();
+                });
+            if (r == 3) { um.beginNewTransaction ("Delete note"); safe->session.notesTree().removeChild (note, &um); }
+            safe->repaintAll();
+        });
+    }
+
     juce::String sessionName() const
     {
         return session.file() == juce::File() ? juce::String ("UNTITLED") : session.file().getFileNameWithoutExtension().toUpperCase();
@@ -1676,7 +2350,7 @@ private:
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
     HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
-    juce::TextButton masterBtn { "MASTER FX" };
+    juce::TextButton masterBtn { "MASTER FX" }, foldersBtn { "FOLDERS" };
     ReferencePlayer::Which heldWhich = ReferencePlayer::live;
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;

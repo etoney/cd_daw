@@ -152,3 +152,34 @@ def test_claude_builds_and_mixes_a_session(daw, tmp_path):
     assert daw.daw_command("new")["tracks"] == []
     r = daw.daw_command("open", path=r["path"])
     assert [t["name"] for t in r["tracks"]] == ["Kick", "Snare"]
+
+
+def test_claude_acts_on_sections_notes_and_folders(daw, tmp_path):
+    stems = tmp_path / "stems"
+    stems.mkdir()
+    _click_wav(stems / "Kick.wav", 0.5, 0.8, seconds=4.0)
+    _click_wav(stems / "Lead Vox.wav", 1.5, 0.8, seconds=4.0)
+    daw.daw_command("add-stems", paths=[str(stems)])
+
+    # the user's sections and a note, as Claude finds them in the session
+    daw.daw_command("sections", action="add", name="Verse", start=0.0, end=1.0)
+    r = daw.daw_command("sections", action="add", name="Chorus", start=1.0, end=2.5, directions="more reverb on the vocal")
+    assert [s["name"] for s in r["sections"]] == ["Verse", "Chorus"]
+    r = daw.daw_command("notes", action="add", text="vocal too dry here", start=1.4, end=2.0, track="Lead Vox")
+    note = r["notes"][0]["id"]
+    s = daw.daw_command("session")
+    assert s["sections"][1]["directions"] == "more reverb on the vocal" and s["notes"][0]["track"] == "Lead Vox"
+
+    # Claude acts: a reverb on the vocal in the chorus only, the tracks into folders, the drums down; then the note is done
+    r = daw.daw_command("batch", steps=[
+        {"command": "add-effect", "track": "Lead Vox", "type": "reverb", "mix": 0.5, "section": "Chorus",
+         "reason": "The chorus directions ask for more reverb on the vocal"},
+        {"command": "folders", "action": "group"},
+        {"command": "set-folder", "folder": "Drums", "change_db": -2.0},
+    ])
+    vox = next(t for t in r["session"]["tracks"] if t["name"] == "Lead Vox")
+    assert vox["chain"][-1]["type"] == "reverb" and vox["chain"][-1]["section"] == [{"start": 1.0, "end": 2.5}]
+    assert vox["folder"] == "Vocals"
+    assert {f["name"]: f["volume_db"] for f in r["session"]["folders"]} == {"Drums": -2.0, "Vocals": 0.0}
+    r = daw.daw_command("notes", action="done", note=note)
+    assert r["notes"][0]["done"] is True

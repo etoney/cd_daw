@@ -71,7 +71,33 @@ public:
     void syncFromState()
     {
         for (size_t i = 0; i < params.size(); ++i) params[i]->setParameter (values[i]->get(), juce::dontSendNotification);
+        readSections();
     }
+
+    //==============================================================================
+    // A section effect works on part of the track only: only the sound inside its ranges (seconds on the timeline)
+    // feeds it, so a reverb or echo on one phrase rings out after it, and anything else (EQ, a level change...)
+    // applies just there. Kept in the session as "start-end;start-end". No ranges: the whole track, as usual.
+    static inline const juce::Identifier sectionId { "cdSection" };
+    std::vector<juce::Range<double>> sections() const
+    {
+        std::vector<juce::Range<double>> out;
+        for (auto& part : juce::StringArray::fromTokens (state.getProperty (sectionId).toString(), ";", ""))
+        {
+            const double a = part.upToFirstOccurrenceOf ("-", false, false).getDoubleValue(), b = part.fromFirstOccurrenceOf ("-", false, false).getDoubleValue();
+            if (b > a) out.push_back ({ a, b });
+        }
+        return out;
+    }
+    void setSections (const std::vector<juce::Range<double>>& r)
+    {
+        juce::StringArray parts;
+        for (auto& x : r) parts.add (juce::String (x.getStart(), 3) + "-" + juce::String (x.getEnd(), 3));
+        if (parts.isEmpty()) state.removeProperty (sectionId, getUndoManager());
+        else state.setProperty (sectionId, parts.joinIntoString (";"), getUndoManager());
+        readSections();
+    }
+    bool isSectionEffect() const { return state.hasProperty (sectionId); }
     void setOn (bool on) { state.setProperty (te::IDs::enabled, on, getUndoManager()); }
 
     virtual const char* kind() const = 0;          // "eq", "compressor", ... (what Claude asks for)
@@ -102,6 +128,8 @@ public:
         prepare ({ sampleRate, (juce::uint32) maxBlock, 2 });
         for (auto& r : dryRing) r.assign ((size_t) juce::jmax (1, latencySamples()), 0.0f);
         ringPos = 0;
+        gateBuf.setSize (1, maxBlock, false, false, true);
+        readSections();
     }
     void deinitialise() override {}
     void reset() override { resetState(); }
@@ -113,10 +141,30 @@ public:
         const int start = fc.bufferStartSample, n = fc.bufferNumSamples;
         if (n <= 0) return;
         const int chans = juce::jmin (2, b.getNumChannels());
+        const int nSec = numSections.load();
         for (int pos = 0; pos < n; pos += maxBlock)
         {
             const int len = juce::jmin (maxBlock, n - pos);
             for (int c = 0; c < chans; ++c) dry.copyFrom (c, 0, b, c, start + pos, len);
+            float* gate = nullptr;
+            if (nSec > 0)
+            {   // a section effect: its input is the sound inside its ranges only (10 ms fades in and out)
+                gate = gateBuf.getWritePointer (0);
+                const double t0 = fc.editTime.getStart().inSeconds() + pos / sampleRate, ramp = 0.01;
+                for (int i = 0; i < len; ++i)
+                {
+                    const double t = t0 + i / sampleRate;
+                    float g = 0.0f;
+                    for (int k = 0; k < nSec; ++k)
+                    {
+                        const double a = secStart[(size_t) k], e = secEnd[(size_t) k];
+                        if (t <= a - ramp || t >= e + ramp) continue;
+                        g = juce::jmax (g, (float) juce::jlimit (0.0, 1.0, juce::jmin ((t - (a - ramp)) / ramp, ((e + ramp) - t) / ramp)));
+                    }
+                    gate[i] = g;
+                }
+                for (int c = 0; c < chans; ++c) juce::FloatVectorOperations::multiply (b.getWritePointer (c, start + pos), gate, len);
+            }
             keyData = (keyed() && b.getNumChannels() > 2 && getSidechainSourceID().isValid()) ? b.getReadPointer (2, start + pos) : nullptr;
             juce::dsp::AudioBlock<float> block (b.getArrayOfWritePointers(), (size_t) chans, (size_t) (start + pos), (size_t) len);
             process (block);
@@ -135,7 +183,8 @@ public:
                         dryRing[c][(size_t) ringPos] = d;
                         d = delayed;
                     }
-                    w[i] = d * (1.0f - m) + w[i] * m;
+                    // outside a section the dry sound passes untouched and the effect adds only what's still ringing
+                    w[i] = gate != nullptr ? d * (1.0f - m * gate[i]) + w[i] * m : d * (1.0f - m) + w[i] * m;
                 }
                 if (lat > 0) ringPos = (ringPos + 1) % lat;
             }
@@ -147,6 +196,7 @@ public:
     {
         for (auto& d : paramDefs)
             if (v.hasProperty (d.id)) state.setProperty (d.id, v[d.id], nullptr);
+        if (v.hasProperty (sectionId)) state.setProperty (sectionId, v[sectionId], nullptr);
         syncFromState();
     }
 
@@ -158,6 +208,19 @@ protected:
 
     std::vector<float> dryRing[2];
     int ringPos = 0;
+    // the section ranges, read on the message thread (load, undo, change) for the audio thread
+    static constexpr int maxSections = 32;
+    std::array<double, maxSections> secStart {}, secEnd {};
+    std::atomic<int> numSections { 0 };
+    juce::AudioBuffer<float> gateBuf;
+    void readSections()
+    {
+        auto r = sections();
+        numSections = 0;
+        const int n = juce::jmin ((int) r.size(), maxSections);
+        for (int k = 0; k < n; ++k) { secStart[(size_t) k] = r[(size_t) k].getStart(); secEnd[(size_t) k] = r[(size_t) k].getEnd(); }
+        numSections = n;
+    }
     const float* keyData = nullptr;   // the key track's sound for this block (keyed effects; null: no key)
     double sampleRate = 44100.0;
     int maxBlock = 512;

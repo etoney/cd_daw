@@ -3,6 +3,7 @@
 // No window code here, so the tests (and later Overlord) use exactly what the app uses.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <tracktion_engine/tracktion_engine.h>
+#include <map>
 #include "Effects.h"
 #include "Projects.h"
 #include "TempoKey.h"
@@ -145,7 +146,8 @@ inline double truePeakDb (const juce::File& f)
 class Session
 {
 public:
-    explicit Session (te::Engine& e) : engine (e) { newSession(); }
+    explicit Session (te::Engine& e) : engine (e) { live().add (this); newSession(); }
+    ~Session() { live().removeFirstMatchingValue (this); }
 
     te::Edit& edit() { return *editPtr; }
     te::TransportControl& transport() { return editPtr->getTransport(); }
@@ -261,14 +263,14 @@ public:
             te::AudioFile check (engine, given);
             if (! check.isValid()) continue;
             auto f = bringIn (given, "Audio");
-            auto all = tracks();
-            auto* track = editPtr->insertNewAudioTrack (te::TrackInsertPoint (nullptr, all.isEmpty() ? nullptr : all.getLast()), nullptr).get();
+            auto* track = editPtr->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*editPtr), nullptr).get();
             if (track == nullptr) continue;
             track->setName (given.getFileNameWithoutExtension());
             track->state.setProperty (roleId, guessRole (given.getFileNameWithoutExtension()), nullptr);
             track->setColour (roleColour (role (*track), tracks().size() - 1));
             if (auto* c = addClip (*track, f, start)) made.add (c);
         }
+        if (! folders().isEmpty()) placeInFolders();   // grouped: new stems go into their folders too
         return made;
     }
 
@@ -330,6 +332,206 @@ public:
     }
 
     //==============================================================================
+    // Folders by instrument family: each a submix with its own level, mute and solo (and, later, its own chain: a bus)
+    static juce::String familyOf (const juce::String& role)
+    {
+        if (isDrumRole (role)) return "Drums";
+        if (role == "Bass") return "Bass";
+        if (role.contains ("Guitar")) return "Guitars";
+        if (juce::StringArray { "Keys", "Piano", "Synth", "Strings" }.contains (role)) return "Keys and Synths";
+        if (role.contains ("Vocal")) return "Vocals";
+        if (role == "FX") return "FX";
+        return "Other";
+    }
+    static const juce::StringArray& familyOrder()
+    {
+        static const juce::StringArray f { "Drums", "Bass", "Guitars", "Keys and Synths", "Vocals", "FX", "Other" };
+        return f;
+    }
+    static juce::Colour familyColour (const juce::String& family)
+    {
+        static const std::map<juce::String, juce::String> rep { { "Drums", "Drums" }, { "Bass", "Bass" }, { "Guitars", "Rhythm Guitar" },
+                                                               { "Keys and Synths", "Keys" }, { "Vocals", "Lead Vocal" }, { "FX", "FX" }, { "Other", "Other" } };
+        auto it = rep.find (family);
+        return roleColour (it != rep.end() ? it->second : juce::String ("Other"), 0);
+    }
+    juce::Array<te::FolderTrack*> folders() const
+    {
+        juce::Array<te::FolderTrack*> out;
+        for (auto* t : te::getAllTracks (*editPtr)) if (auto* f = dynamic_cast<te::FolderTrack*> (t)) out.add (f);
+        return out;
+    }
+    te::FolderTrack* folderNamed (const juce::String& name) const
+    {
+        for (auto* f : folders()) if (f->getName().equalsIgnoreCase (name)) return f;
+        return nullptr;
+    }
+    static te::FolderTrack* folderOf (te::AudioTrack& t) { return t.getParentFolderTrack(); }
+    static double folderVolumeDb (te::FolderTrack& f)
+    {
+        auto* vp = f.getVolumePlugin();
+        return vp != nullptr ? (double) vp->getVolumeDb() : 0.0;
+    }
+    static void setFolderVolumeDb (te::FolderTrack& f, double db)
+    {
+        if (auto* vp = f.getVolumePlugin())
+        {
+            db = juce::jlimit (-60.0, 12.0, db);
+            vp->state.setProperty (te::IDs::volume, te::decibelsToVolumeFaderPosition ((float) db), &f.edit.getUndoManager());
+            vp->setVolumeDb ((float) db);
+        }
+    }
+    static void setFolderMute (te::FolderTrack& f, bool on) { f.state.setProperty (te::IDs::mute, on, &f.edit.getUndoManager()); }
+    static void setFolderSolo (te::FolderTrack& f, bool on) { f.state.setProperty (te::IDs::solo, on, &f.edit.getUndoManager()); }
+    static bool folderCollapsed (te::FolderTrack& f) { return (bool) f.state.getProperty ("cdCollapsed", false); }
+    static void setFolderCollapsed (te::FolderTrack& f, bool c) { f.state.setProperty ("cdCollapsed", c, nullptr); }
+    /** Every track into the folder for its family (folders made as needed, in mixing order); empty folders go. */
+    void placeInFolders()
+    {
+        auto all = tracks();
+        for (auto& fam : familyOrder())
+        {
+            juce::Array<te::AudioTrack*> members;
+            for (auto* t : all) if (familyOf (role (*t)) == fam) members.add (t);
+            auto* folder = folderNamed (fam);
+            if (members.isEmpty()) { if (folder != nullptr) editPtr->deleteTrack (folder); continue; }
+            if (folder == nullptr)
+            {
+                te::Track* after = nullptr;   // after the folder of the family before it (else at the end)
+                for (int i = familyOrder().indexOf (fam); --i >= 0 && after == nullptr;) after = folderNamed (familyOrder()[i]);
+                auto made = editPtr->insertNewFolderTrack (after != nullptr ? te::TrackInsertPoint (after->getParentFolderTrack(), after)
+                                                                            : te::TrackInsertPoint::getEndOfTracks (*editPtr), nullptr, true);
+                folder = made.get();
+                if (folder == nullptr) continue;
+                folder->setName (fam);
+                folder->setColour (familyColour (fam));
+            }
+            te::Track* prev = nullptr;
+            for (auto* t : folder->getAllSubTracks (false)) prev = t;
+            for (auto* t : members)
+                if (t->getParentFolderTrack() != folder)
+                {
+                    editPtr->moveTrack (t, te::TrackInsertPoint (folder, prev));
+                    prev = t;
+                }
+        }
+    }
+    /** Back to a plain list: every track out of its folder, the folders gone. */
+    void removeFolders()
+    {
+        for (auto* f : folders())
+        {
+            te::Track* after = f;
+            for (auto* t : f->getAllSubTracks (false))
+            {
+                editPtr->moveTrack (t, te::TrackInsertPoint (*after, false));
+                after = t;
+            }
+        }
+        for (auto* f : folders()) editPtr->deleteTrack (f);
+    }
+
+    //==============================================================================
+    // Song sections (intro, verse, chorus...) with directions, and notes on the timeline: what Claude acts on
+    static inline const juce::Identifier sectionsId { "CDSECTIONS" }, notesId { "CDNOTES" };
+    juce::ValueTree sectionsTree() { return editPtr->state.getOrCreateChildWithName (sectionsId, nullptr); }
+    juce::ValueTree notesTree()    { return editPtr->state.getOrCreateChildWithName (notesId, nullptr); }
+    /** Sections in time order. */
+    juce::Array<juce::ValueTree> sections()
+    {
+        juce::Array<juce::ValueTree> out;
+        for (auto c : sectionsTree()) out.add (c);
+        std::sort (out.begin(), out.end(), [] (const juce::ValueTree& a, const juce::ValueTree& b) { return (double) a["start"] < (double) b["start"]; });
+        return out;
+    }
+    juce::Array<juce::ValueTree> notes()
+    {
+        juce::Array<juce::ValueTree> out;
+        for (auto c : notesTree()) out.add (c);
+        std::sort (out.begin(), out.end(), [] (const juce::ValueTree& a, const juce::ValueTree& b) { return (double) a["start"] < (double) b["start"]; });
+        return out;
+    }
+    juce::String nextItemId (const juce::String& prefix)
+    {
+        auto& um = editPtr->getUndoManager(); juce::ignoreUnused (um);
+        const int n = (int) editPtr->state.getProperty ("cdNextItem", 1);
+        editPtr->state.setProperty ("cdNextItem", n + 1, nullptr);
+        return prefix + juce::String (n);
+    }
+    /** A section; one that overlaps it is trimmed (sections don't overlap). */
+    juce::ValueTree addSection (const juce::String& name, double start, double end, const juce::String& directions = {})
+    {
+        if (end < start) std::swap (start, end);
+        auto& um = editPtr->getUndoManager();
+        auto tree = sectionsTree();
+        for (int i = tree.getNumChildren(); --i >= 0;)
+        {
+            auto c = tree.getChild (i);
+            const double a = c["start"], b = c["end"];
+            if (b <= start || a >= end) continue;
+            if (a >= start && b <= end) tree.removeChild (c, &um);
+            else if (a < start) c.setProperty ("end", start, &um);
+            else c.setProperty ("start", end, &um);
+        }
+        juce::ValueTree v ("SECTION");
+        v.setProperty ("id", nextItemId ("s"), nullptr);
+        v.setProperty ("name", name, nullptr);
+        v.setProperty ("start", start, nullptr);
+        v.setProperty ("end", end, nullptr);
+        v.setProperty ("directions", directions, nullptr);
+        tree.appendChild (v, &um);
+        return v;
+    }
+    juce::ValueTree addNote (const juce::String& text, double start, double end, const juce::String& trackId = {})
+    {
+        if (end < start) std::swap (start, end);
+        juce::ValueTree v ("NOTE");
+        v.setProperty ("id", nextItemId ("n"), nullptr);
+        v.setProperty ("text", text, nullptr);
+        v.setProperty ("start", start, nullptr);
+        v.setProperty ("end", end, nullptr);
+        v.setProperty ("track", trackId, nullptr);
+        v.setProperty ("done", false, nullptr);
+        notesTree().appendChild (v, &editPtr->getUndoManager());
+        return v;
+    }
+    juce::ValueTree findItem (const juce::ValueTree& tree, const juce::String& idOrName)
+    {
+        for (auto c : tree) if (c["id"].toString() == idOrName) return c;
+        for (auto c : tree) if (c["name"].toString().equalsIgnoreCase (idOrName)) return c;
+        return {};
+    }
+    /** The time ranges of every section with this name ("Chorus" -> each chorus), or the one with this id. */
+    std::vector<juce::Range<double>> sectionRanges (const juce::String& idOrName)
+    {
+        std::vector<juce::Range<double>> out;
+        for (auto c : sections())
+        {
+            const auto nm = c["name"].toString();
+            const bool match = c["id"].toString() == idOrName || nm.equalsIgnoreCase (idOrName)
+                               || nm.trimCharactersAtEnd (" 0123456789").equalsIgnoreCase (idOrName.trimCharactersAtEnd (" 0123456789"));
+            if (match) out.push_back ({ (double) c["start"], (double) c["end"] });
+        }
+        return out;
+    }
+    static juce::String sectionColourName (const juce::String& name)
+    {
+        return name.trimCharactersAtEnd (" 0123456789").toLowerCase();
+    }
+    static juce::Colour sectionColour (const juce::String& name)
+    {
+        const auto n = sectionColourName (name);
+        if (n.contains ("pre")) return juce::Colour (0xffb5562f);
+        if (n.contains ("chorus")) return juce::Colour (0xffc0262b);
+        if (n.contains ("verse")) return juce::Colour (0xff3d5a80);
+        if (n.contains ("bridge")) return juce::Colour (0xff7a4bb8);
+        if (n.contains ("solo")) return juce::Colour (0xff2f86e8);
+        if (n.contains ("intro") || n.contains ("outro")) return juce::Colour (0xff4a4a52);
+        if (n.contains ("break")) return juce::Colour (0xff1f8a4a);
+        return juce::Colour (0xff6c6c74);
+    }
+
+    //==============================================================================
     // The song's tempo, time signature and key (read from the stems, or set by hand), and the loop
     static bool isDrumRole (const juce::String& r) { return juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Percussion" }.contains (r); }
     double tempo() const { return editPtr->tempoSequence.getTempo (0)->getBpm(); }
@@ -388,7 +590,12 @@ public:
     {
         t.state.setProperty (roleId, r, &t.edit.getUndoManager());
         t.setColour (roleColour (r, t.getIndexInEditTrackList()));   // the colour follows what's on the track
+        if (auto* f = t.getParentFolderTrack(); f != nullptr && f->getName() != familyOf (r))
+            if (auto* s = sessionOf (t.edit)) s->placeInFolders();   // grouped: it moves to its family's folder
     }
+    /** The Session that owns an edit (for static helpers that need it). */
+    static Session* sessionOf (te::Edit& e) { for (auto* s : live()) if (&s->edit() == &e) return s; return nullptr; }
+    static juce::Array<Session*>& live() { static juce::Array<Session*> l; return l; }
     /** Each kind of track has its colour: drums red, guitars blue, bass purple, vocals yellow, keys and synths green,
         FX orange (others grey). Neighbours of one kind get slightly different shades so they can be told apart. */
     static juce::Colour roleColour (const juce::String& r, int index)
@@ -506,6 +713,19 @@ public:
     bool undo() { const bool ok = editPtr->getUndoManager().undo(); syncFromState(); return ok; }
     bool redo() { const bool ok = editPtr->getUndoManager().redo(); syncFromState(); return ok; }
 
+    /** Heard in the mix: not muted (nor its folder), and soloed (itself or its folder) if anything is. */
+    static bool heard (te::AudioTrack& t, bool anySolo)
+    {
+        bool muted = t.isMuted (false), solo = t.isSolo (false);
+        for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack()) { muted = muted || f->isMuted (false); solo = solo || f->isSolo (false); }
+        return ! muted && (! anySolo || solo);
+    }
+    bool anySolo()
+    {
+        for (auto* t : tracks()) if (t->isSolo (false)) return true;
+        for (auto* f : folders()) if (f->isSolo (false)) return true;
+        return false;
+    }
     static void setMute (te::AudioTrack& t, bool on) { t.state.setProperty (te::IDs::mute, on, &t.edit.getUndoManager()); }
     static void setSolo (te::AudioTrack& t, bool on) { t.state.setProperty (te::IDs::solo, on, &t.edit.getUndoManager()); }
 
@@ -759,6 +979,7 @@ public:
         if (len <= 0s) return false;
         te::Renderer::Parameters p (*editPtr);
         juce::BigInteger which; which.setBit (t.getIndexInEditTrackList());
+        for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack()) which.setBit (f->getIndexInEditTrackList());   // its folder's submix
         p.tracksToDo = which;
         p.destFile = out;
         p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();

@@ -415,6 +415,10 @@ private:
                 root->setProperty (t["id"].toString(), obj ({ { "volume", t["volume_db"] }, { "pan", t["pan"] }, { "mute", t["mute"] },
                                                               { "fx", fxMap (t["chain"]) } }));
         root->setProperty ("master", obj ({ { "fx", fxMap (s["master"]["chain"]) } }));
+        auto* folders = new juce::DynamicObject();
+        if (auto* f = s["folders"].getArray())
+            for (auto& x : *f) folders->setProperty (x["name"].toString(), juce::String ((double) x["volume_db"], 2) + "|" + (((bool) x["mute"]) ? "1" : "0"));
+        root->setProperty ("folders", juce::var (folders));
         return juce::var (root);
     }
     void saveSnapshot()
@@ -487,6 +491,24 @@ private:
                 diffFx (id, was["fx"], t["chain"], who);
             }
         diffFx ("master", snap["master"]["fx"], s["master"]["chain"], "the master");
+        // a folder's level (or mute) the user moved: its tracks' faders are kept, so the passes don't undo it
+        if (auto* f = s["folders"].getArray())
+            for (auto& x : *f)
+            {
+                const auto name = x["name"].toString();
+                const auto was = snap["folders"][juce::Identifier (name)].toString();
+                const auto now = juce::String ((double) x["volume_db"], 2) + "|" + (((bool) x["mute"]) ? "1" : "0");
+                if (was.isEmpty() || was == now) continue;
+                bool any = false;
+                if (auto* ts = s["tracks"].getArray())
+                    for (auto& t : *ts)
+                        if (t["folder"].toString() == name)
+                        {
+                            auto& l = locks[t["id"].toString()];
+                            if (! l.fader) { l.fader = true; any = true; }
+                        }
+                if (any) found.add ("the " + name + " folder's level");
+            }
         return found;
     }
 

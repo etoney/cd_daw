@@ -1419,6 +1419,158 @@ int main (int argc, char** argv)
     }
 
     // the limiter: no peak past the ceiling
+    if (only.isEmpty() || only == "parts")
+    {   // folders by instrument, several tracks moved together, effects on part of a track, song sections and notes
+        const double sr = 44100.0, len = 6.0;
+        auto pd = dir.getChildFile ("parts"); pd.createDirectory();
+        auto write = [&] (const juce::String& name, std::function<float (double)> f)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, f (i / sr));
+            auto file = pd.getChildFile (name);
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (file.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return file;
+        };
+        auto tone = [] (double hz, float amp) { return [hz, amp] (double t) { return (float) (amp * std::sin (2.0 * juce::MathConstants<double>::pi * hz * t)); }; };
+        auto clicks = [] (double t) { return (std::abs (t - 0.5) < 0.0005 || std::abs (t - 3.0) < 0.0005) ? 0.9f : 0.0f; };
+        juce::Array<juce::File> files { write ("Kick.wav", tone (60, 0.25f)), write ("Snare.wav", tone (200, 0.2f)), write ("Bass.wav", tone (90, 0.25f)),
+                                        write ("Gtr L.wav", tone (330, 0.15f)), write ("Gtr R.wav", tone (440, 0.15f)), write ("Lead Vox.wav", clicks) };
+        auto enginePtr = cdd::makeEngine ("DawTests");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        s.addStems (files);
+        cdd::DawControl c (s);
+        auto byName = [&s] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
+        auto rms = [] (const juce::File& f, double a, double b)
+        {
+            auto r = readWav (f);
+            if (r.sr <= 0) return -200.0;
+            const int i0 = (int) (a * r.sr), i1 = juce::jmin (r.buf.getNumSamples(), (int) (b * r.sr));
+            double sum = 0; int n = 0;
+            for (int ch = 0; ch < r.buf.getNumChannels(); ++ch) for (int i = i0; i < i1; ++i) { sum += r.buf.getSample (ch, i) * r.buf.getSample (ch, i); ++n; }
+            return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-20);
+        };
+        auto out = pd.getChildFile ("mix.wav");
+        s.renderMix (out, 32);
+        const double before = rms (out, 1.0, 5.0);
+
+        // folders
+        c.run ("folders", cdd::obj ({ { "action", "group" } }));
+        juce::StringArray names; for (auto* f : s.folders()) names.add (f->getName());
+        check (names.joinIntoString (",") == "Drums,Bass,Guitars,Vocals", "folders by instrument, in mixing order (" + names.joinIntoString (", ") + ")");
+        check (byName ("Kick").getParentFolderTrack() == s.folderNamed ("Drums") && byName ("Gtr R").getParentFolderTrack() == s.folderNamed ("Guitars"),
+               "each track in its family's folder");
+        check (s.tracks().size() == 6, "the tracks are all still there (" + juce::String (s.tracks().size()) + ")");
+        s.renderMix (out, 32);
+        check (std::abs (rms (out, 1.0, 5.0) - before) < 0.2, "folders at 0 dB: the mix sounds the same (" + juce::String (rms (out, 1.0, 5.0) - before, 2) + " dB)");
+        c.run ("set-track", cdd::obj ({ { "track", "Snare" }, { "solo", true } }));
+        s.renderMix (out, 32);
+        const double snareAlone = rms (out, 1.0, 5.0);
+        c.run ("set-folder", cdd::obj ({ { "folder", "Drums" }, { "volume_db", -6.0 } }));
+        s.renderMix (out, 32);
+        check (std::abs (rms (out, 1.0, 5.0) - snareAlone + 6.0) < 0.3, "a folder's level moves its tracks (" + juce::String (rms (out, 1.0, 5.0) - snareAlone, 2) + " dB)");
+        c.run ("set-track", cdd::obj ({ { "track", "Snare" }, { "solo", false } }));
+        c.run ("set-folder", cdd::obj ({ { "folder", "Drums" }, { "volume_db", 0.0 }, { "solo", true } }));
+        auto sess = c.run ("session", {});
+        int heardN = 0; for (auto& t : *sess["tracks"].getArray()) heardN += (bool) t["heard"] ? 1 : 0;
+        check (heardN == 2, "solo a folder: only its tracks are heard (" + juce::String (heardN) + ")");
+        c.run ("set-folder", cdd::obj ({ { "folder", "Drums" }, { "solo", false } }));
+        cdd::Session::setRole (byName ("Gtr R"), "Synth");
+        check (byName ("Gtr R").getParentFolderTrack() == s.folderNamed ("Keys and Synths"), "a new type moves the track to its folder");
+        cdd::Session::setRole (byName ("Gtr R"), "Rhythm Guitar");
+        check (s.folderNamed ("Keys and Synths") == nullptr, "an empty folder goes");
+        write ("Keys.wav", tone (500, 0.1f));
+        s.addStems ({ pd.getChildFile ("Keys.wav") });
+        check (byName ("Keys").getParentFolderTrack() == s.folderNamed ("Keys and Synths"), "new stems go into their folders");
+        // a track rendered alone in a folder goes through the folder (its level)
+        c.run ("set-folder", cdd::obj ({ { "folder", "Bass" }, { "volume_db", -6.0 } }));
+        auto lone = pd.getChildFile ("bass.wav");
+        s.renderTrack (byName ("Bass"), lone, 32);
+        const double bassFolded = rms (lone, 1.0, 5.0);
+        c.run ("set-folder", cdd::obj ({ { "folder", "Bass" }, { "volume_db", 0.0 } }));
+        s.renderTrack (byName ("Bass"), lone, 32);
+        check (std::abs (rms (lone, 1.0, 5.0) - bassFolded - 6.0) < 0.3, "a track rendered alone sounds through its folder ("
+               + juce::String (rms (lone, 1.0, 5.0) - bassFolded, 2) + " dB)");
+
+        // song sections and notes
+        c.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Verse" }, { "start", 0.0 }, { "end", 2.0 } }));
+        c.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Chorus" }, { "start", 2.0 }, { "end", 3.5 }, { "directions", "chorus +2 dB" } }));
+        c.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Verse 2" }, { "start", 3.5 }, { "end", 4.5 } }));
+        auto secs = c.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Chorus 2" }, { "start", 4.5 }, { "end", 6.0 } }));
+        check (secs["sections"].getArray()->size() == 4 && s.sectionRanges ("Chorus").size() == 2, "sections: four, two of them choruses");
+        c.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Bridge" }, { "start", 1.0 }, { "end", 2.5 } }));
+        check (std::abs ((double) s.sections()[0]["end"] - 1.0) < 1e-6 && std::abs ((double) s.sections()[2]["start"] - 2.5) < 1e-6,
+               "a new section trims the ones it overlaps");
+        auto nn = c.run ("notes", cdd::obj ({ { "action", "add" }, { "text", "too harsh here" }, { "start", 2.2 }, { "end", 3.0 }, { "track", "Gtr L" } }));
+        const auto nid = (*nn["notes"].getArray())[0]["id"].toString();
+        c.run ("notes", cdd::obj ({ { "action", "done" }, { "note", nid } }));
+        auto ss = c.run ("session", {});
+        check (ss["sections"].getArray()->size() == 5 && (bool) (*ss["notes"].getArray())[0]["done"] && (*ss["notes"].getArray())[0]["track"] == "Gtr L"
+               && ss["folders"].getArray()->size() == 5, "the session describes sections, notes and folders");
+
+        // effects on part of a track: a level change in the choruses, a reverb on one hit
+        c.run ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "trim" }, { "settings", cdd::obj ({ { "gain_db", 6.0 } }) }, { "section", "Chorus" } }));
+        s.renderTrack (byName ("Bass"), lone, 32);
+        const double inChorus = rms (lone, 2.7, 3.3), inVerse = rms (lone, 0.2, 0.9), chorus2 = rms (lone, 5.0, 5.8);
+        check (std::abs (inChorus - inVerse - 6.0) < 0.4 && std::abs (chorus2 - inVerse - 6.0) < 0.4,
+               "a level change on the choruses only (+" + juce::String (inChorus - inVerse, 2) + ", +" + juce::String (chorus2 - inVerse, 2) + " dB)");
+        auto fxs = c.run ("session", {})["tracks"];
+        bool listed = false;
+        for (auto& t : *fxs.getArray()) if (t["name"] == "Bass") for (auto& e : *t["chain"].getArray()) listed = listed || e["section"].getArray() != nullptr;
+        check (listed, "the session shows where a section effect works");
+        c.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "reverb" }, { "mix", 1.0 },
+                                          { "section", juce::Array<juce::var> { cdd::obj ({ { "start", 2.9 }, { "end", 3.1 } }) } } }));
+        auto vox = pd.getChildFile ("vox.wav");
+        s.renderTrack (byName ("Lead Vox"), vox, 32);
+        const double tailAfterInside = rms (vox, 3.1, 3.6), tailAfterOutside = rms (vox, 0.6, 1.1);
+        check (tailAfterInside > -60.0 && tailAfterOutside < -100.0, "a reverb on one hit rings on after it; the other hit stays dry ("
+               + juce::String (tailAfterInside, 1) + " vs " + juce::String (tailAfterOutside, 1) + " dB)");
+        bool threw = false;
+        try { c.run ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "eq" }, { "section", "Solo" } })); } catch (const std::exception&) { threw = true; }
+        check (threw, "a section that doesn't exist is refused");
+        // saved and opened again
+        auto sf = pd.getChildFile ("parts.cdsession");
+        check (s.saveAs (sf), "the session saves");
+        s.open (sf);
+        int secFx = 0; for (auto* t : s.tracks()) for (auto* fx : cdd::Session::chain (*t)) secFx += fx->isSectionEffect() ? 1 : 0;
+        check (s.folders().size() == 5 && s.sections().size() == 5 && s.notes().size() == 1 && secFx == 2, "folders, sections, notes and section effects come back on open");
+        s.renderTrack (byName ("Bass"), lone, 32);
+        check (std::abs (rms (lone, 2.7, 3.3) - rms (lone, 0.2, 0.9) - 6.0) < 0.4, "and the section effect still works only in its sections");
+
+        // several tracks moved together
+        {
+            cdd::DawView v (engine, s);
+            v.setSize (1600, 900);
+            auto& area = v.getArea();
+            area.pick (byName ("Kick"), {});
+            area.pick (byName ("Bass"), juce::ModifierKeys (juce::ModifierKeys::shiftModifier));
+            check (v.getView().selection.size() == 3, "Shift-click picks a range (" + juce::String (v.getView().selection.size()) + " tracks)");
+            area.pick (byName ("Snare"), juce::ModifierKeys (juce::ModifierKeys::altModifier));
+            check (v.getView().selection.size() == 2 && ! v.getView().selection.contains (&byName ("Snare")), "Option/Alt-click drops one");
+            area.pick (byName ("Gtr L"), juce::ModifierKeys (juce::ModifierKeys::altModifier));
+            check (v.getView().selection.size() == 3, "Option/Alt-click adds one");
+            const double k0 = cdd::Session::volumeDb (byName ("Kick")), b0 = cdd::Session::volumeDb (byName ("Bass")), g0 = cdd::Session::volumeDb (byName ("Gtr L"));
+            if (auto* h = area.headerFor (byName ("Kick"))) h->getVolume().setValue (k0 - 4.0, juce::sendNotificationSync);
+            check (std::abs (cdd::Session::volumeDb (byName ("Bass")) - (b0 - 4.0)) < 0.11 && std::abs (cdd::Session::volumeDb (byName ("Gtr L")) - (g0 - 4.0)) < 0.11
+                   && std::abs (cdd::Session::volumeDb (byName ("Snare")) - 0.0) < 0.01, "moving one picked track's level moves the others by as much");
+            area.pick (byName ("Kick"), {});
+            check (v.getView().selection.size() == 1, "a plain click picks just one again");
+            if (shots != juce::File())
+            {
+                v.getView().hlTrack = &byName ("Gtr L"); v.getView().hlStart = 1.0; v.getView().hlEnd = 2.0;
+                v.getView().pps = 1010.0 / s.length().inSeconds();
+                if (v.getView().changed) v.getView().changed();
+                v.getArea().refresh();
+                pump (300);
+                snapshot (v, shots.getChildFile ("parts.png"));
+            }
+        }
+    }
+
     if (only.isEmpty() || only == "tempokey")
     {   // tempo and key, read from stems: drums at 132 BPM, a bass and a guitar in E minor
         const double sr = 44100.0, bpm = 132.0, beat = 60.0 / bpm, len = 40.0;

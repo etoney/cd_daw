@@ -23,6 +23,13 @@ log = logging.getLogger("crucible_overlord")
 
 INSTRUCTIONS = """\
 CDMC CRUCIBLE (Castle Danger's stem processing tool): when it's open, use the daw_* tools.
+THE USER'S DIRECTIONS AND NOTES: daw_session lists the song's sections (verse, chorus...) with
+the user's "directions" for each ("chorus +2 dB", "more delay on the lead"), and notes the user
+put on the timeline ("too harsh here", on a track or across the mix, at a time or over a range).
+They're requests: carry them out with section effects (add-effect with "section": a section's
+name such as "Chorus" for every chorus, its id, or [{start, end}] seconds; only that part feeds
+the effect, so a reverb or echo rings on after it; "trim" with gain_db is a level change for just
+that part), levels and chains, then mark each note done (daw_notes action done) and say what you did.
 They reach everything directly: no menus, no waiting for a
 bounce. daw_session shows every track (number, name, level, pan, mute, solo)
 and every clip (id, file, start/end in seconds). daw_add_stems puts files or a
@@ -118,7 +125,9 @@ def build_server():
 
     @app.tool(description="CDMC Crucible: the whole session. Tracks (number, id, name, role, volume_db, pan, mute, solo, heard) "
                           "with their chain of effects (number, type, on, mix, settings) and their clips (id, name, file, start, end, "
-                          "length in seconds), the playhead, whether it's playing, the session file and length.")
+                          "length in seconds), the playhead, whether it's playing, the session file and length; the song (tempo, key, "
+                          "time signature, loop), its sections with the user's directions, the user's notes on the timeline, "
+                          "and the folders (by instrument, each with its level).")
     @_blocking
     def daw_session() -> dict:
         return _daw("session")
@@ -138,6 +147,12 @@ def build_server():
         "- set-track {track, volume_db | change_db, pan (-1 left..1 right), mute, solo, name, role}\n"
         "- add-effect {track, type, position (1 = first; default last), settings {name: value}, mix, on, key}\n"
         "- set-effect {track, effect, settings {name: value}, mix, on, key}\n"
+        "add-effect and set-effect also take section: a song section's name (\"Chorus\" = every chorus), its id, or "
+        "[{start, end}] in seconds; the effect then works on just those parts (\"none\": the whole track again). "
+        "trim with gain_db +2 in the choruses = the chorus 2 dB louder on that track.\n"
+        "- folders {action: group | ungroup}: the tracks into folders by instrument (Drums, Bass, Guitars, Keys and Synths, "
+        "Vocals, FX, Other), each a submix with its own level\n"
+        "- set-folder {folder, volume_db | change_db, mute, solo}: a whole group's level\n"
         "key (dynamic-eq and ducker only) = the track it listens to, or \"none\": a dynamic-eq on a guitar keyed to the "
         "lead vocal cuts its bands only while the vocal sings; a ducker on the bass keyed to the kick dips the bass's low end on "
         "each hit.\n"
@@ -243,6 +258,25 @@ def build_server():
     @_blocking
     def daw_references(action: Literal["list", "add", "remove", "select"] = "list", path: str | None = None) -> dict:
         return _daw("references", action=action, path=path)
+
+    @app.tool(description="CDMC Crucible: the song's sections (Intro, Verse, Chorus 2...) with the user's directions for each. "
+                          "action list, add {name, start, end (seconds), directions}, set {section (id or name), name, start, end, "
+                          "directions}, remove {section}. Sections don't overlap (a new one trims the others).")
+    @_blocking
+    def daw_sections(action: Literal["list", "add", "set", "remove"] = "list", name: str | None = None,
+                     start: float | None = None, end: float | None = None, directions: str | None = None,
+                     section: str | None = None) -> dict:
+        args = {k: v for k, v in {"name": name, "start": start, "end": end, "directions": directions, "section": section}.items() if v is not None}
+        return _daw("sections", action=action, **args)
+
+    @app.tool(description="CDMC Crucible: notes on the timeline (the user's, or yours): what should change there. "
+                          "action list, add {text, start, end (a range; leave out for a point), track (leave out: the whole mix)}, "
+                          "done {note} once you've dealt with it, reopen {note}, remove {note}.")
+    @_blocking
+    def daw_notes(action: Literal["list", "add", "done", "reopen", "remove"] = "list", text: str | None = None,
+                  start: float | None = None, end: float | None = None, track: str | None = None, note: str | None = None) -> dict:
+        args = {k: v for k, v in {"text": text, "start": start, "end": end, "track": track, "note": note}.items() if v is not None}
+        return _daw("notes", action=action, **args)
 
     @app.tool(description="CDMC Crucible: mix versions, whole snapshots of the session kept in it. action=save (name), load "
                           "(name; switches the session to it), delete, list. Make two or three takes (e.g. \"drier\", "

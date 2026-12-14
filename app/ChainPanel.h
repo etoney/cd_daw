@@ -5,6 +5,11 @@
 
 namespace cdd
 {
+inline juce::String timeLabel (double s)
+{
+    s = juce::jmax (0.0, s);
+    return juce::String ((int) (s / 60.0)) + ":" + juce::String::formatted ("%04.1f", std::fmod (s, 60.0));
+}
 class EffectCard : public juce::Component
 {
 public:
@@ -101,7 +106,15 @@ public:
         neo::drawPanel (g, r, 7.0f);
         const auto col = fx->isEnabled() ? neo::teal : neo::textFaint;
         g.setColour (col); g.setFont (neo::caps (11.5f));
-        g.drawText (juce::String (num) + "  " + fx->getName().toUpperCase(), juce::Rectangle<int> (12, 0, 150, headH), juce::Justification::centredLeft);
+        g.drawText (juce::String (num) + "  " + fx->getName().toUpperCase(), juce::Rectangle<int> (12, 0, 150, fx->isSectionEffect() ? headH - 10 : headH), juce::Justification::centredLeft);
+        if (fx->isSectionEffect())
+        {   // works on part of the track: where
+            juce::StringArray parts;
+            for (auto& r : fx->sections()) parts.add (timeLabel (r.getStart()) + "-" + timeLabel (r.getEnd()));
+            g.setFont (neo::caps (8.5f)); g.setColour (neo::amber);
+            g.drawText ("ONLY " + parts.joinIntoString (", "), juce::Rectangle<int> (12, headH - 11, getWidth() - 24, 10), juce::Justification::centredLeft, true);
+            g.setFont (neo::font (11.0f));
+        }
         g.setFont (neo::font (11.0f));
         if (fx->keyed())
         {

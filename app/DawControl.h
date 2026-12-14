@@ -31,7 +31,8 @@ public:
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
-                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "song" };
+                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "song",
+                 "folders", "set-folder", "sections", "notes" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -55,6 +56,8 @@ public:
         if (command == "redo")      { auto ok = session.redo(); return obj ({ { "redone", ok }, { "session", describe() } }); }
         if (command == "transport") return transport (args);
         if (command == "song")      return song (args);
+        if (command == "sections")  return sectionsCmd (args);
+        if (command == "notes")     return notesCmd (args);
         if (command == "render")    return render (args);
         if (command == "new")       { session.newSession(); return describe(); }
         if (command == "projects")
@@ -310,6 +313,7 @@ public:
         int n = 0;
         bool anySolo = false;
         for (auto* t : session.tracks()) anySolo = anySolo || t->isSolo (false);
+        for (auto* f : session.folders()) anySolo = anySolo || f->isSolo (false);
         for (auto* t : session.tracks())
         {
             juce::Array<juce::var> cl;
@@ -325,8 +329,9 @@ public:
             tr.add (obj ({ { "number", ++n }, { "id", t->itemID.toString() }, { "name", t->getName() },
                            { "volume_db", round3 (Session::volumeDb (*t)) }, { "pan", round3 (Session::pan (*t)) },
                            { "mute", t->isMuted (false) }, { "solo", t->isSolo (false) },
-                           { "heard", ! t->isMuted (false) && (! anySolo || t->isSolo (false)) },
+                           { "heard", Session::heard (*t, anySolo) },
                            { "role", Session::role (*t) },
+                           { "folder", t->getParentFolderTrack() != nullptr ? juce::var (t->getParentFolderTrack()->getName()) : juce::var() },
                            { "trim_db", [t] { auto* tr = Session::trimOf (*t); return tr != nullptr ? juce::var (round3 (tr->stored (tr->indexOf ("gain_db")))) : juce::var(); }() },
                            { "chain", describeChain (*t) },
                            { "clips", cl } }));
@@ -337,6 +342,7 @@ public:
                       { "length", round3 (session.length().inSeconds()) },
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },
                       { "song", describeSong() },
+                      { "sections", describeSections() }, { "notes", describeNotes() }, { "folders", describeFolders() },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
                       { "references", [this] { juce::Array<juce::var> r; for (auto& f : session.references()) r.add (f.getFullPathName()); return r; }() },
                       { "active_reference", session.activeReference().getFullPathName() },
@@ -354,6 +360,12 @@ public:
             if (juce::String (defs[(size_t) i].id) != "mix") settings->setProperty (defs[(size_t) i].id, round3 (fx.stored (i)));
         auto r = obj ({ { "number", number }, { "id", fx.itemID.toString() }, { "type", juce::String (fx.kind()) },
                         { "on", fx.isEnabled() }, { "mix", round3 (fx.stored (fx.indexOf ("mix"))) }, { "settings", juce::var (settings) } });
+        if (fx.isSectionEffect())
+        {
+            juce::Array<juce::var> secs;
+            for (auto& r : fx.sections()) secs.add (obj ({ { "start", round3 (r.getStart()) }, { "end", round3 (r.getEnd()) } }));
+            r.getDynamicObject()->setProperty ("section", secs);
+        }
         if (fx.keyed())
         {
             auto* k = Session::keyOf (fx);
@@ -604,6 +616,23 @@ private:
 
     juce::var change (const juce::String& command, const juce::var& a)
     {
+        if (command == "folders")
+        {
+            const auto action = a.getProperty ("action", "group").toString();
+            if (action == "group") session.placeInFolders();
+            else if (action == "ungroup") session.removeFolders();
+            else throw CommandError ("folders action is group or ungroup");
+            return obj ({ { "folders", describeFolders() } });
+        }
+        if (command == "set-folder")
+        {
+            auto& f = folder (a);
+            if (a.hasProperty ("volume_db")) Session::setFolderVolumeDb (f, (double) a["volume_db"]);
+            else if (a.hasProperty ("change_db")) Session::setFolderVolumeDb (f, Session::folderVolumeDb (f) + (double) a["change_db"]);
+            if (a.hasProperty ("mute")) Session::setFolderMute (f, (bool) a["mute"]);
+            if (a.hasProperty ("solo")) Session::setFolderSolo (f, (bool) a["solo"]);
+            return obj ({ { "folders", describeFolders() } });
+        }
         if (command == "add-effect")
         {
             const auto type = a.getProperty ("type", "").toString();
@@ -918,6 +947,7 @@ private:
             }
         if (a.hasProperty ("mix")) fx.set (fx.indexOf ("mix"), (float) (double) a["mix"]);
         if (a.hasProperty ("on")) fx.setOn ((bool) a["on"]);
+        if (a.hasProperty ("section")) fx.setSections (rangesFrom (a["section"]));
         if (a.hasProperty ("key"))
         {
             if (! fx.keyed()) throw CommandError (std::string ("a ") + fx.kind() + " doesn't listen to another track (dynamic-eq and ducker do)");
@@ -925,6 +955,123 @@ private:
             if (k.isVoid() || k.toString().isEmpty() || k.toString().equalsIgnoreCase ("none")) Session::setKey (fx, nullptr);
             else Session::setKey (fx, &track (obj ({ { "track", k } })));
         }
+    }
+
+    /** "Chorus" (each chorus), a section id, {start, end}, or a list of those; "none" or null: the whole track. */
+    std::vector<juce::Range<double>> rangesFrom (const juce::var& v)
+    {
+        std::vector<juce::Range<double>> out;
+        if (v.isVoid() || v.toString().equalsIgnoreCase ("none") || v.toString().isEmpty() && ! v.isObject() && ! v.isArray()) return out;
+        auto one = [&] (const juce::var& x)
+        {
+            if (x.isObject())
+            {
+                const double a = x["start"], b = x["end"];
+                if (b <= a) throw CommandError ("a section's end comes after its start");
+                out.push_back ({ a, b });
+                return;
+            }
+            auto r = session.sectionRanges (x.toString());
+            if (r.empty())
+            {
+                juce::StringArray names; for (auto c : session.sections()) names.add (c["name"].toString());
+                throw CommandError ("no section '" + x.toString().toStdString() + "'" + (names.isEmpty() ? std::string (": the song has no sections yet (sections add)")
+                                                                                           : ". Sections: " + names.joinIntoString (", ").toStdString()));
+            }
+            out.insert (out.end(), r.begin(), r.end());
+        };
+        if (auto* arr = v.getArray()) for (auto& x : *arr) one (x); else one (v);
+        return out;
+    }
+
+    juce::var describeSections()
+    {
+        juce::Array<juce::var> out;
+        for (auto c : session.sections())
+            out.add (obj ({ { "id", c["id"] }, { "name", c["name"] }, { "start", round3 ((double) c["start"]) }, { "end", round3 ((double) c["end"]) },
+                            { "directions", c["directions"] } }));
+        return out;
+    }
+    juce::var describeNotes()
+    {
+        juce::Array<juce::var> out;
+        for (auto c : session.notes())
+            out.add (obj ({ { "id", c["id"] }, { "text", c["text"] }, { "start", round3 ((double) c["start"]) }, { "end", round3 ((double) c["end"]) },
+                            { "track", [&] { auto id = c["track"].toString(); for (auto* t : session.tracks()) if (t->itemID.toString() == id) return juce::var (t->getName()); return juce::var(); }() },
+                            { "done", (bool) c["done"] } }));
+        return out;
+    }
+    juce::var describeFolders()
+    {
+        juce::Array<juce::var> out;
+        for (auto* f : session.folders())
+        {
+            juce::Array<juce::var> names;
+            for (auto* t : f->getAllSubTracks (false)) names.add (t->getName());
+            out.add (obj ({ { "name", f->getName() }, { "volume_db", round3 (Session::folderVolumeDb (*f)) }, { "mute", f->isMuted (false) },
+                            { "solo", f->isSolo (false) }, { "tracks", names } }));
+        }
+        return out;
+    }
+    /** Song sections: list, add {name, start, end, directions}, set {section, name, start, end, directions}, remove {section}. */
+    juce::var sectionsCmd (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "list").toString();
+        auto& um = session.edit().getUndoManager();
+        if (action == "add")
+        {
+            const auto name = a.getProperty ("name", "").toString().trim();
+            if (name.isEmpty()) throw CommandError ("give the section a name (Intro, Verse 1, Chorus...)");
+            if (! a.hasProperty ("start") || ! a.hasProperty ("end")) throw CommandError ("a section needs start and end (seconds)");
+            um.beginNewTransaction ("Add section");
+            session.addSection (name, (double) a["start"], (double) a["end"], a.getProperty ("directions", "").toString());
+        }
+        else if (action == "set" || action == "remove")
+        {
+            auto c = session.findItem (session.sectionsTree(), a.getProperty ("section", "").toString());
+            if (! c.isValid()) throw CommandError ("no such section: give its id or name (sections list)");
+            um.beginNewTransaction (action == "set" ? "Change section" : "Remove section");
+            if (action == "remove") session.sectionsTree().removeChild (c, &um);
+            else
+                for (auto* k : { "name", "start", "end", "directions" })
+                    if (a.hasProperty (k)) c.setProperty (k, a[k], &um);
+        }
+        else if (action != "list") throw CommandError ("sections action is list, add, set or remove");
+        return obj ({ { "sections", describeSections() } });
+    }
+    /** Notes on the timeline: list, add {text, start, end, track}, done {note}, reopen {note}, remove {note}. */
+    juce::var notesCmd (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "list").toString();
+        auto& um = session.edit().getUndoManager();
+        if (action == "add")
+        {
+            const auto text = a.getProperty ("text", "").toString().trim();
+            if (text.isEmpty() || ! a.hasProperty ("start")) throw CommandError ("a note needs text and start (seconds); end for a range");
+            juce::String tid;
+            if (a.hasProperty ("track") && a["track"].toString().isNotEmpty()) tid = track (a).itemID.toString();
+            um.beginNewTransaction ("Add note");
+            session.addNote (text, (double) a["start"], (double) a.getProperty ("end", a["start"]), tid);
+        }
+        else if (action == "done" || action == "reopen" || action == "remove")
+        {
+            auto c = session.findItem (session.notesTree(), a.getProperty ("note", "").toString());
+            if (! c.isValid()) throw CommandError ("no such note: give its id (notes list)");
+            um.beginNewTransaction ("Note");
+            if (action == "remove") session.notesTree().removeChild (c, &um);
+            else c.setProperty ("done", action == "done", &um);
+        }
+        else if (action != "list") throw CommandError ("notes action is list, add, done, reopen or remove");
+        return obj ({ { "notes", describeNotes() } });
+    }
+    te::FolderTrack& folder (const juce::var& a)
+    {
+        const auto name = a.getProperty ("folder", "").toString();
+        if (auto* f = session.folderNamed (name)) return *f;
+        for (auto* f : session.folders()) if (f->getName().containsIgnoreCase (name) && name.isNotEmpty()) return *f;
+        juce::StringArray names; for (auto* f : session.folders()) names.add (f->getName());
+        throw CommandError (names.isEmpty() ? "the tracks aren't in folders yet (folders {action: group})"
+                                            : "no folder '" + name.toStdString() + "'. Folders: " + names.joinIntoString (", ").toStdString());
     }
 
     static juce::var clipInfo (te::Clip& c)

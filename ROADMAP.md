@@ -47,14 +47,15 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
 - Mix versions: Claude makes two or three takes (drier, wetter...); you pick by ear and can go back to any saved version.
 - Comparing against parts of the reference (stem separation): skipped for now.
 
-### 3. Effects on a highlighted section
-- Highlight part of a track, right-click, pick an effect from a dropdown (reverb, delay, flanger, phaser...).
-- Only the highlighted part is fed into the effect, which keeps running, so tails ring out naturally.
+### 3. Effects on a highlighted section (built, in the next build)
+- Cmd/Ctrl-drag over part of a track to highlight it, right-click, pick an effect (reverb, delay, flanger, phaser, a level change...).
+- Only the highlighted part is fed into the effect, which keeps running, so tails ring out naturally. Claude can do the same
+  (add-effect with a section: a section's name, every chorus at once, or times).
 
-### 4. Song sections and directions
-- Label sections (intro, verse, chorus, bridge, solo...).
-- Give directions per section ("chorus +2 dB", "bridge: more delay on the lead"), by you or Claude.
-- Notes on the timeline: click a spot or highlight a range and type "too harsh here"; Claude fixes just that part.
+### 4. Song sections and directions (built, in the next build)
+- Sections (intro, verse, chorus, bridge, solo...) along the bottom of the ruler: drag there, or mark a highlight as one.
+- Directions per section ("chorus +2 dB", "bridge: more delay on the lead"), by you or Claude.
+- Notes on the timeline: a spot or a range (on one track or the whole mix), "too harsh here"; Claude fixes that part and marks the note done.
 
 ### 5. Clean-up and sync
 - Find and silence gaps: stretches below a level (amp hiss, noise between phrases) silenced with short fades; adjustable threshold.
@@ -67,7 +68,7 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
 - Pitch correction for vocals: gentle, natural correction to the song's key by default, with a stronger setting as an effect; Claude can apply it where notes drift.
 - Reference suggester: Crucible profiles the song (tempo, key, what's on the tracks, density and tone; you confirm the genre or a band you're aiming for), Claude searches for well-mixed songs that fit and explains each pick. A "Get it on Qobuz" link for each (Qobuz affiliate program through Awin, routed through castledangermusic.com/go/... so links can change without a new build), with a short commission disclosure and other sources when a song isn't on Qobuz. Once loaded, Crucible checks the reference suits the song and the master.
 - A tuner built in.
-- Folders by instrument type (Drums, Guitars, Bass, Vocals, Keys and synths, FX), made from each track's type: each folder has its own volume (and mute/solo) to move the whole group at once, folds open or closed, and can later work as a bus (its own chain: glue compression on the drums, one reverb for the vocals).
-- Select several tracks at once (Shift/Cmd-click their headers) and move their volume, pan, mute, solo or track type together; volume moves keep each track's level relative to the others.
+- Folders by instrument type (built, in the next build): FOLDERS puts the tracks into Drums, Bass, Guitars, Keys and Synths, Vocals, FX and Other, each a submix with its own level, mute and solo, open or closed; a track whose type changes moves folders. Still to come: each folder's own chain (a bus: glue compression on the drums, one reverb for the vocals).
+- Several tracks at once (built, in the next build): Shift-click a range of headers, Option/Alt-click to add or drop one; level, pan, mute, solo and track type move together, levels by the same amount from where each is.
 - Crash protection: other companies' plugins run separately from the DAW so a crashing plugin can't take the session down; frequent auto-saves.
 - Genre templates: start from tracks, track types and chains already set up (for example "Metal: 2 rhythm guitars, lead, bass, drums, vocal"). No pop.
