@@ -1348,6 +1348,7 @@ int main (int argc, char** argv)
             v.getView().pps = 1010.0 / s.length().inSeconds();   // the whole song across the lanes
             if (v.getView().changed) v.getView().changed();
             for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);
+            for (int i = 0; i < 300 && s.tempoKeySource().isEmpty(); ++i) pump (50);   // the tempo and key, read from the stems
             pump (400);
             snapshot (v, shots.getChildFile ("crucible_site.png"));
         }
