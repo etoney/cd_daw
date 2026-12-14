@@ -3,6 +3,7 @@
 // Overlord sends them over Castle Danger Link (see DawLink); the tests call them directly.
 // Each command that changes the session is one undo step, so whatever Claude did can be undone.
 #include "Session.h"
+#include "Analysis.h"
 
 namespace cdd
 {
@@ -32,7 +33,7 @@ public:
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
                  "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "song",
-                 "folders", "set-folder", "sections", "notes" };
+                 "folders", "set-folder", "sections", "notes", "review" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -57,6 +58,7 @@ public:
         if (command == "transport") return transport (args);
         if (command == "song")      return song (args);
         if (command == "sections")  return sectionsCmd (args);
+        if (command == "review")    return reviewCmd (args);
         if (command == "notes")     return notesCmd (args);
         if (command == "render")    return render (args);
         if (command == "new")       { session.newSession(); return describe(); }
@@ -343,6 +345,7 @@ public:
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },
                       { "song", describeSong() },
                       { "sections", describeSections() }, { "notes", describeNotes() }, { "folders", describeFolders() },
+                      { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
                       { "references", [this] { juce::Array<juce::var> r; for (auto& f : session.references()) r.add (f.getFullPathName()); return r; }() },
                       { "active_reference", session.activeReference().getFullPathName() },
@@ -1064,6 +1067,124 @@ private:
         else if (action != "list") throw CommandError ("notes action is list, add, done, reopen or remove");
         return obj ({ { "notes", describeNotes() } });
     }
+    //==============================================================================
+    // Claude's review of the mix: everything to judge it by in one answer (the context), and its findings (post),
+    // shown in CLAUDE'S CHANGES. REVIEW in Crucible leaves a request Claude sees in the session.
+    static juce::var measureVar (const Measure& m)
+    {
+        auto* bands = new juce::DynamicObject();
+        for (int k = 0; k < Measure::numBands; ++k) bands->setProperty (Measure::bandNames[k], round3 (m.share[k]));
+        return obj ({ { "lufs", round3 (m.lufs) }, { "true_peak_db", round3 (m.truePeakDb) }, { "peak_to_loudness_db", round3 (m.plr) },
+                      { "loudness_range_lu", round3 (m.lra) }, { "side_to_mid_db", round3 (m.sideToMidDb) }, { "band_share_db", juce::var (bands) } });
+    }
+    juce::String stageNow()
+    {
+        juce::String st = "stems";
+        if (onStage) { try { st = onStage ("mix-status", {})["stage"].toString(); } catch (...) {} }
+        return st == "mastered" ? "after_master" : st == "stems" ? "before_mix" : "after_mix";
+    }
+    juce::var reviewCmd (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "context").toString();
+        auto& state = session.edit().state;
+        const auto stage = a.getProperty ("stage", "").toString().isNotEmpty() ? a["stage"].toString() : stageNow();
+        if (! juce::StringArray { "before_mix", "after_mix", "after_master" }.contains (stage))
+            throw CommandError ("stage is before_mix, after_mix or after_master");
+        if (action == "request")
+        {
+            state.setProperty ("cdReviewRequest", stage, nullptr);
+            return obj ({ { "requested", stage } });
+        }
+        if (action == "clear")
+        {
+            state.removeChild (state.getChildWithName ("CDREVIEW"), nullptr);
+            state.removeProperty ("cdReviewRequest", nullptr);
+            return obj ({ { "cleared", true } });
+        }
+        if (action == "post")
+        {
+            juce::ValueTree rv ("CDREVIEW");
+            rv.setProperty ("stage", stage, nullptr);
+            rv.setProperty ("summary", a.getProperty ("summary", "").toString(), nullptr);
+            rv.setProperty ("when", juce::Time::getCurrentTime().formatted ("%b %d, %H:%M"), nullptr);
+            if (auto* f = a.getProperty ("findings", {}).getArray())
+                for (auto& x : *f)
+                {
+                    juce::ValueTree item ("FINDING");
+                    const auto kind = x.getProperty ("kind", "suggestion").toString();
+                    item.setProperty ("kind", juce::StringArray { "issue", "good", "suggestion" }.contains (kind) ? kind : juce::String ("suggestion"), nullptr);
+                    item.setProperty ("text", x.isObject() ? x.getProperty ("text", "").toString() : x.toString(), nullptr);
+                    item.setProperty ("track", x.getProperty ("track", "").toString(), nullptr);
+                    rv.appendChild (item, nullptr);
+                }
+            if (rv.getNumChildren() == 0 && rv["summary"].toString().isEmpty()) throw CommandError ("post a summary and/or findings [{kind: issue|good|suggestion, text, track}]");
+            state.removeChild (state.getChildWithName ("CDREVIEW"), nullptr);
+            state.appendChild (rv, nullptr);
+            state.removeProperty ("cdReviewRequest", nullptr);
+            if (session.onChangesChanged) session.onChangesChanged();
+            return obj ({ { "posted", rv.getNumChildren() }, { "stage", stage } });
+        }
+        if (action != "context") throw CommandError ("review action is context, request, post or clear");
+
+        // the context: what Claude judges the mix by
+        static const std::map<juce::String, juce::StringArray> checklist {
+            { "before_mix", { "Each track's type (role) fits what's on it; names can mislead (a 'Lead' that's a guitar, a DI that should be muted).",
+                              "The reference suits this song: genre, tempo, key, density and loudness. Say if another would serve better.",
+                              "The user's section directions and open notes: plan how each will be done.",
+                              "Anything the user asked for in the conversation (what's the focus, dry or wet, how loud).",
+                              "Fix the setup with daw_edit (each change with its reason), then press MIX (daw_stage mix)." } },
+            { "after_mix", { "The mix against the reference: tone by band, loudness range, peak-to-loudness, width. Name what stands out and why "
+                             "(the reference may differ for a reason that doesn't apply: a different arrangement, a bass-heavy master).",
+                             "Balance: the lead (vocal, or what the user named) on top and clear; anything buried or too loud.",
+                             "Tracks pushed too far: big EQ moves, compressors at their limits, clippers shaving a lot.",
+                             "Pans and width, the low end centred; doubles either side.",
+                             "Section directions and open notes not done yet.",
+                             "Post the findings (review post), propose the changes, make the ones the user agrees to (daw_edit with reasons), "
+                             "then REFINE: it keeps them and fits the rest around them." } },
+            { "after_master", { "The master against the reference: loudness, true peak, tone, density (peak-to-loudness).",
+                                "Did MASTER stop short of -9 LUFS (the report says)? Then the mix needs more control first: say which tracks.",
+                                "Squashed? A master far denser than the reference sounds flat; harsh highs or a boomy low end show up after limiting.",
+                                "Say whether to REFINE and MASTER again, and what to change first." } } };
+        auto out = new juce::DynamicObject();
+        juce::var result (out);
+        out->setProperty ("stage", stage);
+        out->setProperty ("checklist", juce::var (checklist.at (stage)));
+        out->setProperty ("session", describe());
+        if (onStage) { try { out->setProperty ("mix_status", onStage ("mix-status", {})); } catch (...) {} }
+        const auto ref = session.activeReference();
+        Measure refM;
+        if (ref.existsAsFile())
+        {
+            refM = analysis::measureFile (ref);
+            if (refM.ok) out->setProperty ("reference", obj ({ { "file", ref.getFileName() }, { "measure", measureVar (refM) } }));
+        }
+        else out->setProperty ("reference", "none yet: ask the user for a song to aim at (the REF lane)");
+        if (stage != "before_mix" && ! session.tracks().isEmpty())
+        {
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-review-mix.wav");
+            juce::File heardFile = tmp;
+            if (stage == "after_master")
+                if (auto mf = juce::File (out->getProperty ("mix_status")["master_file"].toString()); mf.existsAsFile()) heardFile = mf;
+            if (heardFile == tmp && ! session.renderMix (tmp, 32)) throw CommandError ("the mix couldn't be rendered for the review");
+            auto m = analysis::measureFile (heardFile);
+            if (m.ok)
+            {
+                out->setProperty (stage == "after_master" ? "master" : "mix", measureVar (m));
+                if (refM.ok)
+                {
+                    auto* d = new juce::DynamicObject();
+                    for (int k = 0; k < Measure::numBands; ++k) d->setProperty (Measure::bandNames[k], round3 (m.share[k] - refM.share[k]));
+                    out->setProperty ("against_reference", obj ({ { "band_share_db", juce::var (d) },
+                                                                  { "peak_to_loudness_db", round3 (m.plr - refM.plr) },
+                                                                  { "loudness_range_lu", round3 (m.lra - refM.lra) },
+                                                                  { "side_to_mid_db", round3 (m.sideToMidDb - refM.sideToMidDb) } }));
+                }
+            }
+            tmp.deleteFile();
+        }
+        return result;
+    }
+
     te::FolderTrack& folder (const juce::var& a)
     {
         const auto name = a.getProperty ("folder", "").toString();

@@ -23,6 +23,13 @@ log = logging.getLogger("crucible_overlord")
 
 INSTRUCTIONS = """\
 CDMC CRUCIBLE (Castle Danger's stem processing tool): when it's open, use the daw_* tools.
+REVIEWING THE MIX: when the user asks for a review, or daw_session shows a review_request (they pressed
+REVIEW), call daw_review: it gives the checklist and the measurements for the stage. Add the judgment
+the numbers can't (the reference may differ for a reason that doesn't apply; what the user said
+matters most), post the findings so they show in Crucible, then propose changes in plain words and
+make only the ones the user agrees to. Before MIX: fix track types, question a reference that doesn't
+suit the song, plan the directions, then press MIX. After MIX: changes, then REFINE. After MASTER: say
+whether to REFINE and MASTER again.
 THE USER'S DIRECTIONS AND NOTES: daw_session lists the song's sections (verse, chorus...) with
 the user's "directions" for each ("chorus +2 dB", "more delay on the lead"), and notes the user
 put on the timeline ("too harsh here", on a track or across the mix, at a time or over a range).
@@ -258,6 +265,20 @@ def build_server():
     @_blocking
     def daw_references(action: Literal["list", "add", "remove", "select"] = "list", path: str | None = None) -> dict:
         return _daw("references", action=action, path=path)
+
+    @app.tool(description=(
+        "CDMC Crucible: review the mix like an engineer. action=context (default) gives, in one answer, a checklist for the "
+        "stage (before_mix: the setup; after_mix: the mix against the reference; after_master: the master), the session, "
+        "MIX's report, and the mix (or master) and the reference measured with how they differ (renders the mix: takes a "
+        "moment). Judge it, then action=post with a summary and findings [{kind: issue | good | suggestion, text, track}] so "
+        "they show in Crucible's CLAUDE'S CHANGES; propose changes and make only the ones the user agrees to (daw_edit with "
+        "reasons), then REFINE (daw_stage) keeps them. stage defaults to where the mix is. The user's REVIEW button leaves "
+        "a request (review_request in daw_session); action=clear removes the posted review."))
+    @_blocking
+    def daw_review(action: Literal["context", "post", "request", "clear"] = "context",
+                   stage: Literal["before_mix", "after_mix", "after_master"] | None = None,
+                   summary: str | None = None, findings: list[dict] | None = None) -> dict:
+        return _daw("review", timeout=600.0, action=action, stage=stage, summary=summary, findings=findings)
 
     @app.tool(description="CDMC Crucible: the song's sections (Intro, Verse, Chorus 2...) with the user's directions for each. "
                           "action list, add {name, start, end (seconds), directions}, set {section (id or name), name, start, end, "

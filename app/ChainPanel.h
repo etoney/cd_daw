@@ -395,6 +395,13 @@ public:
     void refresh()
     {
         rows.clear();
+        review.reset();
+        auto rv = session.edit().state.getChildWithName ("CDREVIEW");
+        if (rv.isValid() && rv.getNumChildren() + rv["summary"].toString().length() > 0)
+        {
+            review = std::make_unique<ReviewCard> (rv);
+            list.addAndMakeVisible (*review);
+        }
         for (int i = session.changes.size(); --i >= 0;)
         {
             auto* row = rows.add (new Row (session.changes.getReference (i)));
@@ -409,7 +416,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (rows.isEmpty())
+        if (rows.isEmpty() && review == nullptr)
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
             g.drawFittedText ("Nothing yet. When Claude changes the mix, each change shows here with its reason, "
@@ -430,6 +437,51 @@ public:
     }
 
 private:
+    /** Claude's review of the mix: what it heard, as findings, at the top of the list. */
+    struct ReviewCard : public juce::Component
+    {
+        explicit ReviewCard (juce::ValueTree v) : review (v) {}
+        juce::ValueTree review;
+        static juce::String stageName (const juce::String& s)
+        {
+            return s == "before_mix" ? "BEFORE MIX" : s == "after_master" ? "AFTER MASTER" : "AFTER MIX";
+        }
+        juce::AttributedString text (int) const
+        {
+            juce::AttributedString a;
+            if (review["summary"].toString().isNotEmpty()) a.append (review["summary"].toString() + "\n", neo::font (12.5f), neo::text);
+            for (auto f : review)
+            {
+                const auto kind = f["kind"].toString();
+                const auto col = kind == "good" ? neo::good : kind == "issue" ? neo::amber : neo::cyan;
+                a.append ("\n" + juce::String (kind == "good" ? "+  " : kind == "issue" ? "!  " : ">  "), neo::font (12.0f, true), col);
+                if (f["track"].toString().isNotEmpty()) a.append (f["track"].toString() + ": ", neo::font (12.0f, true), neo::text);
+                a.append (f["text"].toString(), neo::font (12.0f), neo::textDim);
+            }
+            return a;
+        }
+        int heightFor (int w) const
+        {
+            juce::TextLayout t; t.createLayout (text (w), (float) (w - 28));
+            return 34 + (int) std::ceil (t.getHeight()) + 12;
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (2.0f);
+            neo::drawPanel (g, r, 6.0f);
+            g.setColour (neo::teal); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.2f);
+            auto area = getLocalBounds().reduced (14, 8);
+            g.setFont (neo::caps (10.5f)); g.setColour (neo::teal);
+            g.drawText ("CLAUDE'S REVIEW  /  " + stageName (review["stage"].toString()), area.removeFromTop (18), juce::Justification::centredLeft);
+            g.setFont (neo::caps (8.5f)); g.setColour (neo::textFaint);
+            g.drawText (review["when"].toString(), getLocalBounds().reduced (14, 8).removeFromTop (18), juce::Justification::centredRight);
+            area.removeFromTop (6);
+            juce::TextLayout t; t.createLayout (text (getWidth()), (float) area.getWidth());
+            t.draw (g, area.toFloat());
+        }
+    };
+    std::unique_ptr<ReviewCard> review;
+
     struct Row : public juce::Component
     {
         explicit Row (const Change& c) : change (c)
@@ -483,6 +535,7 @@ private:
     {
         const int w = juce::jmax (200, viewport.getMaximumVisibleWidth());
         int y = 0;
+        if (review != nullptr) { const int h = review->heightFor (w); review->setBounds (0, y, w, h); y += h + 8; }
         for (auto* r : rows) { const int h = r->heightFor (w); r->setBounds (0, y, w, h); y += h + 4; }
         list.setSize (w, juce::jmax (y, 10));
     }

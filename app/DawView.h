@@ -1302,6 +1302,7 @@ public:
         updateLamp.onShown = [this] { repaint (logoArea); };
         stageBar.onVersions = [this] { showVersions(); };
         stageBar.onExport = [this] { exportMix(); };
+        stageBar.onReview = [this] { askForReview(); };
         meters.statusText = [this] { return footerStatus(); };
         meters.onStatusClick = [this] { saveSession (false); };
         audioBtn.onClick = [this] { showAudioSettings(); };
@@ -1459,7 +1460,8 @@ public:
             const bool busy = activityUntil > 0;
             g.setFont (neo::caps (8.0f));
             g.setColour (busy && ! activityOk ? neo::bad : aiShown ? neo::teal : neo::textFaint);
-            g.drawText (busy ? activity.toUpperCase() : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
+            const bool asked = session.edit().state.getProperty ("cdReviewRequest").toString().isNotEmpty();
+            g.drawText (busy ? activity.toUpperCase() : asked ? "REVIEW ASKED FOR" : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
         }
 
         // the stems bar over the track headers
@@ -1962,6 +1964,24 @@ private:
 
     //==============================================================================
     // Folders, the highlight's menu, song sections and notes
+    /** REVIEW: leaves a request in the session for Claude, and puts what to say to Claude on the clipboard. */
+    void askForReview()
+    {
+        auto r = control.run ("review", obj ({ { "action", "request" } }));
+        const auto stage = r["requested"].toString();
+        const juce::String what = stage == "before_mix" ? "check the setup before MIX (track types, the reference, my directions and notes)"
+                                : stage == "after_master" ? "review the master against the reference"
+                                                          : "review the mix against the reference and tell me what stands out";
+        const juce::String prompt = "In Crucible, " + what + ".";
+        juce::SystemClipboard::copyTextToClipboard (prompt);
+        side.show (true);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Ask Claude for a review",
+            "Copied for you: \u201c" + prompt + "\u201d\n\nPaste it to Claude (the desktop app, with Crucible's Overlord connected: the CLAUDE light). "
+            "Claude listens through Crucible, posts what it finds in CLAUDE'S CHANGES and suggests changes; it makes only the ones you agree to, "
+            "and REFINE keeps them."
+            + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
+        repaint();
+    }
     void toggleFolders()
     {
         session.edit().getUndoManager().beginNewTransaction (session.folders().isEmpty() ? "Folders" : "No folders");

@@ -24,12 +24,13 @@ Updated 2026-12-13.
 - The mix flow, built into Crucible: MIX (every step and pass, no approvals, ends at -6 dBFS), the user's own changes, REFINE (the user's changes locked, the rest refitted), MASTER (tone, glue and a limiter to -9 LUFS, true peak -1 dBFS; the master exported). Claude presses the same buttons through Overlord.
 - Transient shaper, 3-band multiband compressor, and phase alignment (polarity flip and sub-millisecond delay; Claude lines up mics on the same source).
 
-## Next: Claude reviews the mix
-MIX does the measurable work; Claude adds the judgment the rules can't. Works without Claude, better with it.
-- Before MIX (Claude connected): Claude checks track types, that the reference suits the song, and what the user asked for ("guitars are the focus", "keep the vocal dry"), and fixes the setup first.
-- After MIX, in your turn: Claude reads the report and the session, says what stands out (a band the reference has for a different reason, a track pushed or squashed too far), and makes the changes you agree to; REFINE keeps them like your own.
-- After MASTER: Claude checks the master against the reference and says whether another REFINE is needed.
-- A REVIEW button beside REPORT asks Claude for the after-MIX review from inside Crucible.
+## Claude reviews the mix (built, in the next build)
+MIX does the measurable work; Claude adds the judgment the rules can't. Works without Claude; better with it.
+- REVIEW (beside REPORT) leaves a request Claude sees, and copies what to say to Claude.
+- daw_review gives Claude, in one answer, a checklist for the stage (before MIX: the setup; after MIX: the mix against
+  the reference; after MASTER: the master), the session, MIX's report, and the mix and the reference measured with how
+  they differ. Claude posts its findings into CLAUDE'S CHANGES, proposes changes, makes the ones you agree to, and
+  REFINE keeps them.
 
 ## Planned, in order
 

@@ -183,3 +183,10 @@ def test_claude_acts_on_sections_notes_and_folders(daw, tmp_path):
     assert {f["name"]: f["volume_db"] for f in r["session"]["folders"]} == {"Drums": -2.0, "Vocals": 0.0}
     r = daw.daw_command("notes", action="done", note=note)
     assert r["notes"][0]["done"] is True
+
+    # a review: the context for where the mix is, the findings posted back into Crucible
+    ctx = daw.daw_command("review", stage="before_mix", timeout=120.0)
+    assert ctx["stage"] == "before_mix" and len(ctx["checklist"]) >= 4 and ctx["session"]["sections"]
+    r = daw.daw_command("review", action="post", stage="before_mix", summary="The setup is fine.",
+                        findings=[{"kind": "suggestion", "text": "add a reference song"}])
+    assert r["posted"] == 1

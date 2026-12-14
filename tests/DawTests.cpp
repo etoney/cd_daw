@@ -1541,6 +1541,30 @@ int main (int argc, char** argv)
         s.renderTrack (byName ("Bass"), lone, 32);
         check (std::abs (rms (lone, 2.7, 3.3) - rms (lone, 0.2, 0.9) - 6.0) < 0.4, "and the section effect still works only in its sections");
 
+        // Claude's review: the context it judges by, its findings shown in Crucible, a request from REVIEW
+        {
+            auto refFile = pd.getChildFile ("ref.wav");
+            s.renderMix (refFile, 24);
+            s.addReference (refFile);
+            c.run ("review", cdd::obj ({ { "action", "request" }, { "stage", "after_mix" } }));
+            check (c.run ("session", {})["review_request"] == "after_mix", "REVIEW leaves a request Claude sees in the session");
+            auto ctx = c.run ("review", cdd::obj ({ { "stage", "after_mix" } }));
+            check (ctx["checklist"].getArray() != nullptr && ctx["mix"].isObject() && ctx["reference"]["measure"].isObject()
+                   && ctx["against_reference"]["band_share_db"].isObject() && ctx["session"]["tracks"].isArray(),
+                   "the review context: a checklist, the mix and the reference measured, how they differ, the session");
+            auto before = c.run ("review", cdd::obj ({ { "stage", "before_mix" } }));
+            check (! before["mix"].isObject() && before["checklist"].getArray()->size() >= 4, "before MIX: the setup to check, no render");
+            c.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_mix" }, { "summary", "Close to the reference; the low mids are heavy." },
+                                         { "findings", juce::Array<juce::var> { cdd::obj ({ { "kind", "issue" }, { "track", "Bass" }, { "text", "3 dB too loud in the choruses" } }),
+                                                                                 cdd::obj ({ { "kind", "good" }, { "text", "the vocal sits on top" } }) } } }));
+            auto rv = s.edit().state.getChildWithName ("CDREVIEW");
+            check (rv.getNumChildren() == 2 && rv["stage"] == "after_mix" && s.edit().state.getProperty ("cdReviewRequest").toString().isEmpty(),
+                   "the findings are kept in the session (and the request is answered)");
+            bool threw = false;
+            try { c.run ("review", cdd::obj ({ { "action", "post" } })); } catch (const std::exception&) { threw = true; }
+            check (threw, "a review with nothing in it is refused");
+        }
+
         // several tracks moved together
         {
             cdd::DawView v (engine, s);
@@ -1567,6 +1591,10 @@ int main (int argc, char** argv)
                 v.getArea().refresh();
                 pump (300);
                 snapshot (v, shots.getChildFile ("parts.png"));
+                v.getSide().show (true);
+                v.getSide().refreshChanges();
+                pump (200);
+                snapshot (v, shots.getChildFile ("review.png"));
             }
         }
     }
