@@ -10,7 +10,7 @@ namespace cdd
 class IconButton : public juce::Button
 {
 public:
-    enum Icon { toStart, stop, play, loop };
+    enum Icon { toStart, stop, play, loop, undo, redo };
     IconButton (const juce::String& name, Icon i) : juce::Button (name), icon (i) {}
     bool lit = false;   // play: playing; loop: looping
 
@@ -71,6 +71,24 @@ public:
                 g.strokePath (p, juce::PathStrokeType (1.6f));
                 juce::Path head; const float hx = a.getCentreX() + 1.0f, hy = a.getY();
                 head.addTriangle (hx - 1.0f, hy - 3.2f, hx - 1.0f, hy + 3.2f, hx + 3.5f, hy);
+                g.fillPath (head);
+                break;
+            }
+            case undo:
+            case redo:
+            {   // a curved arrow: back (undo) or forward (redo)
+                if (! isEnabled()) g.setColour (neo::textFaint);
+                juce::Path p;
+                const bool back = icon == undo;
+                const float cx = ic.getCentreX(), cy = ic.getCentreY() + 2.0f, rr = 5.0f;
+                p.addCentredArc (cx, cy, rr, rr, 0.0f, back ? -juce::MathConstants<float>::halfPi * 1.6f : juce::MathConstants<float>::halfPi * 1.6f,
+                                 back ? juce::MathConstants<float>::halfPi * 0.9f : -juce::MathConstants<float>::halfPi * 0.9f, true);
+                g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                juce::Path head;
+                const float hx = back ? cx - rr * 0.95f : cx + rr * 0.95f, hy = cy - rr * 0.35f;
+                head.addTriangle (hx - 3.5f, hy - 1.0f, hx + 3.5f, hy - 1.0f, hx, hy + 4.0f);
+                if (back) head.applyTransform (juce::AffineTransform::rotation (-0.5f, hx, hy));
+                else head.applyTransform (juce::AffineTransform::rotation (0.5f, hx, hy));
                 g.fillPath (head);
                 break;
             }

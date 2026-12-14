@@ -1381,10 +1381,12 @@ public:
         control.onStage = [this] (const juce::String& c, const juce::var& a) { return autoMix.command (c, a); };
         autoMix.onProgress = [this] { needsRefresh = true; stageBar.refresh(); if (working.isVisible()) working.repaint(); };
 
-        for (auto* b : std::initializer_list<juce::Button*> { &audioBtn, &toStartBtn, &stopBtn, &playBtn, &loopBtn, &snapBtn, &addBtn })
+        for (auto* b : std::initializer_list<juce::Button*> { &audioBtn, &toStartBtn, &stopBtn, &playBtn, &loopBtn, &snapBtn, &addBtn, &undoBtn, &redoBtn })
             addAndMakeVisible (*b);
         logo = juce::ImageCache::getFromMemory (CrucibleAssets::cruciblelogo_png, CrucibleAssets::cruciblelogo_pngSize);
         stopBtn.onClick = [this] { startedByHold = false; session.transport().stop (false, false); repaintAll(); };
+        undoBtn.onClick = [this] { session.undo(); needsRefresh = true; updateUndo(); };
+        redoBtn.onClick = [this] { session.redo(); needsRefresh = true; updateUndo(); };
         loopBtn.onClick = [this] { toggleLoop(); };
         stopBtn.setTooltip ("Stop");
         loopBtn.setTooltip ("Loop (L). Drag along the top of the ruler to set where.");
@@ -1600,12 +1602,15 @@ public:
         const int cy = top.getCentreY();
         auto centred = [cy] (juce::Rectangle<int> a, int h) { return a.withHeight (h).withY (cy - h / 2); };
 
-        logoArea = top.removeFromLeft (juce::jmin (200, juce::jmax (120, top.getWidth() - 1140)));
+        logoArea = top.removeFromLeft (juce::jmin (200, juce::jmax (120, top.getWidth() - 1230)));
+        top.removeFromLeft (8);
+        undoBtn.setBounds (centred (top.removeFromLeft (36), 32)); top.removeFromLeft (4);
+        redoBtn.setBounds (centred (top.removeFromLeft (36), 32)); top.removeFromLeft (10);
         updateLamp.setBounds (logoArea.getX(), logoArea.getY() + 35, juce::jmin (logoArea.getWidth(), 150), 16);   // over the byline
         top.removeFromLeft (12);
         aiArea = centred (top.removeFromRight (148), 50);
         top.removeFromRight (10);
-        const bool roomForMeter = top.getWidth() >= 178 + 14 + 210 + 6 + 62 + 6 + 84 + 6 + 62 + 14 + 156 + 10 + 150;
+        const bool roomForMeter = top.getWidth() >= 178 + 14 + 170 + 6 + 62 + 6 + 84 + 6 + 62 + 14 + 156 + 10 + 150;
         meterArea = roomForMeter ? centred (top.removeFromRight (150), 50) : juce::Rectangle<int>();
         if (roomForMeter) top.removeFromRight (10);
         auto hold = centred (top.removeFromRight (156), 32);
@@ -1846,6 +1851,7 @@ private:
         if (ai != aiShown) { aiShown = ai; repaint(); }
         if (beforeDirty) { beforeDirty = false; refPlayer.sessionChanged (session); }   // remade only if the clips changed
         working.showNow (autoMix.isRunning());   // also when Claude started it
+        if (++undoTick % 10 == 0) updateUndo();
         refPlayer.follow (session.transport().isPlaying(), session.transport().getPosition().inSeconds());
         if (heldWhich == ReferencePlayer::before && refPlayer.hearing() == ReferencePlayer::live && refPlayer.beforeReady())
             refPlayer.hold (ReferencePlayer::before);   // it was still being made when you pressed
@@ -2472,6 +2478,19 @@ private:
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;
     juce::TextButton audioBtn { "AUDIO" }, snapBtn { "SNAP" }, addBtn { "ADD STEMS" };
+    IconButton undoBtn { "Undo", IconButton::undo }, redoBtn { "Redo", IconButton::redo };
+    int undoTick = 0;
+    void updateUndo()
+    {
+        auto& um = session.edit().getUndoManager();
+        const bool u = um.canUndo(), r = um.canRedo();
+        if (u != undoBtn.isEnabled()) undoBtn.setEnabled (u);
+        if (r != redoBtn.isEnabled()) redoBtn.setEnabled (r);
+        const auto ut = "Undo" + (u && um.getUndoDescription().isNotEmpty() ? ": " + um.getUndoDescription() : juce::String()) + " (Cmd/Ctrl+Z)";
+        const auto rt = "Redo" + (r && um.getRedoDescription().isNotEmpty() ? ": " + um.getRedoDescription() : juce::String()) + " (Cmd/Ctrl+Shift+Z)";
+        if (undoBtn.getTooltip() != ut) undoBtn.setTooltip (ut);
+        if (redoBtn.getTooltip() != rt) redoBtn.setTooltip (rt);
+    }
     IconButton toStartBtn { "Back to the start", IconButton::toStart }, stopBtn { "Stop", IconButton::stop },
                playBtn { "Play", IconButton::play }, loopBtn { "Loop", IconButton::loop };
     juce::Image logo;
