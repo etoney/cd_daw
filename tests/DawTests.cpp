@@ -1,6 +1,8 @@
 // Headless checks for the DAW: stems in, lining up, levels, mutes, render, save/open, and pictures of the window.
 //   DawTests [folder for the window pictures]
 #include "DawView.h"
+#include <exception>
+#include <cstdio>
 #include "DawLink.h"
 #include "ReferencePlayer.h"
 
@@ -114,6 +116,15 @@ static void keepProjectsListAway()
 
 int main (int argc, char** argv)
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0);   // every line out at once (a crash on CI still shows where it was)
+    std::set_terminate ([]
+    {   // an error nobody caught: say what it was before stopping
+        try { if (auto e = std::current_exception()) std::rethrow_exception (e); }
+        catch (const std::exception& e) { std::fprintf (stderr, "\nUNCAUGHT ERROR: %s\n", e.what()); }
+        catch (...) { std::fprintf (stderr, "\nUNCAUGHT ERROR (not a std::exception)\n"); }
+        std::fflush (stderr);
+        std::abort();
+    });
     keepProjectsListAway();
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")

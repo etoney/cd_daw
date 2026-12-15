@@ -60,7 +60,7 @@ public:
     static juce::Array<Target> custom()
     {
         juce::Array<Target> out;
-        if (auto* s = settings())
+        if (auto s = openSettings())
             if (auto x = s->getXmlValue ("customTargets"))
                 for (auto* e : x->getChildIterator())
                 {
@@ -81,7 +81,7 @@ public:
             e->setAttribute ("id", t.id); e->setAttribute ("name", t.name); e->setAttribute ("lufs", t.lufs); e->setAttribute ("peak", t.peakDb);
             e->setAttribute ("bits", t.bits); e->setAttribute ("rate", t.rate);
         }
-        if (auto* s = settings()) { s->setValue ("customTargets", &x); s->saveIfNeeded(); }
+        if (auto s = openSettings()) { s->setValue ("customTargets", &x); s->save(); }
     }
     /** Adds or replaces a custom target (by id; a new one gets an id from its name). Returns its id. */
     static juce::String putCustom (Target t)
@@ -149,20 +149,18 @@ public:
         if (! t.contains (id)) { t.add (id); setTicked (edit, t, um); }
     }
 
-    static juce::PropertiesFile* settings()
+    /** Crucible's settings file, opened for each read or write (nothing kept open past the app's own shutdown). */
+    static std::unique_ptr<juce::PropertiesFile> openSettings()
     {
-        static std::unique_ptr<juce::PropertiesFile> file = []
-        {
-            juce::PropertiesFile::Options o;
-            o.applicationName = "CDMC Crucible";
-            o.filenameSuffix = ".settings";
-            o.folderName = "Castle Danger Music Company";
-            o.osxLibrarySubFolder = "Application Support";
-            if (auto* testDir = std::getenv ("CDD_SETTINGS_DIR"))   // the tests keep theirs apart
-                return std::make_unique<juce::PropertiesFile> (juce::File (testDir).getChildFile ("crucible.settings"), o);
-            return std::make_unique<juce::PropertiesFile> (o);
-        }();
-        return file.get();
+        juce::PropertiesFile::Options o;
+        o.applicationName = "CDMC Crucible";
+        o.filenameSuffix = ".settings";
+        o.folderName = "Castle Danger Music Company";
+        o.osxLibrarySubFolder = "Application Support";
+        o.millisecondsBeforeSaving = -1;   // saved when asked, never on a timer
+        if (auto* testDir = std::getenv ("CDD_SETTINGS_DIR"))   // the tests keep theirs apart
+            return std::make_unique<juce::PropertiesFile> (juce::File (testDir).getChildFile ("crucible.settings"), o);
+        return std::make_unique<juce::PropertiesFile> (o);
     }
 };
 } // namespace cdd
