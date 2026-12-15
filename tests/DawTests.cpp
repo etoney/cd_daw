@@ -126,14 +126,14 @@ int main (int argc, char** argv)
         std::abort();
     });
     keepProjectsListAway();
-    cdd::traceOn() = true;
+    cdd::traceOn() = std::getenv ("CDD_TRACE") != nullptr;   // where it is, step by step (finding a hang)
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")
         return serve (argc > 2 ? juce::String (argv[2]).getDoubleValue() : 300.0);
     auto shots = argc > 1 ? juce::File (juce::String (argv[1])) : juce::File();
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cd_daw_tests");
     dir.deleteRecursively(); dir.createDirectory();
-    const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "parts";   // TEMPORARY: finding a hang on the build machines   // run one part: stages, limiter
+    const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "";   // run one part: stages, limiter   // run one part: stages, limiter
 
     if (only.isEmpty() || only == "basics")
     {
@@ -1600,7 +1600,7 @@ int main (int argc, char** argv)
         check (byName ("Keys").getParentFolderTrack() == s.folderNamed ("Keys and Synths"), "new stems go into their folders");
         // a track rendered alone in a folder goes through the folder (its level)
         c.run ("set-folder", cdd::obj ({ { "folder", "Bass" }, { "volume_db", -6.0 } }));
-        auto lone = pd.getChildFile ("bass.wav");
+        auto lone = pd.getChildFile ("bass_alone.wav");   // not "bass.wav": on Mac and Windows that IS Bass.wav, the track's own source
         s.renderTrack (byName ("Bass"), lone, 32);
         const double bassFolded = rms (lone, 1.0, 5.0);
         c.run ("set-folder", cdd::obj ({ { "folder", "Bass" }, { "volume_db", 0.0 } }));
