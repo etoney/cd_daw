@@ -5,6 +5,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include "CutthroatEngine.h"
+#include "DominatrixEngine.h"
 
 namespace cdd
 {
@@ -1365,6 +1366,54 @@ private:
 };
 
 //==============================================================================
+/** Dominatrix, the Castle Danger glue: an automatic bus compressor (its threshold follows the mix's own level, attack
+    and release follow the material, makeup is automatic) that DISCIPLINE sets from gentle (0) to total control (1),
+    then saturation (Tape, Tube, Iron, Console, Whip), an analog stage (tape wobble, tone, a little hiss) and a soft
+    clipper at -1 dB, -6 dB or off. Same engine as the Dominatrix plugin, at 4x the sample rate. */
+class DominatrixEffect : public CDEffect
+{
+public:
+    explicit DominatrixEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "discipline", "Discipline", 0, 1, 0.3f, "%" },
+        { "saturation", "Saturation", 0, 1, 0.2f, "%" },
+        { "type", "Type", 0, 4, 0, "Tape|Tube|Iron|Console|Whip" },
+        { "analog", "Analog", 0, 1, 0, "%" },
+        { "ceiling", "Ceiling", 0, 2, 2, "-1 dB|-6 dB|Off" },
+        { "output_db", "Output", -12, 12, 0, "dB" } }, 1.0f) {}
+    CDD_EFFECT (DominatrixEffect, "cdDominatrix", "Dominatrix", "dominatrix")
+    int latencySamples() const override { return lat; }
+private:
+    dom::Engine engine;
+    int lat = 0;
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
+        engine.setParams (domParams());
+        lat = engine.latencyFor (1);
+    }
+    void resetState() override {}
+    dom::Params domParams() const
+    {
+        dom::Params q;
+        q.discipline = juce::jlimit (0.0f, 1.0f, p ("discipline"));
+        q.saturation = juce::jlimit (0.0f, 1.0f, p ("saturation"));
+        q.satType = juce::jlimit (0, 4, juce::roundToInt (p ("type")));
+        q.analog = juce::jlimit (0.0f, 1.0f, p ("analog"));
+        q.ceiling = juce::jlimit (0, 2, juce::roundToInt (p ("ceiling")));
+        q.outputDb = p ("output_db");
+        q.quality = 1;      // 4x
+        q.mix = 1.0f;       // the chain's MIX blends it
+        return q;
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        engine.setParams (domParams());
+        float* ch[2] = { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : blk.getChannelPointer (0) };
+        engine.process (ch, (int) juce::jmin ((size_t) 2, blk.getNumChannels()), (int) blk.getNumSamples());
+    }
+};
+
+//==============================================================================
 /** The last thing on a master: brings the level up (gain) and never lets a peak past the ceiling.
     Looks ahead 5 ms, so the gain comes down smoothly before each peak instead of clipping it. */
 class LimiterEffect : public CDEffect
@@ -1463,7 +1512,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "leveler", "Leveler", RiderEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
-        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName } };
+        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName }, { "dominatrix", "Dominatrix (glue)", DominatrixEffect::xmlTypeName } };
     return t;
 }
 
@@ -1492,6 +1541,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<ResonanceEffect>();
     pm.createBuiltInType<LimiterEffect>();
     pm.createBuiltInType<ClipperEffect>();
+    pm.createBuiltInType<DominatrixEffect>();
 }
 
 //==============================================================================

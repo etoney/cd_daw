@@ -47,7 +47,7 @@ where the user keeps or rejects each one): move or nudge clips to line them up, 
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
 gate, saturation, reverb, delay, chorus, flanger, phaser, dynamic EQ, ducker,
 de-esser, resonance suppressor, transient shaper, multiband compressor, phase, stereo
-width, leveler, noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), limiter; daw_effect_types lists their settings). The EQ has
+width, leveler, noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
 high/low-pass, low/high shelves and four mid bands. The master has its own chain
 (track "master" in daw_edit: glue compression, width with mono_below_hz for the low end);
 set-master sets its level. Every mix ends at -6 dBFS true peak (headroom for a mastering

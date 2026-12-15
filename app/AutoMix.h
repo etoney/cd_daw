@@ -709,11 +709,12 @@ private:
                               { "settings", obj ({ { "width", 100 }, { "mono_below_hz", 120 } }) },
                               { "reason", "Keeps everything below 120 Hz in mono, so the kick and bass stay solid in the centre" } }));
         // the mix glue on the master: a gentle bus compressor the passes set from the mix's loudness
-        if (mixGlue() == nullptr && ! removedByUser ("master", "compressor"))
-            steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "compressor" }, { "position", 2 },
-                              { "settings", obj ({ { "threshold_db", -20 }, { "ratio", 2 }, { "attack_ms", 30 }, { "release_ms", 150 } }) },
-                              { "reason", "Mix glue: a gentle 2:1 compressor on the whole mix (slow attack, so the drums keep their punch) that "
-                                          "holds the mix together and brings its loudest moments in, so mastering has little left to do" } }));
+        if (mixGlue() == nullptr && ! removedByUser ("master", "dominatrix") && ! removedByUser ("master", "compressor"))
+            steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "dominatrix" }, { "position", 2 },
+                              { "settings", obj ({ { "discipline", 0.3 }, { "saturation", 0.15 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }) },
+                              { "reason", "Mix glue: Dominatrix on the whole mix, its compressor following the music (punchy parts keep their "
+                                          "attack), with a touch of tape saturation; it holds the mix together and brings its loudest moments in, "
+                                          "so mastering has little left to do" } }));
         // starting chains
         int added = 0;
         for (auto& t : *heard.getArray())
@@ -810,7 +811,7 @@ private:
     CDEffect* mixGlue()
     {
         for (auto* fx : session.masterChain())
-            if (juce::String (fx->kind()) == "compressor" && ! (bool) fx->state[masteringId]) return fx;
+            if ((juce::String (fx->kind()) == "dominatrix" || juce::String (fx->kind()) == "compressor") && ! (bool) fx->state[masteringId]) return fx;
         return nullptr;
     }
 
@@ -1303,7 +1304,19 @@ private:
             }
             const double into = mixM.lufs - session.masterVolumeDb();   // the mix's loudness on the master, before its level
             if (auto* glue = mixGlue())
-                if (! fxLocked ("master", obj ({ { "id", glue->itemID.toString() } })))
+                if (juce::String (glue->kind()) == "dominatrix")
+                {
+                    if (! fxLocked ("master", obj ({ { "id", glue->itemID.toString() } })))
+                    {   // Dominatrix sets its own threshold from the music: only how firmly it holds the mix
+                        const double disc = std::round (juce::jlimit (0.15, 0.75, 0.3 + 0.03 * push) * 100.0) / 100.0;
+                        if (std::abs (glue->stored (glue->indexOf ("discipline")) - disc) >= 0.03)
+                            steps.add (obj ({ { "command", "set-effect" }, { "track", "master" }, { "effect", glue->itemID.toString() },
+                                              { "settings", obj ({ { "discipline", disc } }) },
+                                              { "reason", "Mix glue: Dominatrix's discipline at " + juce::String (juce::roundToInt (disc * 100)) + "%, "
+                                                          + "so the whole mix's loud and quiet parts sit a little closer together" } }));
+                    }
+                }
+                else if (! fxLocked ("master", obj ({ { "id", glue->itemID.toString() } })))
                 {
                     const double thr = std::round (juce::jlimit (-40.0, -3.0, into + 8.0 - 0.5 * juce::jmax (0.0, push)) * 10.0) / 10.0;
                     const double ratio = std::round (juce::jlimit (2.0, 4.0, 2.0 + juce::jmax (0.0, push) / 6.0) * 10.0) / 10.0;

@@ -1330,8 +1330,8 @@ int main (int argc, char** argv)
         }
         check (cdd::Session::firstOfKind (byName ("Kick"), "clipper") != nullptr, "MIX: the kick gets a clipper for its peaks");
         {
-            bool glue = false; for (auto* fx : s.masterChain()) glue = glue || juce::String (fx->kind()) == "compressor";
-            check (glue, "MIX: mix glue on the master");
+            bool glue = false; for (auto* fx : s.masterChain()) glue = glue || juce::String (fx->kind()) == "dominatrix";
+            check (glue, "MIX: mix glue on the master (Dominatrix)");
         }
         check (cdd::Session::firstOfKind (byName ("Lead Vox"), "compressor") != nullptr && cdd::Session::firstOfKind (byName ("Lead Vox"), "de-esser") != nullptr,
                "MIX: the vocal gets its chain");
@@ -1824,6 +1824,46 @@ int main (int argc, char** argv)
         auto r2 = readWav (out);
         check (peak (r2) <= juce::Decibels::decibelsToGain (-6.0f) + 1e-4f && std::abs (rms (r2.buf) - masterRms) > 1e-3f,
                "Cutthroat Aggressive: a different (denser) sound, the same ceiling");
+    }
+
+    if (only.isEmpty() || only == "limiter" || only == "dominatrix")
+    {   // Dominatrix (the glue): it brings a dynamic mix's loud and quiet parts closer, its own name on the card
+        auto enginePtr = cdd::makeEngine ("DawTestsDominatrix");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        auto f = dir.getChildFile ("dyn.wav");
+        {   // loud and quiet bars of a chord
+            const double sr = 44100.0;
+            juce::AudioBuffer<float> b (2, (int) (8.0 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = i / sr, lvl = std::fmod (t, 2.0) < 1.0 ? 0.5 : 0.08;
+                const double v = lvl * (std::sin (2 * juce::MathConstants<double>::pi * 110 * t) + 0.5 * std::sin (2 * juce::MathConstants<double>::pi * 165 * t));
+                b.setSample (0, i, (float) v); b.setSample (1, i, (float) v);
+            }
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ f });
+        s.setMasterVolumeDb (0.0);
+        auto spread = [&] (const juce::File& file)
+        {   // loud bars against quiet bars, in dB (after the compressor settles)
+            auto r = readWav (file);
+            const int sr = (int) r.sr;
+            return juce::Decibels::gainToDecibels (r.buf.getRMSLevel (0, 4 * sr + sr / 4, sr / 2)) - juce::Decibels::gainToDecibels (r.buf.getRMSLevel (0, 5 * sr + sr / 4, sr / 2));
+        };
+        auto out = dir.getChildFile ("dom.wav");
+        s.renderMix (out, 32);
+        const float before = spread (out);
+        auto* d = s.addMasterEffect ("dominatrix", -1);
+        check (d != nullptr && d->getName() == "Dominatrix", "the glue is Dominatrix");
+        d->set (d->indexOf ("discipline"), 1.0f);
+        d->set (d->indexOf ("saturation"), 0.0f);
+        s.renderMix (out, 32);
+        const float after = spread (out);
+        check (after < before - 0.5f, "Dominatrix holds the mix together: loud against quiet " + juce::String (before, 1) + " dB before, " + juce::String (after, 1) + " dB after");
     }
 
     std::printf ("\n%d passed, %d failed\n", passes, fails);
