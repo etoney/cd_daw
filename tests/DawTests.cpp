@@ -1705,6 +1705,17 @@ int main (int argc, char** argv)
                    && std::abs (cdd::Session::volumeDb (byName ("Snare")) - 0.0) < 0.01, "moving one picked track's level moves the others by as much");
             area.pick (byName ("Kick"), {});
             check (v.getView().selection.size() == 1, "a plain click picks just one again");
+            {   // fine tuning from the keyboard: Up/Down the level, Option/Alt + Left/Right the pan
+                auto& kick = byName ("Kick");
+                const double l0 = cdd::Session::volumeDb (kick), p0 = cdd::Session::pan (kick);
+                v.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+                v.keyPressed (juce::KeyPress (juce::KeyPress::downKey, juce::ModifierKeys::shiftModifier, 0));
+                check (std::abs (cdd::Session::volumeDb (kick) - (l0 + 0.4)) < 0.02, "Up nudges the level 0.5 dB, Shift+Down 0.1 back ("
+                       + juce::String (cdd::Session::volumeDb (kick) - l0, 2) + ")");
+                v.keyPressed (juce::KeyPress (juce::KeyPress::rightKey, juce::ModifierKeys::altModifier, 0));
+                check (std::abs (cdd::Session::pan (kick) - juce::jlimit (-1.0, 1.0, p0 + 0.05)) < 0.002, "Option/Alt+Right nudges the pan 5%");
+                cdd::Session::setVolumeDb (kick, l0); cdd::Session::setPan (kick, p0);
+            }
             // STOP on the working window: MIX stops after the step it's on; stopped in its passes, it counts as mixed
             auto& am = v.getAutoMix();
             am.start ("mix");

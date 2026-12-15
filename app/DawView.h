@@ -25,7 +25,7 @@ struct View
     te::AudioTrack* selectedTrack = nullptr;   // its chain shows on the right
     juce::Array<te::AudioTrack*> selection;    // tracks picked together (Shift: a range, Option/Alt: one more)
     te::AudioTrack* anchor = nullptr;          // where a Shift range starts
-    // a highlighted part of a track (Cmd/Ctrl-drag over it): effects on just that part, a section, a note
+    // a highlighted part of a track (drag across it): effects on just that part, a section, a note
     te::AudioTrack* hlTrack = nullptr;
     double hlStart = 0, hlEnd = 0;
     bool hasHighlight() const { return hlTrack != nullptr && hlEnd - hlStart > 0.01; }
@@ -164,10 +164,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        forwarding = forward && forward (e.getEventRelativeTo (getParentComponent()), 0);   // highlighting, or the highlight's menu
+        if (! e.mods.isPopupMenu() || ! view.hasHighlight()) { grabKeyboardFocus(); view.select (clip.get()); }
+        forwarding = forward && forward (e.getEventRelativeTo (getParentComponent()), 0);   // a plain drag highlights; Cmd/Ctrl-drag moves it
         if (forwarding) return;
-        grabKeyboardFocus();
-        view.select (clip.get());
         if (e.mods.isPopupMenu()) { showMenu(); return; }
         dragStart = clip->getPosition().getStart().inSeconds();
         dragging = false;
@@ -215,6 +214,7 @@ public:
     {
         const double step = k.getModifiers().isShiftDown() ? 0.010 : 0.001;   // 1 ms, Shift 10 ms
         auto start = clip->getPosition().getStart().inSeconds();
+        if (k.getModifiers().isAltDown()) return false;   // Option/Alt + arrows: the pan (the view handles it)
         if (k.getKeyCode() == juce::KeyPress::leftKey)  { nudge (start - step); return true; }
         if (k.getKeyCode() == juce::KeyPress::rightKey) { nudge (start + step); return true; }
         if (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey)
@@ -238,7 +238,7 @@ private:
     void showMenu()
     {
         juce::PopupMenu m;
-        m.addItem (4, "Highlight part of it... (Cmd/Ctrl-drag across it)");
+        m.addItem (4, "Highlight part of it... (drag across it)");
         m.addItem (5, "Highlight the whole clip (for effects, a section, a note)");
         m.addSeparator();
         m.addItem (1, "Start at 0:00");
@@ -265,8 +265,8 @@ private:
             if (r == 4)
             {
                     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Highlight part of a track",
-                        "Hold Cmd (Ctrl on Windows) and drag across the track over the part you want: a white box marks it. "
-                        "Then right-click inside the box for an effect on just that part, a song section, a note for Claude, or a loop.");
+                        "Drag across the track over the part you want: a white box marks it. Then right-click inside the box for an "
+                        "effect on just that part, a song section, a note for Claude, or a loop. To move a clip, hold Cmd (Ctrl on Windows) and drag it.");
             }
         });
     }
@@ -547,7 +547,7 @@ private:
 
 //==============================================================================
 /** The lanes: one row per track (and a slim one per folder), holding the clips. Lives inside a vertical Viewport
-    with the headers. Cmd/Ctrl-drag highlights part of a track; right-click the highlight for what to do with it. */
+    with the headers. Dragging highlights part of a track (Cmd/Ctrl-drag moves a clip); right-click the highlight for what to do with it. */
 class Lanes : public juce::Component
 {
 public:
@@ -690,7 +690,8 @@ public:
         }
     }
 
-    // Cmd/Ctrl-drag: highlight part of a track (from the lane or over its clips)
+    // A plain drag highlights part of a track (from the lane or over its clips); Cmd/Ctrl-drag moves a clip instead.
+    // A click without a drag highlights nothing.
     bool highlightMouse (const juce::MouseEvent& e, int phase)   // 0 down, 1 drag, 2 up
     {
         if (phase == 0)
@@ -706,15 +707,22 @@ public:
                 }
                 return false;
             }
-            highlighting = e.mods.isCommandDown() && ! e.mods.isPopupMenu();
+            highlighting = ! e.mods.isCommandDown() && ! e.mods.isPopupMenu();
             if (! highlighting) return false;
-            const auto* r = view.rowAt (e.y);
-            view.hlTrack = r != nullptr ? dynamic_cast<te::AudioTrack*> (r->track) : nullptr;
+            view.hlTrack = nullptr;   // set once it's really a drag
             view.hlStart = view.hlEnd = snapBeat (view.t (e.x));
             repaint();
             return true;
         }
         if (! highlighting) return false;
+        if (e.getDistanceFromDragStart() < 4)
+        {   // only a click so far: no highlight
+            view.hlTrack = phase == 2 ? nullptr : view.hlTrack;
+            if (phase == 2) { highlighting = false; repaint(); }
+            return true;
+        }
+        if (view.hlTrack == nullptr)
+            if (const auto* r = view.rowAt (e.getMouseDownY())) view.hlTrack = dynamic_cast<te::AudioTrack*> (r->track);
         const double a = snapBeat (view.t (e.getMouseDownX())), b = snapBeat (view.t (e.x));
         view.hlStart = juce::jmax (0.0, juce::jmin (a, b));
         view.hlEnd = juce::jmax (0.0, juce::jmax (a, b));
@@ -724,6 +732,11 @@ public:
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (! e.mods.isPopupMenu() && ! e.mods.isCommandDown())
+        {   // a click puts the playhead there (and the old highlight away); a drag from here highlights
+            view.select (nullptr);
+            session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
+        }
         if (highlightMouse (e, 0)) return;
         if (view.hasHighlight()) { view.hlTrack = nullptr; }
         view.select (nullptr);
@@ -1748,6 +1761,8 @@ public:
             }
         }
         if (k == juce::KeyPress::homeKey || k == juce::KeyPress::returnKey) { session.transport().setPosition (0s); repaintAll(); return true; }
+        // fine tuning the picked tracks: Up/Down the level (0.5 dB, Shift 0.1), Option/Alt + Left/Right the pan (5%, Shift 1%)
+        if (! k.getModifiers().isCommandDown() && nudgeLevelOrPan (k)) return true;
         if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveSession (false); return true; }
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { session.undo(); needsRefresh = true; return true; }
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)
@@ -1796,6 +1811,42 @@ public:
     }
     void mouseExit (const juce::MouseEvent&) override { if (! hoverArea.isEmpty()) { repaint (hoverArea); hoverArea = {}; } }
     /** Claude just did something: shown in the top bar for a few seconds. */
+    /** Up/Down: the picked tracks' level by 0.5 dB (Shift: 0.1). Option/Alt + Left/Right: their pan by 5% (Shift: 1%). */
+    bool nudgeLevelOrPan (const juce::KeyPress& k)
+    {
+        const int code = k.getKeyCode();
+        const bool fine = k.getModifiers().isShiftDown(), alt = k.getModifiers().isAltDown();
+        const bool level = ! alt && (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey);
+        const bool panKey = alt && (code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey);
+        if (! level && ! panKey) return false;
+        juce::Array<te::AudioTrack*> tracks;
+        for (auto* t : view.selection) tracks.addIfNotAlreadyThere (t);
+        if (tracks.isEmpty() && view.selectedTrack != nullptr) tracks.add (view.selectedTrack);
+        if (tracks.isEmpty()) { showActivity ("Pick a track first: Up/Down nudges its level, Option/Alt + Left/Right its pan", false); return true; }
+        session.edit().getUndoManager().beginNewTransaction (level ? "Level" : "Pan");
+        juce::String said;
+        for (auto* t : tracks)
+        {
+            if (level)
+            {
+                const double v = juce::jlimit (-60.0, 6.0, Session::volumeDb (*t) + (code == juce::KeyPress::upKey ? 1.0 : -1.0) * (fine ? 0.1 : 0.5));
+                Session::setVolumeDb (*t, v);
+                said = t->getName() + "  " + juce::String (v, 1) + " dB";
+            }
+            else
+            {
+                const double p = juce::jlimit (-1.0, 1.0, Session::pan (*t) + (code == juce::KeyPress::rightKey ? 1.0 : -1.0) * (fine ? 0.01 : 0.05));
+                Session::setPan (*t, p);
+                const int pc = juce::roundToInt (p * 100.0);
+                said = t->getName() + "  pan " + (pc == 0 ? juce::String ("centre") : juce::String (std::abs (pc)) + (pc < 0 ? "% left" : "% right"));
+            }
+        }
+        if (tracks.size() > 1) said = juce::String (tracks.size()) + " tracks: " + (level ? "level " : "pan ") + "moved together (" + said + ")";
+        showActivity (said, true);
+        needsRefresh = true;
+        repaintAll();
+        return true;
+    }
     void showActivity (const juce::String& what, bool ok)
     {
         activity = what; activityOk = ok;
