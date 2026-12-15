@@ -266,6 +266,24 @@ public:
     std::atomic<int> throwSectionId { -1 };
     std::atomic<bool> rvInSection { false }, dlInSection { false };
     int irBuilds() const { return builds.load(); }
+    /** Crucible: no thread of its own; the space is rebuilt by rebuildIfChanged (message thread) when its settings change. */
+    bool backgroundBuild = true;
+    bool spaceOutOfDate() const { return wantedKey() != builtKey; }
+    void rebuildIfChanged()
+    {
+        const juce::ScopedLock l (buildLock);
+        const auto key = wantedKey();
+        if (key == builtKey) return;
+        double irSr = sr;
+        auto ir = makeIr (key, irSr);
+        {
+            const juce::SpinLock::ScopedLockType sl (pendingLock);
+            std::swap (pending, ir);
+            pendingSr = irSr;
+            hasPending = true;
+        }
+        builtKey = key;
+    }
 
 private:
     struct Key
@@ -340,7 +358,7 @@ private:
         }
         Engine& owner;
     };
-    void startBuilder() { builder = std::make_unique<Builder> (*this); builder->startThread (juce::Thread::Priority::low); }
+    void startBuilder() { if (! backgroundBuild) return; builder = std::make_unique<Builder> (*this); builder->startThread (juce::Thread::Priority::low); }
     void stopBuilder() { if (builder != nullptr) { builder->stopThread (4000); builder.reset(); } }
 
     void snapSmoothers()

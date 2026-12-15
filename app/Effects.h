@@ -374,9 +374,10 @@ private:
 /** Afterlife's convolution reverb: real rooms grown as impulse responses (Chamber, Crypt, Catacomb, Cathedral,
     Cistern, Iron Plate, Mausoleum, The Void). Size sets how long the tail lasts (0.3 to 8 seconds; 0.5 is about 3), pre-delay the
     gap before it, low and high cut trim what it adds, width how wide it spreads. Its MIX is how much of it. */
-class ReverbEffect : public CDEffect
+class ReverbEffect : public CDEffect, private juce::AsyncUpdater
 {
 public:
+    ~ReverbEffect() override { cancelPendingUpdate(); }
     explicit ReverbEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "space", "Space", 0, 7, 0, "Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void" },
         { "size", "Size", 0, 1, 0.4f, "" },
@@ -402,13 +403,16 @@ private:
     }
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
+        engine.backgroundBuild = false;   // the space is built here (and on the message thread when it changes), no thread of its own
         engine.setParams (afterParams());
         engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
     }
     void resetState() override { engine.reset(); }
+    void handleAsyncUpdate() override { engine.rebuildIfChanged(); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         engine.setParams (afterParams());
+        if (engine.spaceOutOfDate()) triggerAsyncUpdate();   // a new space or size: built on the message thread
         float* ch[2] = { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : blk.getChannelPointer (0) };
         engine.process (ch, (int) juce::jmin ((size_t) 2, blk.getNumChannels()), (int) blk.getNumSamples(), {}, nullptr);
     }
