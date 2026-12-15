@@ -109,7 +109,10 @@ public:
         neo::drawPanel (g, r, 7.0f);
         const auto col = fx->isEnabled() ? neo::teal : neo::textFaint;
         g.setColour (col); g.setFont (neo::caps (11.5f));
-        g.drawText (juce::String (num) + "  " + fx->getName().toUpperCase(), juce::Rectangle<int> (12, 0, 150, fx->isSectionEffect() ? headH - 10 : headH), juce::Justification::centredLeft);
+        const int stage = (int) fx->state.getProperty ("cdMasterStage", -1);
+        const juce::String tag = ! (bool) fx->state.getProperty ("cdMastering", false) ? juce::String()
+                               : stage > 0 ? "STAGE " + juce::String (stage) + "  " : "MASTERING  ";
+        g.drawText (juce::String (num) + "  " + tag + fx->getName().toUpperCase(), juce::Rectangle<int> (12, 0, 200, fx->isSectionEffect() ? headH - 10 : headH), juce::Justification::centredLeft);
         if (fx->isSectionEffect())
         {   // works on part of the track: where
             juce::StringArray parts;

@@ -1417,19 +1417,16 @@ int main (int argc, char** argv)
         check (master.existsAsFile(), "MASTER exports the master (" + master.getFileName() + ")");
         auto ms = cdd::analysis::measureFile (master);
         // the limiter never takes more than maxLimiting dB off the peaks: -9 LUFS, or as close as that allows (and the report says so)
-        auto limiting = [&s]
-        {
-            double gain = 0, ceil = 0, clipCeil = 0;
-            for (auto* fx : s.masterChain())
-            {
-                if (juce::String (fx->kind()) == "limiter" && (bool) fx->state["cdMastering"]) { gain = fx->stored (fx->indexOf ("gain_db")); ceil = fx->stored (fx->indexOf ("ceiling_db")); }
-                if (juce::String (fx->kind()) == "clipper" && (bool) fx->state["cdMastering"]) clipCeil = fx->stored (fx->indexOf ("ceiling_db"));
-            }
-            return gain - (ceil - clipCeil);
+        auto limiting = [&am]
+        {   // the hardest any stage's limiter works, against that stage's cap (positive: over it)
+            double over = -100;
+            for (int k = 1; k <= am.masterStages(); ++k)
+                over = juce::jmax (over, am.stageLimiting (k) - cdd::AutoMix::stageLimitCap (k, am.masterStages()));
+            return over + cdd::AutoMix::maxLimiting;   // reads as before: no more than maxLimiting
         };
         auto stoppedShort = [&am] { for (auto& l : am.report()) if (l.startsWith ("Stopped at")) return true; return false; };
-        check (limiting() <= cdd::AutoMix::maxLimiting + 0.05, "MASTER: the limiter takes no more than " + juce::String (cdd::AutoMix::maxLimiting, 0)
-               + " dB off the peaks (" + juce::String (limiting(), 1) + ")");
+        check (limiting() <= cdd::AutoMix::maxLimiting + 0.05 && am.masterStages() >= 2, "MASTER in " + juce::String (am.masterStages())
+               + " stages, no limiter past its share (3 dB, the last 4; the closest: " + juce::String (limiting() - cdd::AutoMix::maxLimiting, 2) + " dB from it)");
         check (std::abs (ms.lufs + 9.0) < 0.5 || (stoppedShort() && ms.lufs > -11.5), "MASTER: -9 LUFS, or as close as clean limiting allows, said in the report ("
                + juce::String (ms.lufs, 2) + ")");
         check (ms.truePeakDb <= -0.9, "MASTER: true peak under -1 dBFS (" + juce::String (ms.truePeakDb, 2) + ")");
@@ -1445,6 +1442,7 @@ int main (int argc, char** argv)
         st = am.runNow ("master");
         ms = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
         int limiters = 0; for (auto* fx : s.masterChain()) limiters += juce::String (fx->kind()) == "limiter" && (bool) fx->state["cdMastering"] ? 1 : 0;
+        limiters = limiters == am.masterStages() ? 1 : 0;   // one per stage
         check (limiters == 1 && (std::abs (ms.lufs + 9.0) < 0.5 || (stoppedShort() && ms.lufs > -11.5)) && ms.truePeakDb <= -0.9 && limiting() <= cdd::AutoMix::maxLimiting + 0.05,
                "MASTER again: the same chain, the same loudness (" + juce::String (ms.lufs, 2) + ")");
 

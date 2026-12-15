@@ -73,8 +73,10 @@ them): MIX runs every step and pass with no approvals and ends at -6 dBFS (the d
 the drummer's seat, doubles found by listening and panned apart; compressors even out the
 loudness range, clippers on the drums and the mix bring the peaks in, so mastering has little to do); the user then
 makes their own changes; REFINE keeps those exactly as they are and fits the rest of the
-mix around them; MASTER adds the mastering chain (aimed at the main target: Loud rock, -9 LUFS, true
-peak -1 dBFS, unless daw_targets chose another) and exports the master; it opens Crucible's
+mix around them; MASTER masters in 2 to 4 stages (each a small chain: dynamic EQ for what jumped out at the
+stage before, a tone nudge toward the reference, Dominatrix glue, Cutthroat and a limiter
+taking at most 3 dB, the last 4), climbing a share of the way to the main target each
+(Loud rock, -9 LUFS, true peak -1 dBFS, unless daw_targets chose another), and exports the master; it opens Crucible's
 mastering page (meters, the mastering chain, targets, exports). daw_export writes mixed stems,
 the mix without mastering, and a master for each ticked target. When the user asks Crucible to mix, use daw_stage rather than daw_fill_chains.
 daw_render

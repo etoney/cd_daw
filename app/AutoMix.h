@@ -1450,12 +1450,69 @@ private:
     }
 
     //==============================================================================
+    /** The mastering chain's effect of this kind: the last one (in staged mastering, the final stage's). */
     CDEffect* masteringFx (const juce::String& kind)
     {
+        CDEffect* last = nullptr;
         for (auto* fx : session.masterChain())
-            if ((bool) fx->state[masteringId] && juce::String (fx->kind()) == kind) return fx;
+            if ((bool) fx->state[masteringId] && juce::String (fx->kind()) == kind) last = fx;
+        return last;
+    }
+    static inline const juce::Identifier masterStageId { "cdMasterStage" };
+    /** The effect of this kind in mastering stage k (0: before the stages: the trim and the tone). */
+    CDEffect* stageFx (int k, const juce::String& kind)
+    {
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) == k && juce::String (fx->kind()) == kind) return fx;
         return nullptr;
     }
+    /** Adds an effect to stage k, at the end of that stage (before the next stage and the meters). */
+    CDEffect* addToStage (int k, const juce::String& kind, const juce::var& settings, const juce::String& why)
+    {
+        // after the last mastering effect of stage k or earlier
+        int at = 0, i = 0;
+        for (auto* fx : session.masterChain())
+        {
+            ++i;
+            if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) <= k) at = i;
+        }
+        if (at == 0) at = session.masterChain().size();   // after the mix's own effects
+        auto* fx = addMastering (kind, settings, why, at + 1);
+        fx->state.setProperty (masterStageId, k, nullptr);
+        return fx;
+    }
+    /** The stages' effects on or off, quietly (to listen to the mix as it arrives at a stage). */
+    void stagesFrom (int k, bool on)
+    {
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) >= k) fx->setOnQuietly (on);
+    }
+    /** Where a stage's limiter starts working: the loudest peak coming out of its clipper. */
+    double limiterInPeak (int k)
+    {
+        if (auto* c = stageFx (k, "clipper"))
+            if (c->isEnabled()) return c->stored (c->indexOf ("ceiling_db")) + c->stored (c->indexOf ("output_db"));
+        return clipInPeak[(size_t) juce::jlimit (0, 7, k)];
+    }
+public:
+    /** How hard stage k's limiter works at the loudest peaks (dB), and the most it may. */
+    double stageLimiting (int k)
+    {
+        auto* lim = stageFx (k, "limiter");
+        if (lim == nullptr) return 0.0;
+        return juce::jmax (0.0, lim->stored (lim->indexOf ("gain_db")) - (lim->stored (lim->indexOf ("ceiling_db")) - limiterInPeak (k)));
+    }
+    int masterStages() const { return numStages; }
+    static double stageLimitCap (int k, int n) { return k == n ? 4.0 : 3.0; }
+    static constexpr double stageClipCap = 2.0;
+    struct StageResult { int stage = 0; double lufs = -100, peak = -100, limiting = 0, clip = 0; juce::String controlled; };
+    const std::vector<StageResult>& stageResults() const { return stageLog; }
+private:
+    int numStages = 3;
+    std::array<Measure, 8> stageIn {}, stageOut {};
+    std::array<double, 8> clipInPeak {};
+    std::vector<StageResult> stageLog;
+    double mixLufsAtMaster = -100, mixPlrAtMaster = 10, stageShare[5] {};
     CDEffect* addMastering (const juce::String& kind, const juce::var& settings, const juce::String& why, int position = 0)
     {
         auto a = obj ({ { "track", "master" }, { "type", kind }, { "settings", settings }, { "reason", why } });
@@ -1464,7 +1521,7 @@ private:
         const auto id = r["result"]["id"].toString();
         for (auto* fx : session.masterChain())
             if (fx->itemID.toString() == id) { fx->state.setProperty (masteringId, true, nullptr); return fx; }
-        throw CommandError ("the " + kind.toStdString() + " couldn't be added to the master");
+        throw CommandError ("the " + kind.toStdString() + " couldn't be added to the master (" + juce::JSON::toString (r["result"], true).substring (0, 300).toStdString() + ")");
     }
     void setMastering (CDEffect* fx, const juce::var& settings, const juce::String& why)
     {
@@ -1480,123 +1537,242 @@ private:
         return m;
     }
 
+    // MASTER in stages. The climb from the mix's loudness to the target is shared between 2 to 4 stages, each a small
+    // chain of its own (dynamic EQ, tone EQ, Dominatrix glue, Cutthroat, a limiter), none working hard: each stage's
+    // limiter takes at most 3 dB (the last 4), its clipper at most 2. After each stage the master is measured: a band
+    // that jumped out compared with the stage's input (or sits well over the reference) is held by the next stage's
+    // dynamic EQ before that stage pushes; the tone is nudged toward the reference a little at every stage.
     void masterStart()
     {
         if (stage() == "stems") throw CommandError ("press MIX first: the master is made from a finished mix");
         refM = measureReference();
         limited = false;
-        auto s = control.run ("session", {});
+        stageLog.clear();
         // the mix's level moves into the mastering chain; the master fader goes to 0 dB
         const double mixLevel = session.masterVolumeDb();
-        auto* trim = masteringFx ("trim");
+        auto* trim = stageFx (0, "trim");
+        if (trim == nullptr) trim = masteringFx ("trim");
         if (trim == nullptr)
+        {
             trim = addMastering ("trim", obj ({ { "gain_db", juce::jlimit (-24.0, 24.0, mixLevel) } }),
                                  "The mix comes into the mastering chain at the level it was finished at (true peak -6 dBFS)");
+            trim->state.setProperty (masterStageId, 0, nullptr);
+        }
         else
             setMastering (trim, obj ({ { "gain_db", juce::jlimit (-24.0, 24.0, trim->stored (trim->indexOf ("gain_db")) + mixLevel) } }),
                           "The mix comes into the mastering chain at the level it was finished at");
         if (std::abs (mixLevel) > 0.05)
             control.run ("set-master", obj ({ { "volume_db", 0.0 }, { "reason", "The master fader at 0 dB: the mastering chain sets the level now" } }));
-        for (auto* kind : { "eq", "limiter" })
-            if (auto* fx = masteringFx (kind)) if (! fx->isEnabled())
-                setMastering (fx, juce::var (new juce::DynamicObject()), "Back on for mastering");
-        // listen to the mix as it arrives: the clipper and the limiter's gain out of the way for that
-        if (auto* lim = masteringFx ("limiter"))
-            setMastering (lim, obj ({ { "gain_db", 0.0 } }), "The limiter's gain back to 0 while the mix is measured");
-        if (auto* c = masteringFx ("clipper"))
-            control.run ("set-effect", obj ({ { "track", "master" }, { "effect", c->itemID.toString() }, { "on", false }, { "reason", "Out of the way while the mix is measured" } }));
-        // an older master's own glue compressor: the mix glue does that job now
-        if (auto* c = masteringFx ("compressor")) if (c->isEnabled())
-            control.run ("set-effect", obj ({ { "track", "master" }, { "effect", c->itemID.toString() }, { "on", false },
-                                             { "reason", "The mix glue on the master does this job now; the clipper and limiter finish it" } }));
-        fraction = 0.1;
-        tasks.push_back ([this] { masterTone(); });
+        // an older, single-stage master (or its glue compressor): the stages replace it
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId] && ! fx->state.hasProperty (masterStageId) && juce::String (fx->kind()) != "trim")
+                control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() },
+                                                     { "reason", "The single-stage mastering chain makes way for mastering in stages" } }));
+        if (! trim->state.hasProperty (masterStageId)) trim->state.setProperty (masterStageId, 0, nullptr);
+        trim->setOnQuietly (true);
+        stagesFrom (1, false);   // listen to the mix as it arrives
+        if (auto* eq = stageFx (0, "eq")) eq->setOnQuietly (false);
+        fraction = 0.08;
+        tasks.push_back ([this] { masterPlan(); });
     }
 
-    void masterTone()
+    void masterPlan()
     {
         auto m = renderMeasure ("Mastering: listening to the mix");
-        auto d = [&] (int k) { return m.share[k] - refM.share[k]; };
-        auto move = [] (double diff) { return std::abs (diff) < 1.5 ? 0.0 : std::round (juce::jlimit (-2.0, 2.0, -0.5 * diff) * 10.0) / 10.0; };
-        const double low = move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), presence = move (0.5 * (d (4) + d (5))), air = move (d (6));
-        auto* eq = masteringFx ("eq");
-        const double was[4] { eq ? eq->stored (eq->indexOf ("low_db")) : 0.0, eq ? eq->stored (eq->indexOf ("mid1_db")) : 0.0,
-                              eq ? eq->stored (eq->indexOf ("mid2_db")) : 0.0, eq ? eq->stored (eq->indexOf ("high_db")) : 0.0 };
-        auto settings = obj ({ { "low_db", juce::jlimit (-3.0, 3.0, was[0] + low) }, { "low_hz", 100 },
-                               { "mid1_db", juce::jlimit (-3.0, 3.0, was[1] + lowMid) }, { "mid1_hz", 350 }, { "mid1_q", 0.7 },
-                               { "mid2_db", juce::jlimit (-3.0, 3.0, was[2] + presence) }, { "mid2_hz", 4000 }, { "mid2_q", 0.7 },
-                               { "high_db", juce::jlimit (-3.0, 3.0, was[3] + air) }, { "high_hz", 10000 } });
-        const juce::String why = "Broad tone moves (never more than 3 dB) that bring the whole mix toward the reference: low end "
-                                 + juce::String (d (0) * 0.5 + d (1) * 0.5, 1) + " dB, low mids " + juce::String (d (2), 1) + ", presence "
-                                 + juce::String (0.5 * (d (4) + d (5)), 1) + ", air " + juce::String (d (6), 1) + " dB against it";
-        if (eq == nullptr) addMastering ("eq", settings, why);
-        else if (low != 0 || lowMid != 0 || presence != 0 || air != 0) setMastering (eq, settings, why);
-
-        // the clipper: shaves the very tops of the loudest peaks first, so the limiter has less to do
-        if (m.plr > planPlr() + 2.0)
-            summary.add ("The mix reached mastering " + juce::String (m.plr - planPlr(), 1)
-                         + " dB more dynamic than planned (peak-to-loudness " + juce::String (m.plr, 1) + " dB, the reference " + juce::String (refM.plr, 1)
-                         + ", loudness " + juce::String (m.lufs, 1) + " LUFS at a true peak of " + juce::String (m.truePeakDb, 1) + " dBFS); the clipper and limiter make up the difference.");
+        mixLufsAtMaster = m.lufs;
+        mixPlrAtMaster = m.plr;
         const double need = masterLufs - m.lufs;   // how much louder the master has to get
-        const double drive = std::round (juce::jlimit (0.5, 3.0, 0.3 * need) * 10.0) / 10.0;
-        const double ceil = std::round (juce::jlimit (-24.0, -0.5, m.truePeakDb) * 10.0) / 10.0;
-        auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "shape", 1 }, { "output_db", 0.0 } });
-        const juce::String cwhy = "The clipper shaves " + juce::String (drive, 1) + " dB off the very tops of the loudest peaks (too short to hear), "
-                                  "so the limiter after it can bring the master up with less work";
-        if (auto* c = masteringFx ("clipper")) setMastering (c, clip, cwhy);
-        else
-        {
-            int at = 0;
-            if (auto* lim = masteringFx ("limiter")) at = session.masterChain().indexOf (lim) + 1;   // just before the limiter
-            addMastering ("clipper", clip, cwhy, at);
-        }
-        if (masteringFx ("limiter") == nullptr)
-            addMastering ("limiter", obj ({ { "gain_db", 0.0 }, { "ceiling_db", masterPeakDb - 0.3 }, { "release_ms", 100 } }),
-                          "The limiter: the master's loudness, with no peak past the ceiling");
-        fraction = 0.3;
-        tasks.push_back ([this] { masterLevel (1); });
+        numStages = need <= 5.0 ? 2 : need <= 11.0 ? 3 : 4;
+        static const double shares[5][4] { {}, {}, { 0.55, 0.45 }, { 0.40, 0.35, 0.25 }, { 0.30, 0.28, 0.24, 0.18 } };
+        for (int k = 0; k < 5; ++k) stageShare[k] = 0;
+        for (int k = 0; k < numStages; ++k) stageShare[k + 1] = shares[numStages][k];
+        // stages left over from a longer plan go
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) > numStages)
+                control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "reason", "Fewer stages this time" } }));
+        summary.add ("Mastering in " + juce::String (numStages) + " stages: the mix arrives at " + juce::String (m.lufs, 1) + " LUFS (true peak "
+                     + juce::String (m.truePeakDb, 1) + " dBFS) and has " + juce::String (need, 1) + " dB to climb to " + juce::String (masterLufs, 0)
+                     + " LUFS; each stage takes a share, none working hard.");
+        if (m.plr > planPlr() + 2.0)
+            summary.add ("The mix reached mastering " + juce::String (m.plr - planPlr(), 1) + " dB more dynamic than planned (peak-to-loudness "
+                         + juce::String (m.plr, 1) + " dB, the reference " + juce::String (refM.plr, 1) + "); the stages make up the difference gently.");
+        // the tone, before the stages: half of the way toward the reference (each stage nudges the rest)
+        toneEq (0, m, 0.5, 3.0);
+        stageIn[1] = m;
+        if (auto* eq = stageFx (0, "eq")) if (eq->isEnabled()) stageIn[1] = renderMeasure ("Mastering: the tone set, listening again");
+        fraction = 0.15;
+        tasks.push_back ([this] { stageStart (1); });
     }
 
-    void masterLevel (int n)
+    /** Broad tone moves toward the reference in stage k's EQ: `part` of the difference, never more than `most` dB. */
+    void toneEq (int k, const Measure& m, double part, double most)
     {
-        auto* lim = masteringFx ("limiter");
-        if (lim == nullptr) throw CommandError ("the limiter is missing from the master");
-        auto m = renderMeasure ("Mastering: setting the loudness (" + juce::String (n) + ")");
-        const double gain = lim->stored (lim->indexOf ("gain_db")), ceiling = lim->stored (lim->indexOf ("ceiling_db"));
-        const bool loudOk = std::abs (m.lufs - masterLufs) <= 0.3, peakOk = m.truePeakDb <= masterPeakDb + 0.02;
-        if ((loudOk && peakOk) || n >= 10)
+        auto d = [&] (int b) { return m.share[b] - refM.share[b]; };
+        auto move = [&] (double diff) { return std::abs (diff) < 1.0 ? 0.0 : std::round (juce::jlimit (-most, most, -part * diff) * 10.0) / 10.0; };
+        const double low = move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), presence = move (0.5 * (d (4) + d (5))), air = move (d (6));
+        auto* eq = stageFx (k, "eq");
+        if (low == 0 && lowMid == 0 && presence == 0 && air == 0)
         {
-            if (! (loudOk && peakOk) && ! limited)
-                summary.add ("The master landed at " + juce::String (m.lufs, 1) + " LUFS, true peak " + juce::String (m.truePeakDb, 1) + " dBFS (as close as it would go).");
-            tasks.push_back ([this, m] { masterFinish (m); });
+            if (eq != nullptr && k == 0) eq->setOnQuietly (true);   // the tone set before stays
             return;
         }
-        // how much louder each dB of gain makes it (less as the limiter works harder), from the last try
-        double slope = 1.0;
-        if (n > 1 && std::abs (gain - lastGain) > 0.05) slope = juce::jlimit (0.15, 1.0, (m.lufs - lastLufs) / (gain - lastGain));
-        lastGain = gain; lastLufs = m.lufs;
-        double newGain = juce::jlimit (0.0, 30.0, std::round ((gain + juce::jlimit (-6.0, 12.0, (masterLufs - m.lufs) / slope)) * 100.0) / 100.0);
-        // never more than maxLimiting dB off the loudest peaks: past that a limiter audibly crunches. If that isn't loud
-        // enough, the master stays quieter and the report says what the mix needs.
-        const auto* clipFx = masteringFx ("clipper");
-        const double peakIn = clipFx != nullptr ? clipFx->stored (clipFx->indexOf ("ceiling_db")) : m.truePeakDb - gain;
-        const double newCeiling = peakOk ? ceiling : juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - masterPeakDb) - 0.05);
-        const double maxGain = std::floor ((newCeiling - peakIn + maxLimiting) * 100.0) / 100.0;
-        if (newGain > maxGain)
+        const double was[4] { eq ? eq->stored (eq->indexOf ("low_db")) : 0.0, eq ? eq->stored (eq->indexOf ("mid1_db")) : 0.0,
+                              eq ? eq->stored (eq->indexOf ("mid2_db")) : 0.0, eq ? eq->stored (eq->indexOf ("high_db")) : 0.0 };
+        const double cap = k == 0 ? 3.0 : 1.5;
+        auto settings = obj ({ { "low_db", juce::jlimit (-cap, cap, (k == 0 ? was[0] : 0.0) + low) }, { "low_hz", 100 },
+                               { "mid1_db", juce::jlimit (-cap, cap, (k == 0 ? was[1] : 0.0) + lowMid) }, { "mid1_hz", 350 }, { "mid1_q", 0.7 },
+                               { "mid2_db", juce::jlimit (-cap, cap, (k == 0 ? was[2] : 0.0) + presence) }, { "mid2_hz", 4000 }, { "mid2_q", 0.7 },
+                               { "high_db", juce::jlimit (-cap, cap, (k == 0 ? was[3] : 0.0) + air) }, { "high_hz", 10000 } });
+        const juce::String why = (k == 0 ? juce::String ("Tone before the stages: ") : "Stage " + juce::String (k) + " nudges the tone: ")
+                                 + "broad moves toward the reference (low end " + juce::String (0.5 * (d (0) + d (1)), 1) + " dB, low mids " + juce::String (d (2), 1)
+                                 + ", presence " + juce::String (0.5 * (d (4) + d (5)), 1) + ", air " + juce::String (d (6), 1) + " dB against it)";
+        if (eq == nullptr) eq = addToStage (k, "eq", settings, why);
+        else setMastering (eq, settings, why);
+    }
+
+    /** The bands that jumped out at the last stage (or sit well over the reference): what the next stage holds. */
+    struct Pop { int band; double score, rise, over; };
+    std::vector<Pop> popsBetween (const Measure& in, const Measure& out) const
+    {
+        std::vector<Pop> pops;
+        for (int b = 1; b < Measure::numBands; ++b)
         {
-            if (gain >= maxGain - 0.05 && peakOk)
-            {
-                limited = true;
-                tasks.push_back ([this, m] { masterFinish (m); });
-                return;
-            }
-            newGain = maxGain;
+            const double rise = out.share[b] - in.share[b], over = out.share[b] - refM.share[b];
+            const double score = juce::jmax (0.0, rise) + 0.5 * juce::jmax (0.0, over - 1.0);
+            if (score >= 0.75 && (rise > 0.3 || over > 2.0)) pops.push_back ({ b, score, rise, over });
         }
-        setMastering (lim, obj ({ { "gain_db", newGain }, { "ceiling_db", std::round (newCeiling * 100.0) / 100.0 } }),
-                      "The master measured " + juce::String (m.lufs, 1) + " LUFS (true peak " + juce::String (m.truePeakDb, 1) + " dBFS); the limiter's gain goes to "
-                      + juce::String (newGain, 1) + " dB to reach " + juce::String (masterLufs, 0) + " LUFS with the true peak under " + juce::String (masterPeakDb, 0) + " dBFS");
-        fraction = juce::jmin (0.9, 0.3 + 0.08 * n);
-        tasks.push_back ([this, n] { masterLevel (n + 1); });
+        std::sort (pops.begin(), pops.end(), [] (const Pop& a, const Pop& b) { return a.score > b.score; });
+        if (pops.size() > 2) pops.resize (2);
+        return pops;
+    }
+    static double bandCentreHz (int b) { return juce::jmin (12000.0, std::sqrt (Measure::bandLo[b] * Measure::bandHi[b])); }
+
+    void stageStart (int k)
+    {
+        const int n = numStages;
+        say ("Mastering: stage " + juce::String (k) + " of " + juce::String (n));
+        stagesFrom (k + 1, false);
+        StageResult res; res.stage = k;
+        const auto& in = stageIn[(size_t) k];
+        // 1. hold what popped out at the stage before (dynamic EQ: only when it jumps out)
+        auto pops = k > 1 ? popsBetween (stageIn[(size_t) k - 1], in) : popsBetween (refM, in);
+        if (k == 1) pops.clear();   // stage 1: the tone EQ has already set the balance
+        if (! pops.empty())
+        {
+            auto settings = obj ({ { "band1_hz", bandCentreHz (pops[0].band) }, { "band1_q", 1.0 },
+                                   { "band1_db", std::round (juce::jlimit (1.5, 4.0, 1.5 * pops[0].score) * 10.0) / 10.0 },
+                                   { "band2_hz", pops.size() > 1 ? bandCentreHz (pops[1].band) : 1000.0 }, { "band2_q", 1.0 },
+                                   { "band2_db", pops.size() > 1 ? std::round (juce::jlimit (1.5, 4.0, 1.5 * pops[1].score) * 10.0) / 10.0 : 0.0 },
+                                   { "threshold_db", std::round (juce::jlimit (-60.0, -6.0, in.lufs - 8.0) * 10.0) / 10.0 },
+                                   { "attack_ms", 10 }, { "release_ms", 120 } });
+            juce::StringArray names;
+            for (auto& p : pops) names.add (juce::String (Measure::bandWords[p.band]) + " (" + (p.rise > 0.3 ? "up " + juce::String (p.rise, 1) + " dB at the last stage"
+                                                                                                            : juce::String (p.over, 1) + " dB over the reference") + ")");
+            res.controlled = names.joinIntoString (", ");
+            const juce::String why = "Stage " + juce::String (k) + " holds what jumped out: " + res.controlled + "; a dynamic EQ cuts it only when it pokes out";
+            if (auto* dyn = stageFx (k, "dynamic-eq")) setMastering (dyn, settings, why);
+            else addToStage (k, "dynamic-eq", settings, why);
+        }
+        else if (auto* dyn = stageFx (k, "dynamic-eq")) dyn->setOnQuietly (false);
+        // 2. a nudge of tone toward the reference
+        if (k > 1) toneEq (k, in, 0.5, 1.5);
+        // 3. Dominatrix: gentle glue, a touch of tape early on
+        {
+            const double disc = std::round ((0.15 + 0.05 * (k - 1)) * 100.0) / 100.0, sat = k == 1 ? 0.1 : k == 2 ? 0.05 : 0.0;
+            auto settings = obj ({ { "discipline", disc }, { "saturation", sat }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 }, { "output_db", 0.0 } });
+            const juce::String why = "Stage " + juce::String (k) + " glue: Dominatrix at " + juce::String (juce::roundToInt (disc * 100)) + "% discipline"
+                                     + (sat > 0 ? ", " + juce::String (juce::roundToInt (sat * 100)) + "% tape" : juce::String()) + ", working lightly";
+            if (auto* d = stageFx (k, "dominatrix")) setMastering (d, settings, why);
+            else addToStage (k, "dominatrix", settings, why);
+        }
+        // the clipper and limiter wait while the stage's front end is measured
+        for (auto* kind : { "clipper", "limiter" }) if (auto* fx = stageFx (k, kind)) fx->setOnQuietly (false);
+        fraction = 0.15 + 0.8 * (k - 1) / n;
+        tasks.push_back ([this, k] { stageDynamics (k); });
+    }
+
+    void stageDynamics (int k)
+    {
+        const int n = numStages;
+        auto a = renderMeasure ("Mastering: stage " + juce::String (k) + ", before its clipper");
+        // Cutthroat: shaves a little off the very tops, level otherwise unchanged
+        double cum = 0; for (int j = 1; j <= k; ++j) cum += stageShare[j];
+        const double target = k == n ? masterLufs : mixLufsAtMaster + (masterLufs - mixLufsAtMaster) * cum;
+        const double climb = target - a.lufs;
+        const double drive = std::round (juce::jlimit (0.3, stageClipCap, 0.35 * climb) * 10.0) / 10.0;
+        const double ceil = std::round (juce::jlimit (-36.0, 0.0, a.truePeakDb) * 10.0) / 10.0;
+        auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "output_db", -drive }, { "mode", 0 }, { "shape", 1 } });
+        const juce::String cwhy = "Stage " + juce::String (k) + "'s clipper shaves " + juce::String (drive, 1) + " dB off the very tops (too short to hear), the rest at the same level";
+        if (auto* c = stageFx (k, "clipper")) setMastering (c, clip, cwhy);
+        else addToStage (k, "clipper", clip, cwhy);
+        clipInPeak[(size_t) juce::jlimit (0, 7, k)] = a.truePeakDb;
+        // the limiter: up to this stage's share of the climb. Its ceiling brings the peaks in by its share too (the
+        // mix's peak-to-loudness down to the target's, a part at each stage), never past the target's peak
+        const double plrIn = mixPlrAtMaster, plrEnd = masterPeakDb - masterLufs;
+        const double plrHere = plrIn - juce::jmax (0.0, plrIn - plrEnd) * cum;
+        const double ceiling = std::round (juce::jlimit (-12.0, masterPeakDb - 0.3, target + plrHere - 0.3) * 100.0) / 100.0;
+        const double first = juce::jlimit (0.0, 30.0, climb);
+        auto lim = obj ({ { "gain_db", std::round (first * 100.0) / 100.0 }, { "ceiling_db", ceiling }, { "release_ms", k == n ? 100 : 150 }, { "output_db", 0.0 } });
+        const juce::String lwhy = "Stage " + juce::String (k) + "'s limiter brings it up toward " + juce::String (target, 1) + " LUFS";
+        if (auto* l = stageFx (k, "limiter")) setMastering (l, lim, lwhy);
+        else addToStage (k, "limiter", lim, lwhy);
+        lastGain = 0; lastLufs = a.lufs;
+        fraction = 0.15 + 0.8 * (k - 0.6) / n;
+        tasks.push_back ([this, k, target] { stageLevel (k, target, 1); });
+    }
+
+    void stageLevel (int k, double target, int round)
+    {
+        const int n = numStages;
+        auto* lim = stageFx (k, "limiter");
+        if (lim == nullptr) throw CommandError ("stage " + std::to_string (k) + "'s limiter is missing");
+        auto m = renderMeasure ("Mastering: stage " + juce::String (k) + " of " + juce::String (n) + ", setting its level (" + juce::String (round) + ")");
+        const double gain = lim->stored (lim->indexOf ("gain_db")), ceiling = lim->stored (lim->indexOf ("ceiling_db"));
+        const double peakGoal = k == n ? masterPeakDb : juce::jmin (masterPeakDb, ceiling + 0.3);
+        const bool loudOk = std::abs (m.lufs - target) <= (k == n ? 0.3 : 0.5), peakOk = m.truePeakDb <= peakGoal + 0.02;
+        const double cap = stageLimitCap (k, n);
+        bool done = (loudOk && peakOk) || round >= 6;
+        double slope = 1.0;
+        if (! done && std::abs (gain - lastGain) > 0.05) slope = juce::jlimit (0.15, 1.0, (m.lufs - lastLufs) / (gain - lastGain));
+        lastGain = gain; lastLufs = m.lufs;
+        double newGain = juce::jlimit (0.0, 30.0, std::round ((gain + juce::jlimit (-6.0, 12.0, (target - m.lufs) / slope)) * 100.0) / 100.0);
+        const double newCeiling = peakOk ? ceiling : juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - peakGoal) - 0.05);
+        const double maxGain = std::floor ((newCeiling - limiterInPeak (k) + cap) * 100.0) / 100.0;   // its share, never more
+        bool capped = false;
+        if (newGain > maxGain) { newGain = maxGain; capped = true; }
+        if (gain > maxGain + 0.05 && round < 6) done = false;                                    // past its share: back to it
+        else if (! done && capped && gain >= maxGain - 0.05 && peakOk) done = true;   // this stage has done its share
+        if (! done)
+        {
+            setMastering (lim, obj ({ { "gain_db", newGain }, { "ceiling_db", std::round (newCeiling * 100.0) / 100.0 } }),
+                          "Stage " + juce::String (k) + " measured " + juce::String (m.lufs, 1) + " LUFS (true peak " + juce::String (m.truePeakDb, 1)
+                          + " dBFS); its limiter's gain goes to " + juce::String (newGain, 1) + " dB, toward " + juce::String (target, 1) + " LUFS");
+            tasks.push_back ([this, k, target, round] { stageLevel (k, target, round + 1); });
+            return;
+        }
+        // the stage is set: what it did, and on to the next
+        StageResult res; res.stage = k; res.lufs = m.lufs; res.peak = m.truePeakDb; res.limiting = stageLimiting (k);
+        if (auto* c = stageFx (k, "clipper")) res.clip = c->stored (c->indexOf ("drive_db"));
+        if (auto* dyn = stageFx (k, "dynamic-eq")) if (dyn->isEnabled())
+        {
+            auto pops = k > 1 ? popsBetween (stageIn[(size_t) k - 1], stageIn[(size_t) k]) : std::vector<Pop> {};
+            juce::StringArray names; for (auto& p : pops) names.add (Measure::bandWords[p.band]);
+            res.controlled = names.joinIntoString (", ");
+        }
+        stageLog.push_back (res);
+        summary.add ("Stage " + juce::String (k) + ": " + juce::String (m.lufs, 1) + " LUFS, true peak " + juce::String (m.truePeakDb, 1) + " dBFS; the clipper "
+                     + juce::String (res.clip, 1) + " dB, the limiter up to " + juce::String (res.limiting, 1) + " dB"
+                     + (res.controlled.isNotEmpty() ? "; held " + res.controlled : juce::String()) + ".");
+        stageOut[(size_t) k] = m;
+        if (k < n)
+        {
+            stageIn[(size_t) k + 1] = m;
+            fraction = 0.15 + 0.8 * k / n;
+            tasks.push_back ([this, k] { stageStart (k + 1); });
+            return;
+        }
+        if (m.lufs < masterLufs - 0.3) limited = true;
+        tasks.push_back ([this, m] { masterFinish (m); });
     }
 
     void masterFinish (const Measure& m)
@@ -1609,18 +1785,13 @@ private:
         auto base = session.file() != juce::File() ? session.file().getFileNameWithoutExtension() : juce::String ("Mix");
         masterFile = dir.getNonexistentChildFile (base + " - Master", ".wav", false);
         if (! session.renderMix (masterFile, 24)) throw CommandError ("the master couldn't be exported");
-        auto* lim = masteringFx ("limiter");
-        auto* clip = masteringFx ("clipper");
-        // how hard the limiter works at the loudest peaks: its gain, less the room between the clipper's ceiling and its own
-        const double peakIn = clip != nullptr ? clip->stored (clip->indexOf ("ceiling_db")) : -6.0;
-        const double gr = lim != nullptr ? juce::jmax (0.0, lim->stored (lim->indexOf ("gain_db")) - (lim->stored (lim->indexOf ("ceiling_db")) - peakIn)) : 0.0;
-        summary.add ("Mastered to " + juce::String (m.lufs, 1) + " LUFS with the true peak at " + juce::String (m.truePeakDb, 1) + " dBFS: the clipper shaves "
-                     + juce::String (clip != nullptr ? clip->stored (clip->indexOf ("drive_db")) : 0.0, 1) + " dB off the peaks and the limiter takes up to "
-                     + juce::String (gr, 1) + " dB off the loudest moments. Exported: " + masterFile.getFileName());
+        double most = 0; for (auto& r : stageLog) most = juce::jmax (most, r.limiting);
+        summary.add ("Mastered to " + juce::String (m.lufs, 1) + " LUFS with the true peak at " + juce::String (m.truePeakDb, 1) + " dBFS, in "
+                     + juce::String (numStages) + " stages (no limiter took more than " + juce::String (most, 1) + " dB). Exported: " + masterFile.getFileName());
         if (limited)
-            summary.add ("Stopped at " + juce::String (m.lufs, 1) + " LUFS, short of " + juce::String (masterLufs, 0) + ": any louder and the limiter would take more than "
-                         + juce::String (maxLimiting, 0) + " dB off the peaks, which crunches. The mix is still more dynamic than the reference: "
-                           "REFINE after pushing the compressors and clippers harder, then MASTER again, to get louder cleanly.");
+            summary.add ("Stopped at " + juce::String (m.lufs, 1) + " LUFS, short of " + juce::String (masterLufs, 0) + ": every stage did its share without "
+                         "pushing harder (each limiter at most 3 dB, the last 4). The mix is still more dynamic than the reference: REFINE after pushing "
+                         "the compressors and clippers harder, then MASTER again, to get louder cleanly.");
         if (refM.plr - m.plr > 2.0)
             summary.add ("The master swings less than the reference (peak-to-loudness " + juce::String (m.plr, 1) + " dB against "
                          + juce::String (refM.plr, 1) + "): it may sound squashed. Check it against REF.");
@@ -1800,9 +1971,10 @@ private:
         auto* lim = masteringFx ("limiter");
         if (lim == nullptr) throw CommandError ("there's no mastering chain: press MASTER first");
         auto* clip = masteringFx ("clipper");
-        keepParam (lim, "gain_db"); keepParam (lim, "ceiling_db");
+        keepParam (lim, "gain_db"); keepParam (lim, "ceiling_db"); keepParam (lim, "output_db");
+        double outDb = lim->stored (lim->indexOf ("output_db"));
         const double rate = t.rate > 0 ? t.rate : session.sessionRate();
-        const double clipCeil = clip != nullptr && clip->isEnabled() ? clip->stored (clip->indexOf ("ceiling_db")) : -6.0;
+        const double clipCeil = clip != nullptr && clip->isEnabled() ? clip->stored (clip->indexOf ("ceiling_db")) + clip->stored (clip->indexOf ("output_db")) : -6.0;
         double gain = lim->stored (lim->indexOf ("gain_db")), ceiling = t.peakDb - 0.3;
         lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling);
         auto probe = tmp.getChildFile ("target.wav");
@@ -1817,6 +1989,13 @@ private:
             if (loudOk && peakOk) break;
             // quieter: less limiter gain (about dB for dB); louder: more, never past what limits cleanly
             const double maxGain = ceiling - clipCeil + maxLimiting;
+            if (t.lufs < m.lufs && ! (! peakOk && loudOk))
+            {   // quieter: the limiter works as it is, and its output comes down (peaks and all)
+                outDb = juce::jlimit (-30.0, 0.0, outDb + (t.lufs - m.lufs));
+                lim->setQuietly (lim->indexOf ("output_db"), (float) outDb);
+                if (! peakOk) { ceiling = juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - t.peakDb) - 0.05); lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling); }
+                continue;
+            }
             double next = gain + (t.lufs - m.lufs) / (t.lufs < m.lufs ? 1.0 : 0.8);
             if (next > maxGain) { next = maxGain; capped = true; }
             next = juce::jlimit (0.0, 30.0, next);

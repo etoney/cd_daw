@@ -60,7 +60,7 @@ struct DawEngineBehaviour : public te::EngineBehaviour
     te::EditLimits getEditLimits() override
     {
         te::EditLimits l;
-        l.maxNumMasterPlugins = 16;
+        l.maxNumMasterPlugins = 48;   // the mix's own effects, mastering in up to 4 stages, the meters
         l.maxPluginsOnTrack = 32;
         return l;
     }

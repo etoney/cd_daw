@@ -531,6 +531,29 @@ private:
                                   : "Press MASTER: the master's loudness over the song is drawn here, against the target.",
                               r.toNearestInt().reduced (20, 0), juce::Justification::centred, 2);
         }
+        // the stages: where each one took the master
+        if (! autoMix.stageResults().empty())
+        {
+            const auto& sr = autoMix.stageResults();
+            auto box = juce::Rectangle<float> (r.getRight() - 330, r.getY() + 14, 326, 16.0f * (float) sr.size() + 20).toNearestInt().toFloat();
+            g.setColour (neo::bg.withAlpha (0.82f)); g.fillRoundedRectangle (box, 6.0f);
+            g.setColour (neo::edge); g.drawRoundedRectangle (box, 6.0f, 1.0f);
+            auto in = box.reduced (10, 4);
+            g.setFont (neo::caps (8.0f)); g.setColour (neo::textFaint);
+            g.drawText ("MASTERED IN " + juce::String ((int) sr.size()) + " STAGES", in.removeFromTop (14), juce::Justification::centredLeft);
+            g.setFont (neo::font (10.5f));
+            for (auto& st2 : sr)
+            {
+                auto line = in.removeFromTop (16);
+                g.setColour (neo::red); g.drawText (juce::String (st2.stage), line.removeFromLeft (14), juce::Justification::centredLeft);
+                g.setColour (neo::text);
+                g.drawText (juce::String (st2.lufs, 1) + " LUFS   limiter " + juce::String (st2.limiting, 1) + " dB   clipper " + juce::String (st2.clip, 1) + " dB"
+                            + (st2.controlled.isNotEmpty() ? "   held " + st2.controlled : juce::String()), line, juce::Justification::centredLeft, true);
+                // and its level on the graph
+                g.setColour (neo::red.withAlpha (0.35f));
+                g.drawHorizontalLine ((int) yOf ((float) st2.lufs), r.getX(), r.getX() + 40);
+            }
+        }
         // what's played, live
         if (! live.empty())
         {
