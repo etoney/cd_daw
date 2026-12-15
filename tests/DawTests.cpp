@@ -221,6 +221,13 @@ int main (int argc, char** argv)
         // save and open
         auto sf = dir.getChildFile ("Song");
         check (s.saveAs (sf) && s.file().getFileName() == "Song.cdsession", "saves as a .cdsession");
+        check (! s.edit().hasChangedSinceSaved(), "once saved, no unsaved changes");
+        cdd::Session::setVolumeDb (*s.tracks()[0], -1.0);
+        pump (100);   // the edit hears about changes a moment later
+        check (s.edit().hasChangedSinceSaved(), "a change after saving is an unsaved change");
+        check (s.save() && ! s.edit().hasChangedSinceSaved(), "SAVE clears it again");
+        cdd::Session::setVolumeDb (*s.tracks()[0], 0.0);
+        s.save();
         cdd::Session s2 (engine);
         check (s2.open (s.file()), "opens again");
         auto t2 = s2.tracks();

@@ -1437,7 +1437,7 @@ public:
         addChildComponent (working);
         working.onStopped = [this] { working.showNow (false); needsRefresh = true; stageBar.refresh(); repaintAll(); };
         meters.statusText = [this] { return footerStatus(); };
-        meters.onStatusClick = [this] { saveSession (false); };
+
         audioBtn.onClick = [this] { showAudioSettings(); };
         addBtn.onClick = [this] { browseStems(); };
         toStartBtn.onClick = [this] { session.transport().setPosition (0s); repaintAll(); };
@@ -2109,7 +2109,7 @@ private:
         const bool saved = ! session.edit().hasChangedSinceSaved() && session.file() != juce::File();
         fmt << "  /  v" << CD_DAW_VERSION << " build " << CD_DAW_BUILD;
         return fmt + "\n" + sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String())
-             + (saved ? "  -  all changes saved" : "  -  unsaved changes (click to save)");
+             + (saved ? "  -  all changes saved" : "  -  unsaved changes");
     }
 
     //==============================================================================

@@ -195,6 +195,7 @@ public:
         editPtr->flushState();
         auto xml = editPtr->state.createXml();
         if (xml == nullptr || ! xml->writeTo (target)) return false;
+        editPtr->resetChangedStatus();   // saved: "unsaved changes" goes away until the next change
         sessionFile = target;
         ProjectList::add (target);
         return true;
