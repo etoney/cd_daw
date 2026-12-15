@@ -233,6 +233,29 @@ inline Measure measureFile (const juce::File& f, double start = 0, double length
     return measure (b, rd->sampleRate);
 }
 
+/** A whole song for the mastering page: its measurements, and its short-term loudness (3 s) every half second. */
+struct SongLoudness
+{
+    Measure m;
+    std::vector<float> shortTerm;   // LUFS, every 0.5 s
+    double seconds = 0;
+    bool ok = false;
+};
+inline SongLoudness songLoudness (const juce::File& f)
+{
+    SongLoudness out;
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+    if (rd == nullptr || rd->lengthInSamples <= 0) return out;
+    juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), (int) rd->lengthInSamples);
+    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+    out.m = measure (b, rd->sampleRate);
+    out.seconds = rd->lengthInSamples / rd->sampleRate;
+    for (auto z : windows (kWeightedPower (b, rd->sampleRate), rd->sampleRate, 3.0, 0.5)) out.shortTerm.push_back ((float) lkfs (z));
+    out.ok = out.m.ok;
+    return out;
+}
+
 /** The loudest `seconds` of a file (by 1 s loudness): where to look closely. Returns its start. */
 inline double loudestWindow (const juce::File& f, double seconds)
 {

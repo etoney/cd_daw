@@ -8,6 +8,7 @@
 #include "MeterBar.h"
 #include "DawControl.h"
 #include "StageBar.h"
+#include "MasteringPage.h"
 #include "HeaderParts.h"
 #include "CrucibleAssets.h"
 
@@ -1420,7 +1421,16 @@ public:
         addChildComponent (updateLamp);
         updateLamp.onShown = [this] { repaint (logoArea); };
         stageBar.onVersions = [this] { showVersions(); };
-        stageBar.onExport = [this] { exportMix(); };
+        stageBar.onExport = [this] { showMasterPage (true); };
+        stageBar.onMasterPage = [this]
+        {   // the page; the first time (or after REFINE), MASTER makes the master
+            showMasterPage (true);
+            if (autoMix.stage() != "mastered") startMaster();
+        };
+        addChildComponent (masterPage);
+        masterPage.onBack = [this] { showMasterPage (false); };
+        masterPage.onMaster = [this] { startMaster(); };
+        masterPage.onExportStarted = [this] { working.showNow (true); stageBar.refresh(); };
         stageBar.onReview = [this] { askForReview(); };
         stageBar.onSave = [this] { saveSession (false); };
         stageBar.onStarted = [this] (const juce::String&) { working.showNow (true); };
@@ -1657,8 +1667,19 @@ public:
         tempoArea = centred (top.removeFromLeft (84), 50); top.removeFromLeft (6);
         keyArea = centred (top.removeFromLeft (62), 50);
 
-        side.setBounds (r.removeFromRight (SidePanel::width));
-        meters.setBounds (r.removeFromBottom (MeterBar::height));
+        masterPage.setBounds (r.withTrimmedBottom (MeterBar::height));
+        if (masterPage.isVisible())
+        {   // the footer runs the whole width under the mastering page
+            auto full = r;
+            meters.setBounds (full.removeFromBottom (MeterBar::height));
+            side.setBounds (r.removeFromRight (SidePanel::width).withTrimmedBottom (MeterBar::height));
+            r.removeFromBottom (MeterBar::height);
+        }
+        else
+        {
+            side.setBounds (r.removeFromRight (SidePanel::width));
+            meters.setBounds (r.removeFromBottom (MeterBar::height));
+        }
         {   // the footer's right end: snap, zoom, audio
             auto f = meters.getBounds().reduced (12, 11);
             audioBtn.setBounds (f.removeFromRight (66)); f.removeFromRight (8);
@@ -1733,7 +1754,7 @@ public:
             || k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { session.redo(); needsRefresh = true; return true; }
         if (k == juce::KeyPress ('o', juce::ModifierKeys::commandModifier, 0)) { openSession(); return true; }
         if (k == juce::KeyPress ('n', juce::ModifierKeys::commandModifier, 0)) { newSession(); return true; }
-        if (k == juce::KeyPress ('e', juce::ModifierKeys::commandModifier, 0)) { exportMix(); return true; }
+        if (k == juce::KeyPress ('e', juce::ModifierKeys::commandModifier, 0)) { showMasterPage (true); return true; }
         if (! k.getModifiers().isAnyModifierKeyDown() && juce::CharacterFunctions::toUpperCase (k.getTextCharacter()) == 'L') { toggleLoop(); return true; }
         return false;
     }
@@ -2505,6 +2526,24 @@ private:
     DawControl control { session };
     AutoMix autoMix { session, control };
     StageBar stageBar { session, autoMix };
+    MasteringPage masterPage { session, autoMix, control };
+public:
+    /** The mastering page in place of the tracks (or back to them). */
+    void showMasterPage (bool show)
+    {
+        if (show) { masterPage.setVisible (true); masterPage.toFront (false); masterPage.opened(); working.toFront (false); }
+        else masterPage.setVisible (false);
+        resized();
+    }
+    bool masterPageShown() const { return masterPage.isVisible(); }
+    MasteringPage& getMasterPage() { return masterPage; }
+private:
+    void startMaster()
+    {
+        try { autoMix.start ("master"); working.showNow (true); }
+        catch (const std::exception& e) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "CDMC Crucible", e.what()); }
+        stageBar.refresh();
+    }
     ReferencePlayer refPlayer { engine };
     SidePanel side { session };
     ChainPanel& chainPanel = side.getChain();

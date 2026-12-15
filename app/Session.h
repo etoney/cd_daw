@@ -5,6 +5,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include <map>
 #include "Effects.h"
+#include "Meters.h"
 #include "Projects.h"
 #include "TempoKey.h"
 
@@ -69,6 +70,7 @@ inline std::unique_ptr<te::Engine> makeEngine (const juce::String& name)
 {
     auto e = std::make_unique<te::Engine> (name, std::make_unique<DawUIBehaviour>(), std::make_unique<DawEngineBehaviour>());
     registerEffects (*e);
+    e->getPluginManager().createBuiltInType<MeterTap>();
     return e;
 }
 
@@ -679,7 +681,33 @@ public:
     }
     CDEffect* addMasterEffect (const juce::String& kind, int position = -1)
     {
-        return addEffectIn (editPtr->getMasterPluginList(), *editPtr, kind, position, nullptr);
+        return addEffectIn (editPtr->getMasterPluginList(), *editPtr, kind, position, findMeterTap());   // the meters stay last
+    }
+    MeterTap* findMeterTap()
+    {
+        for (auto* p : editPtr->getMasterPluginList().getPlugins()) if (auto* m = dynamic_cast<MeterTap*> (p)) return m;
+        return nullptr;
+    }
+    /** The mastering page's meters: at the very end of the master's chain (put there, or moved back there). */
+    MeterTap* meterTap()
+    {
+        auto& list = editPtr->getMasterPluginList();
+        auto* m = findMeterTap();
+        if (m == nullptr)
+        {
+            auto p = editPtr->getPluginCache().createNewPlugin (MeterTap::xmlTypeName, {});
+            if (p == nullptr) return nullptr;
+            list.insertPlugin (p, -1, nullptr);
+            return dynamic_cast<MeterTap*> (p.get());
+        }
+        auto all = list.getPlugins();
+        if (all.getLast() != m)
+        {   // something went after it: back to the end
+            te::Plugin::Ptr keep (m);
+            m->removeFromParent();
+            list.insertPlugin (keep, -1, nullptr);
+        }
+        return m;
     }
     /** The master level (dB), undoable. */
     void setMasterVolumeDb (double db)
@@ -892,7 +920,7 @@ public:
     //==============================================================================
     /** Renders the whole session as you'd hear it (faders, pans, mutes and solos) to a WAV. Blocking.
         24-bit by default; 32 gives float, which never clips. */
-    bool renderMix (const juce::File& out, int bitDepth = 24, juce::Range<double> range = {})
+    bool renderMix (const juce::File& out, int bitDepth = 24, juce::Range<double> range = {}, double sampleRate = 0.0, bool dither = false)
     {
         transport().stop (false, false);
         auto len = length();
@@ -902,8 +930,8 @@ public:
         p.destFile = out;
         p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
         p.bitDepth = bitDepth;
-        const double sr = engine.getDeviceManager().getSampleRate();
-        p.sampleRateForAudio = sr > 0 ? sr : 44100.0;
+        p.sampleRateForAudio = sampleRate > 0 ? sampleRate : sessionRate();
+        p.ditheringEnabled = dither && bitDepth < 32;
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
         p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };   // reverb and echo tails ring out
         if (range.getLength() > 0)   // just part of it (measuring)
@@ -1021,7 +1049,7 @@ public:
 
     //==============================================================================
     /** One track alone, through its chain, level and pan (for measuring what each track adds). */
-    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32, juce::Range<double> range = {})
+    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32, juce::Range<double> range = {}, bool withMaster = true)
     {
         transport().stop (false, false);
         auto len = length();
@@ -1033,19 +1061,24 @@ public:
         p.destFile = out;
         p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
         p.bitDepth = bitDepth;
-        const double sr = engine.getDeviceManager().getSampleRate();
-        p.sampleRateForAudio = sr > 0 ? sr : 44100.0;
+        p.sampleRateForAudio = sessionRate();
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
         p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };
         if (range.getLength() > 0)   // just part of it (measuring)
             p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + tailSeconds())) };
         p.usePlugins = true;
-        p.useMasterPlugins = true;
+        p.useMasterPlugins = withMaster;   // without: a stem, as the track goes into the master
         p.canRenderInMono = false;
         out.deleteFile();
         return te::Renderer::renderToFile ("Track", p) == out && out.existsAsFile();
     }
 
+    /** The rate the session plays and renders at (the audio device's). */
+    double sessionRate() const
+    {
+        const double sr = engine.getDeviceManager().getSampleRate();
+        return sr > 0 ? sr : 44100.0;
+    }
     static juce::Colour trackColour (int i)
     {
         static const juce::uint32 cols[] { 0xff2ee6c5, 0xff33b8ff, 0xff8f5bff, 0xffe04fd2, 0xfff6bb45, 0xff4a7dff, 0xff38e08c, 0xffff5470 };

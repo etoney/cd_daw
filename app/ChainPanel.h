@@ -60,10 +60,11 @@ public:
             const auto choices = juce::StringArray::fromTokens (unit, "|", "");   // "Master|Aggressive": a choice, in steps
             s->setRange (d.min, d.max, choices.size() > 1 ? 1.0 : 0.0);
             if (d.mid > d.min && d.mid < d.max) s->setSkewFactorFromMidPoint (d.mid);
-            s->textFromValueFunction = [unit, choices] (double v)
+            const bool fraction = d.max <= 1.5f;   // a "%" stored 0..1 (most) or already in percent (width: 0..200)
+            s->textFromValueFunction = [unit, choices, fraction] (double v)
             {
                 if (choices.size() > 1) return choices[juce::jlimit (0, choices.size() - 1, juce::roundToInt (v))];
-                if (unit == "%") return juce::String (juce::roundToInt (v * 100)) + "%";
+                if (unit == "%") return juce::String (juce::roundToInt (fraction ? v * 100 : v)) + "%";
                 if (unit == "Hz" && v >= 1000) return juce::String (v / 1000.0, 2) + " kHz";
                 return juce::String (v, std::abs (v) < 10 ? 2 : (std::abs (v) < 100 ? 1 : 0)) + (unit.isEmpty() ? "" : " " + unit);
             };

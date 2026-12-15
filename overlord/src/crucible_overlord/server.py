@@ -73,8 +73,10 @@ them): MIX runs every step and pass with no approvals and ends at -6 dBFS (the d
 the drummer's seat, doubles found by listening and panned apart; compressors even out the
 loudness range, clippers on the drums and the mix bring the peaks in, so mastering has little to do); the user then
 makes their own changes; REFINE keeps those exactly as they are and fits the rest of the
-mix around them; MASTER adds the mastering chain (-9 LUFS, true peak -1 dBFS) and exports
-the master. When the user asks Crucible to mix, use daw_stage rather than daw_fill_chains.
+mix around them; MASTER adds the mastering chain (aimed at the main target: Loud rock, -9 LUFS, true
+peak -1 dBFS, unless daw_targets chose another) and exports the master; it opens Crucible's
+mastering page (meters, the mastering chain, targets, exports). daw_export writes mixed stems,
+the mix without mastering, and a master for each ticked target. When the user asks Crucible to mix, use daw_stage rather than daw_fill_chains.
 daw_render
 exports the mix (faster than real time) and measures it, or compares it to a
 reference. daw_undo takes back your last change. The user watches the DAW while
@@ -249,6 +251,29 @@ def build_server():
         if action == "status":
             return _daw("mix-status")
         return _daw(action, timeout=3600.0 if wait else 30.0, wait=wait)
+
+    @app.tool(description=(
+        "CDMC Crucible: mastering targets. Presets (Loud rock -9 LUFS, Spotify, YouTube, Tidal, Amazon -14, Deezer -15, "
+        "Apple Music -16, CD 16-bit 44.1 kHz) and the user's own. action=list; tick / untick (exported as masters); main "
+        "(what MASTER aims at); add (a custom one: name, lufs, true_peak_db, bits 16/24/32, sample_rate, 0 = the "
+        "session's); remove (custom only). target = an id or a name."))
+    @_blocking
+    def daw_targets(action: Literal["list", "tick", "untick", "main", "add", "remove"] = "list", target: str | None = None,
+                    name: str | None = None, lufs: float | None = None, true_peak_db: float | None = None,
+                    bits: int | None = None, sample_rate: float | None = None) -> dict:
+        return _daw("targets", action=action, target=target, name=name, lufs=lufs, true_peak_db=true_peak_db,
+                    bits=bits, sample_rate=sample_rate)
+
+    @app.tool(description=(
+        "CDMC Crucible: export. stems = each heard track with its chain, level and pan, without the master's "
+        "processing (they add up to the mix), into '<song> - Stems'; mix = the mix without the mastering chain at true "
+        "peak -6 dBFS; masters = true for every ticked target, or a list of target ids/names: one master each, at the "
+        "target's loudness, peak, bit depth and rate, the target in the file name (MASTER runs first if needed). folder "
+        "defaults to the project's Bounces folder. Runs like MIX (daw_stage status shows it); wait=true returns when done."))
+    @_blocking
+    def daw_export(stems: bool = False, mix: bool = False, masters: bool | list[str] = False, folder: str | None = None,
+                   wait: bool = False) -> dict:
+        return _daw("export", timeout=3600.0 if wait else 30.0, stems=stems, mix=mix, masters=masters, folder=folder, wait=wait)
 
     @app.tool(description="CDMC Crucible: Claude's changes, each with its reason and status (pending, kept, rejected). "
                           "action=keep or reject with change = its id or \"all\". Reject takes back just that change. "

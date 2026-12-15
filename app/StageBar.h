@@ -65,14 +65,14 @@ public:
         mixBtn.setTooltip ("Mixes the stems toward the reference song: DI tracks muted, drums lined up, gain staging, chains, balance, "
                            "tone and dynamics, pass after pass until it stops getting closer. Ends at -6 dBFS (headroom for mastering).");
         refineBtn.setTooltip ("After your changes: everything you changed stays as you left it, and the rest of the mix is fitted around it.");
-        masterBtn.setTooltip ("The mastering chain: tone, glue and a limiter to -9 LUFS (loud rock) with the true peak at -1 dBFS, "
-                              "then the master is exported to the project's Bounces folder.");
+        masterBtn.setTooltip ("The mastering page: the meters, the mastering chain, the targets and the exports. The first time, it masters "
+                              "to the main target (Loud rock: -9 LUFS, true peak -1 dBFS, unless you choose another) and the master goes to the Bounces folder.");
         reportBtn.setTooltip ("What Crucible did, and why");
         versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
-        exportBtn.setTooltip ("Export the mix as a WAV file");
+        exportBtn.setTooltip ("Export: mixed stems, the mix and the masters, on the mastering page");
         mixBtn.onClick = [this] { go ("mix"); };
         refineBtn.onClick = [this] { go ("refine"); };
-        masterBtn.onClick = [this] { go ("master"); };
+        masterBtn.onClick = [this] { if (onMasterPage) onMasterPage(); else go ("master"); };
         reportBtn.onClick = [this] { showReport(); };
         versionsBtn.onClick = [this] { if (onVersions) onVersions(); };
         exportBtn.onClick = [this] { if (onExport) onExport(); };
@@ -81,7 +81,7 @@ public:
     }
 
     std::function<void (const juce::String&)> onStarted;
-    std::function<void()> onVersions, onExport, onReview, onSave;
+    std::function<void()> onVersions, onExport, onReview, onSave, onMasterPage;
 
     void paint (juce::Graphics& g) override
     {

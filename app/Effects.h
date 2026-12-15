@@ -69,6 +69,15 @@ public:
         state.setProperty (juce::Identifier (d.id), v, getUndoManager());
         params[(size_t) i]->setParameter (v, juce::dontSendNotification);
     }
+    /** For a moment (an export trying settings), outside the undo history. */
+    void setQuietly (int i, float v)
+    {
+        auto& d = paramDefs[(size_t) i];
+        v = juce::jlimit (d.min, d.max, v);
+        state.setProperty (juce::Identifier (d.id), v, nullptr);
+        params[(size_t) i]->setParameter (v, juce::dontSendNotification);
+    }
+    void setOnQuietly (bool on) { state.setProperty (te::IDs::enabled, on, nullptr); }
     /** After an undo or redo: the engine hears what's stored. */
     void syncFromState()
     {
@@ -1334,6 +1343,8 @@ public:
         { "output_db", "Output", -24, 12, 0, "dB" } }, 1.0f) {}
     CDD_EFFECT (ClipperEffect, "cdClipper", "Cutthroat", "clipper")
     int latencySamples() const override { return lat; }
+    /** How far over its ceiling it was driven (dB) since the last call: what it shaved off. */
+    float takeChopDb() { return engine.chopDb.exchange (0.0f); }
 private:
     chop::Engine engine;
     int lat = 0;
@@ -1426,6 +1437,8 @@ public:
         { "output_db", "Output", -30, 0, 0, "dB" } }, 1.0f) {}   // on a track: gain in, the same out, so only the peaks change
     CDD_EFFECT (LimiterEffect, "cdLimiter", "Limiter", "limiter")
     int latencySamples() const override { return look; }
+    /** The most it turned the sound down (dB) since the last call: the mastering page's gain-reduction meter. */
+    float takeReductionDb() { return reduction.exchange (0.0f); }
 private:
     int look = 240;                                   // lookahead (samples)
     std::vector<float> delayL, delayR, box, minVal;   // the delayed signal, the gain smoother, the sliding minimum
@@ -1455,6 +1468,7 @@ private:
         const float relC = (float) std::exp (-1.0 / (sampleRate * juce::jmax (1.0f, p ("release_ms")) * 0.001));
         const int cap = (int) minVal.size();
         const float outG = juce::Decibels::decibelsToGain (p ("output_db"));
+        float lowest = 1.0f;
         auto* L = blk.getChannelPointer (0);
         auto* R = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
         for (size_t i = 0; i < blk.getNumSamples(); ++i)
@@ -1485,13 +1499,18 @@ private:
             // averaged over the lookahead, so the gain glides down and is fully down when the peak arrives
             boxSum += (double) m - (double) box[(size_t) pos]; box[(size_t) pos] = m;
             const float g = (float) (boxSum / look);
+            lowest = juce::jmin (lowest, g);
             const float outL = delayL[(size_t) pos] * g, outR = delayR[(size_t) pos] * g;
             delayL[(size_t) pos] = l; delayR[(size_t) pos] = r;
             pos = (pos + 1) % look;
             L[i] = juce::jlimit (-ceiling, ceiling, outL) * outG;
             if (R != nullptr) R[i] = juce::jlimit (-ceiling, ceiling, outR) * outG;
         }
+        const float red = -juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, lowest));
+        float prev = reduction.load();
+        while (red > prev && ! reduction.compare_exchange_weak (prev, red)) {}
     }
+    std::atomic<float> reduction { 0.0f };
 };
 
 struct EffectType { const char* kind; const char* display; const char* xml; };

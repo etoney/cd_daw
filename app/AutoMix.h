@@ -10,6 +10,7 @@
 // The rules are the same as Overlord's (cd_mix_system overlord/chainmatch.py), so Claude and Crucible agree.
 #include "DawControl.h"
 #include "Analysis.h"
+#include "Targets.h"
 #include <map>
 #include <regex>
 #include <deque>
@@ -21,8 +22,14 @@ class AutoMix : private juce::Timer
 public:
     static constexpr double stagedDb = -18.0;        // where gain staging puts every stem
     static constexpr double mixPeakDb = -6.0;        // the end of a mix: headroom for the master
-    static constexpr double masterLufs = -9.0;       // loud rock
-    static constexpr double masterPeakDb = -1.0;     // true peak
+    // what MASTER aims at: the session's main target (Loud rock, -9 LUFS at -1 dBTP, unless another is chosen)
+    double masterLufs = -9.0, masterPeakDb = -1.0;
+    void readTarget()
+    {
+        const auto t = Targets::main (session.edit().state);
+        masterLufs = t.lufs;
+        masterPeakDb = t.peakDb;
+    }
     static constexpr double masterMoreSquash = 2.0;  // the master (clipper + limiter) cleanly takes about this much peak-to-loudness off the mix
     static constexpr double maxLimiting = 8.0;       // the most the master's limiter may take off the loudest peaks
     static constexpr int maxPasses = 6;
@@ -52,6 +59,22 @@ public:
     juce::var command (const juce::String& cmd, const juce::var& args)
     {
         if (cmd == "mix-status") return status();
+        if (cmd == "export")
+        {
+            if (isRunning()) throw CommandError ("Crucible is already working (" + runKind.toStdString() + "): wait for it, or ask mix-status");
+            ExportOpts o;
+            o.stems = (bool) args.getProperty ("stems", false);
+            o.mix = (bool) args.getProperty ("mix", false);
+            auto m = args.getProperty ("masters", juce::var());
+            if (auto* a = m.getArray()) { for (auto& v : *a) o.masters.add (v.toString()); }
+            else if (m.isString() && m.toString().isNotEmpty()) o.masters.add (m.toString());
+            else if ((bool) m) o.masters = Targets::ticked (session.edit().state);
+            for (auto& id : o.masters) if (Targets::find (id).id.isEmpty()) throw CommandError ("no target '" + id.toStdString() + "' (daw_targets lists them)");
+            o.folder = args.hasProperty ("folder") ? juce::File (args["folder"].toString().replace ("~", juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName()))
+                                                   : exportFolder();
+            if (! o.stems && ! o.mix && o.masters.isEmpty()) throw CommandError ("nothing to export: stems, mix and/or masters");
+            exportOpts = o;
+        }
         if ((bool) args.getProperty ("wait", false)) return runNow (cmd);
         return start (cmd);
     }
@@ -71,6 +94,11 @@ public:
             session.edit().state.setProperty (stageId, "mixed", nullptr);
             saveSnapshot();   // what the user changes from here on is theirs: REFINE keeps it
             summary.add ("You stopped it at \"" + where + "\". Make your changes, then REFINE carries on and keeps them.");
+        }
+        else if (runKind == "export")
+        {
+            restoreAfterExport();
+            summary.add ("You stopped the export at \"" + where + "\". The files already written stay.");
         }
         else if (runKind == "master")
             summary.add ("You stopped MASTER at \"" + where + "\". Change what you like, then MASTER again.");
@@ -98,7 +126,7 @@ public:
         return obj ({ { "stage", stage() }, { "running", isRunning() }, { "doing", runKind }, { "step", doingNow },
                       { "progress", round3 (fraction) }, { "pass", pass }, { "summary", juce::var (summary) },
                       { "error", error.isEmpty() ? juce::var() : juce::var (error) }, { "kept_as_you_left_them", juce::var (lockedNames) },
-                      { "master_file", masterFile.getFullPathName() } });
+                      { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) } });
     }
 
 private:
@@ -442,14 +470,17 @@ private:
     void begin (const juce::String& what)
     {
         if (isRunning()) throw CommandError ("Crucible is already working (" + runKind.toStdString() + "): wait for it, or ask mix-status");
-        if (what != "mix" && what != "refine" && what != "master") throw CommandError ("mix, refine or master");
+        if (what != "mix" && what != "refine" && what != "master" && what != "export") throw CommandError ("mix, refine, master or export");
         if (session.tracks().isEmpty()) throw CommandError ("add stems first");
         activityCache.clear();   // clips may have moved since
+        readTarget();
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
         tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_automix");
         tmp.createDirectory();
         loadLocks();
+        thenExport = false; exported.clear();
         if (what == "master") tasks.push_back ([this] { masterStart(); });
+        else if (what == "export") tasks.push_back ([this] { exportStart(); });
         else tasks.push_back ([this, what] { mixStart (what == "refine"); });
     }
     void step()
@@ -1593,8 +1624,244 @@ private:
                          + juce::String (refM.plr, 1) + "): it may sound squashed. Check it against REF.");
         session.edit().state.setProperty (stageId, "mastered", nullptr);
         saveSnapshot();
+        if (thenExport) { thenExport = false; queueExport(); }
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
         say ("Mastered");
+    }
+
+    //==============================================================================
+    // EXPORT: mixed stems (each track with its chain and level, without the master's processing), the mix (without
+    // mastering, true peak -6 dBFS) and the master for each target (its loudness, peak, bit depth and rate).
+public:
+    struct ExportOpts { bool stems = false, mix = false; juce::StringArray masters; juce::File folder; };
+    /** Where exports go unless asked: the project's Bounces folder. */
+    juce::File exportFolder() const
+    {
+        return session.isProject() ? session.bouncesFolder()
+                                   : juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("CDMC Crucible").getChildFile ("Bounces");
+    }
+    juce::String songName() const
+    {
+        return session.file() != juce::File() ? safeName (session.file().getFileNameWithoutExtension()) : juce::String ("Mix");
+    }
+    static juce::String safeName (const juce::String& n)
+    {
+        juce::String out;
+        for (auto c : n) out << (juce::CharacterFunctions::isLetterOrDigit (c) || c == ' ' || c == '-' || c == '_' || c == '.' ? juce::String::charToString (c) : juce::String ("-"));
+        return out.trim().isEmpty() ? juce::String ("Untitled") : out.trim();
+    }
+    const juce::StringArray& exportedFiles() const { return exported; }
+    /** The master MASTER exported this sitting (none yet: an empty file). */
+    juce::File masterFileNow() const { return masterFile; }
+
+private:
+    ExportOpts exportOpts;
+    juce::StringArray exported;
+    bool thenExport = false;
+    struct StemTmp { juce::File file; juce::String name; float peak = 0; };
+    std::vector<StemTmp> stemTmps;
+    struct Saved { CDEffect* fx; int index; float value; };
+    std::vector<Saved> savedParams;
+    std::vector<std::pair<CDEffect*, bool>> savedOn;
+    int exportSteps = 1, exportDone = 0;
+
+    void exportStart()
+    {
+        auto& o = exportOpts;
+        if (! o.folder.createDirectory()) throw CommandError ("the export folder can't be made: " + o.folder.getFullPathName().toStdString());
+        const bool needMaster = ! o.masters.isEmpty() && (stage() != "mastered" || masteringFx ("limiter") == nullptr);
+        if (needMaster)
+        {
+            if (stage() == "stems") throw CommandError ("press MIX first: there's no mix to master yet");
+            summary.add ("Mastering first (the masters are made from it), then exporting.");
+            thenExport = true;
+            masterStart();
+            return;
+        }
+        queueExport();
+    }
+    void queueExport()
+    {
+        auto& o = exportOpts;
+        stemTmps.clear();
+        exportDone = 0;
+        exportSteps = (o.mix ? 1 : 0) + o.masters.size();
+        if (o.stems)
+        {
+            auto tracks = stemTracks();
+            exportSteps += tracks.size() + 1;
+            int n = 0;
+            for (auto* t : tracks)
+            {
+                ++n;
+                const auto name = juce::String (n).paddedLeft ('0', 2) + " " + safeName (t->getName());
+                auto id = t->itemID;
+                tasks.push_back ([this, id, name] { exportStem (id, name); });
+            }
+            tasks.push_back ([this] { writeStems(); });
+        }
+        if (o.mix) tasks.push_back ([this] { exportMix(); });
+        for (auto& id : o.masters) tasks.push_back ([this, id] { exportMaster (Targets::find (id)); });
+        tasks.push_back ([this] { exportFinish(); });
+    }
+    juce::Array<te::AudioTrack*> stemTracks()
+    {
+        juce::Array<te::AudioTrack*> out;
+        for (auto* t : session.tracks())
+            if (! t->isMuted (true) && ! isDi (t->getName()) && ! t->getClips().isEmpty()) out.add (t);
+        return out;
+    }
+    void stepDone() { ++exportDone; fraction = juce::jlimit (0.0, 0.99, (double) exportDone / (double) juce::jmax (1, exportSteps)); }
+
+    void exportStem (te::EditItemID id, const juce::String& name)
+    {
+        te::AudioTrack* t = nullptr;
+        for (auto* x : session.tracks()) if (x->itemID == id) t = x;
+        if (t == nullptr) { stepDone(); return; }
+        say ("Exporting stems: " + t->getName());
+        StemTmp st;
+        st.file = tmp.getChildFile ("stem_" + juce::String ((int) stemTmps.size()) + ".wav");
+        st.name = name;
+        if (! session.renderTrack (*t, st.file, 32, {}, false)) throw CommandError ("the stem " + t->getName().toStdString() + " couldn't be rendered");
+        juce::AudioBuffer<float> b; double sr = 0;
+        if (readWav (st.file, b, sr)) st.peak = b.getMagnitude (0, b.getNumSamples());
+        stemTmps.push_back (st);
+        stepDone();
+    }
+    void writeStems()
+    {
+        say ("Exporting stems: writing the files");
+        float top = 0;
+        for (auto& st : stemTmps) top = juce::jmax (top, st.peak);
+        // the same level for all of them (so they still add up to the mix); turned down together only if one would clip
+        const float g = top > 0.966f ? 0.966f / top : 1.0f;   // -0.3 dBFS
+        auto dir = exportOpts.folder.getChildFile (songName() + " - Stems");
+        dir.createDirectory();
+        for (auto& st : stemTmps)
+        {
+            juce::AudioBuffer<float> b; double sr = 0;
+            if (! readWav (st.file, b, sr)) continue;
+            b.applyGain (g);
+            auto out = dir.getChildFile (st.name + ".wav");
+            if (! writeWav (out, b, sr, 24, false)) throw CommandError ("couldn't write " + out.getFullPathName().toStdString());
+            exported.add (out.getFullPathName());
+            st.file.deleteFile();
+        }
+        summary.add ("Stems: " + juce::String ((int) stemTmps.size()) + " tracks, each with its own chain, level and pan, without the master's processing, in "
+                     + dir.getFileName() + (g < 1.0f ? " (all turned down " + juce::String (juce::Decibels::gainToDecibels (g), 1) + " dB together, so none clips)" : juce::String()) + ".");
+        stepDone();
+    }
+    /** Mastering out of the way (quietly, put back after): the mix as it goes into the master. */
+    void masteringOffQuietly()
+    {
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId] && fx->isEnabled()) { savedOn.push_back ({ fx, true }); fx->setOnQuietly (false); }
+    }
+    void restoreAfterExport()
+    {
+        for (auto& [fx, on] : savedOn) if (session.masterChain().contains (fx)) fx->setOnQuietly (on);
+        savedOn.clear();
+        for (auto& sp : savedParams) if (session.masterChain().contains (sp.fx)) sp.fx->setQuietly (sp.index, sp.value);
+        savedParams.clear();
+    }
+    void exportMix()
+    {
+        say ("Exporting the mix");
+        masteringOffQuietly();
+        const double vol = session.masterVolumeDb();
+        auto f = tmp.getChildFile ("mix_export.wav");
+        const bool ok = session.renderMix (f, 32);
+        restoreAfterExport();
+        if (! ok) throw CommandError ("the mix couldn't be rendered");
+        juce::AudioBuffer<float> b; double sr = 0;
+        if (! readWav (f, b, sr)) throw CommandError ("the mix couldn't be read back");
+        auto m = analysis::measure (b, sr);
+        const double gain = -6.0 - m.truePeakDb;   // true peak -6 dBFS: headroom for mastering
+        b.applyGain (juce::Decibels::decibelsToGain ((float) gain));
+        auto out = exportOpts.folder.getChildFile (songName() + " - Mix.wav");
+        if (! writeWav (out, b, sr, 24, false)) throw CommandError ("couldn't write " + out.getFullPathName().toStdString());
+        exported.add (out.getFullPathName());
+        f.deleteFile();
+        summary.add ("Mix: without the mastering chain, true peak -6 dBFS (" + juce::String (m.lufs + gain, 1) + " LUFS), 24-bit: " + out.getFileName()
+                     + (std::abs (vol) > 0.05 ? "" : ""));
+        stepDone();
+    }
+    void keepParam (CDEffect* fx, const juce::String& id)
+    {
+        for (auto& sp : savedParams) if (sp.fx == fx && sp.index == fx->indexOf (id)) return;
+        savedParams.push_back ({ fx, fx->indexOf (id), fx->stored (fx->indexOf (id)) });
+    }
+    void exportMaster (const Target& t)
+    {
+        if (t.id.isEmpty()) { stepDone(); return; }
+        say ("Exporting the master: " + t.name);
+        auto* lim = masteringFx ("limiter");
+        if (lim == nullptr) throw CommandError ("there's no mastering chain: press MASTER first");
+        auto* clip = masteringFx ("clipper");
+        keepParam (lim, "gain_db"); keepParam (lim, "ceiling_db");
+        const double rate = t.rate > 0 ? t.rate : session.sessionRate();
+        const double clipCeil = clip != nullptr && clip->isEnabled() ? clip->stored (clip->indexOf ("ceiling_db")) : -6.0;
+        double gain = lim->stored (lim->indexOf ("gain_db")), ceiling = t.peakDb - 0.3;
+        lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling);
+        auto probe = tmp.getChildFile ("target.wav");
+        Measure m;
+        bool capped = false;
+        for (int round = 0; round < 4; ++round)
+        {
+            if (! session.renderMix (probe, 32, {}, rate)) throw CommandError ("the master couldn't be rendered");
+            m = analysis::measureFile (probe);
+            if (! m.ok) throw CommandError ("the master is too short or silent");
+            const bool loudOk = std::abs (m.lufs - t.lufs) <= 0.3, peakOk = m.truePeakDb <= t.peakDb + 0.02;
+            if (loudOk && peakOk) break;
+            // quieter: less limiter gain (about dB for dB); louder: more, never past what limits cleanly
+            const double maxGain = ceiling - clipCeil + maxLimiting;
+            double next = gain + (t.lufs - m.lufs) / (t.lufs < m.lufs ? 1.0 : 0.8);
+            if (next > maxGain) { next = maxGain; capped = true; }
+            next = juce::jlimit (0.0, 30.0, next);
+            if (! peakOk) ceiling = juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - t.peakDb) - 0.05);
+            if (std::abs (next - gain) < 0.05 && peakOk) break;
+            gain = next;
+            lim->setQuietly (lim->indexOf ("gain_db"), (float) gain);
+            lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling);
+        }
+        auto out = exportOpts.folder.getChildFile (songName() + " - Master - " + t.fileTag() + ".wav");
+        if (t.bits == 32 && std::abs (rate - (t.rate > 0 ? t.rate : session.sessionRate())) < 1) probe.copyFileTo (out);
+        else if (! session.renderMix (out, t.bits, {}, rate, t.bits == 16)) throw CommandError ("couldn't write " + out.getFullPathName().toStdString());
+        exported.add (out.getFullPathName());
+        probe.deleteFile();
+        restoreAfterExport();
+        summary.add (t.name + ": " + juce::String (m.lufs, 1) + " LUFS, true peak " + juce::String (m.truePeakDb, 1) + " dBFS, "
+                     + (t.bits == 32 ? juce::String ("32-bit float") : juce::String (t.bits) + "-bit" + (t.bits == 16 ? " dithered" : ""))
+                     + " at " + juce::String (rate / 1000.0, 1) + " kHz: " + out.getFileName()
+                     + (capped && m.lufs < t.lufs - 0.3 ? " (short of " + juce::String (t.lufs, 0) + " LUFS: any louder would crunch)" : juce::String()));
+        stepDone();
+    }
+    void exportFinish()
+    {
+        restoreAfterExport();
+        summary.add ("Exported " + juce::String (exported.size()) + " file" + (exported.size() == 1 ? "" : "s") + " to " + exportOpts.folder.getFullPathName());
+        say ("Exported");
+    }
+
+    static bool readWav (const juce::File& f, juce::AudioBuffer<float>& b, double& sr)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+        if (r == nullptr) return false;
+        b.setSize ((int) juce::jmax (1u, r->numChannels), (int) r->lengthInSamples);
+        r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+        sr = r->sampleRate;
+        return true;
+    }
+    static bool writeWav (const juce::File& f, const juce::AudioBuffer<float>& b, double sr, int bits, bool)
+    {
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+        if (os == nullptr) return false;
+        auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (b.getNumChannels()).withBitsPerSample (bits));
+        if (w == nullptr) return false;
+        return w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
     }
 };
 } // namespace cdd

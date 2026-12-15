@@ -102,6 +102,14 @@ static void keepProjectsListAway()
    #else
     setenv ("CRUCIBLE_PROJECTS_FILE", f.toRawUTF8(), 1);
    #endif
+    // and their custom targets stay out of the real settings
+    auto sd = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_test_settings");
+    sd.deleteRecursively(); sd.createDirectory();
+   #if JUCE_WINDOWS
+    _putenv_s ("CDD_SETTINGS_DIR", sd.getFullPathName().toRawUTF8());
+   #else
+    setenv ("CDD_SETTINGS_DIR", sd.getFullPathName().toRawUTF8(), 1);
+   #endif
 }
 
 int main (int argc, char** argv)
@@ -115,7 +123,7 @@ int main (int argc, char** argv)
     dir.deleteRecursively(); dir.createDirectory();
     const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "";   // run one part: stages, limiter
 
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTests");
         auto& engine = *enginePtr;
@@ -218,7 +226,7 @@ int main (int argc, char** argv)
     }
 
     // AI control: every command, as Overlord sends it
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsAI");
         auto& engine = *enginePtr;
@@ -325,7 +333,7 @@ int main (int argc, char** argv)
     }
 
     // track chains: separate effects, each with a mix, run before the track's level and pan
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsFx");
         auto& engine = *enginePtr;
@@ -429,7 +437,7 @@ int main (int argc, char** argv)
     }
 
     // step 2: Claude's changes with reasons (keep or reject each), references, versions, one-track renders
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsStep2");
         auto& engine = *enginePtr;
@@ -514,7 +522,7 @@ int main (int argc, char** argv)
     }
 
     // keyed effects: a dynamic EQ that makes room for the vocal, a ducker that tucks the bass under the kick; and BEFORE
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsKeyed");
         auto& engine = *enginePtr;
@@ -692,7 +700,7 @@ int main (int argc, char** argv)
     }
 
     // projects: a folder that holds everything, and the Projects screen's list
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         cdd::ProjectList::listFile().deleteFile();
         auto enginePtr = cdd::makeEngine ("DawTestsProjects");
@@ -779,7 +787,7 @@ int main (int argc, char** argv)
     }
 
     // gain staging: every stem reaches its chain at the same level, before any processing
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsStaging");
         auto& engine = *enginePtr;
@@ -816,7 +824,7 @@ int main (int argc, char** argv)
     }
 
     // the master, headroom, transient shaper, multiband compressor, phase alignment
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsShaping");
         auto& engine = *enginePtr;
@@ -933,7 +941,7 @@ int main (int argc, char** argv)
     }
 
     // width and mono bass, the leveler, noise and hum removal, more EQ bands
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsMore");
         auto& engine = *enginePtr;
@@ -1057,7 +1065,7 @@ int main (int argc, char** argv)
     }
 
     // de-esser and resonance suppressor
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTestsTamers");
         auto& engine = *enginePtr;
@@ -1137,7 +1145,7 @@ int main (int argc, char** argv)
 
     // the window
     if (shots != juce::File())
-    if (only.isEmpty())
+    if (only.isEmpty() || only == "basics")
     {
         shots.createDirectory();
         auto enginePtr = cdd::makeEngine ("DawTestsGui");
@@ -1421,6 +1429,76 @@ int main (int argc, char** argv)
         int limiters = 0; for (auto* fx : s.masterChain()) limiters += juce::String (fx->kind()) == "limiter" && (bool) fx->state["cdMastering"] ? 1 : 0;
         check (limiters == 1 && (std::abs (ms.lufs + 9.0) < 0.5 || (stoppedShort() && ms.lufs > -11.5)) && ms.truePeakDb <= -0.9 && limiting() <= cdd::AutoMix::maxLimiting + 0.05,
                "MASTER again: the same chain, the same loudness (" + juce::String (ms.lufs, 2) + ")");
+
+        // the mastering page's meters: at the very end of the master, they hear what's rendered
+        {
+            auto* tap = s.meterTap();
+            s.addMasterEffect ("eq");   // added after: still before the meters
+            auto plugs = s.edit().getMasterPluginList().getPlugins();
+            check (tap != nullptr && plugs.getLast() == tap, "the meters listen at the very end of the master's chain");
+            if (auto* last = s.masterChain().getLast()) if (juce::String (last->kind()) == "eq") last->deleteFromParent();
+            tap->resetMeters();
+            auto probe = sd.getChildFile ("metered.wav");
+            s.renderMix (probe, 32);
+            auto pm = cdd::analysis::measureFile (probe);
+            check (std::abs (tap->integrated() - pm.lufs) < 1.0, "the meters read the master's loudness (" + juce::String (tap->integrated(), 1)
+                   + " LUFS live, " + juce::String (pm.lufs, 1) + " measured)");
+        }
+        // targets: presets and your own; the main one is what MASTER aims at
+        {
+            auto t = ai.run ("targets", cdd::obj ({ { "action", "list" } }));
+            check (t["targets"].size() >= 8 && t["main"].toString() == "loud-rock", "targets: the presets, Loud rock the main one (" + juce::String (t["targets"].size()) + ")");
+            ai.run ("targets", cdd::obj ({ { "action", "tick" }, { "target", "Spotify" } }));
+            ai.run ("targets", cdd::obj ({ { "action", "tick" }, { "target", "cd" } }));
+            ai.run ("targets", cdd::obj ({ { "action", "add" }, { "name", "Club Night" }, { "lufs", -8.0 }, { "true_peak_db", -0.5 }, { "bits", 24 }, { "sample_rate", 48000 } }));
+            auto ticked = cdd::Targets::ticked (s.edit().state);
+            check (ticked.contains ("spotify") && ticked.contains ("cd") && ticked.contains ("custom-clubnight"), "targets ticked for export, and your own added (" + ticked.joinIntoString (", ") + ")");
+            ai.run ("targets", cdd::obj ({ { "action", "remove" }, { "target", "Club Night" } }));
+            check (cdd::Targets::find ("Club Night").id.isEmpty() && ! cdd::Targets::ticked (s.edit().state).contains ("custom-clubnight"), "your own target removed");
+        }
+        // EXPORT: mixed stems, the mix, a master for each ticked target
+        {
+            auto ex = sd.getChildFile ("exports");
+            auto r = am.command ("export", cdd::obj ({ { "stems", true }, { "mix", true }, { "masters", true }, { "folder", ex.getFullPathName() }, { "wait", true } }));
+            auto files = r["exported"];
+            int stems = 0; for (auto* t : s.tracks()) stems += ! t->isMuted (true) && ! t->getClips().isEmpty() && ! t->getName().containsIgnoreCase ("DI") ? 1 : 0;
+            auto stemDir = ex.getChildFile (am.songName() + " - Stems");
+            check (stemDir.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == stems, "EXPORT: a stem for each track that's heard ("
+                   + juce::String (stemDir.getNumberOfChildFiles (juce::File::findFiles, "*.wav")) + " of " + juce::String (stems) + ")");
+            auto mixF = ex.getChildFile (am.songName() + " - Mix.wav");
+            auto mixM = cdd::analysis::measureFile (mixF);
+            check (mixM.ok && std::abs (mixM.truePeakDb + 6.0) < 0.3, "EXPORT: the mix without mastering, true peak -6 dBFS (" + juce::String (mixM.truePeakDb, 2) + ")");
+            auto sp = cdd::analysis::measureFile (ex.getChildFile (am.songName() + " - Master - Spotify.wav"));
+            check (sp.ok && std::abs (sp.lufs + 14.0) < 0.5 && sp.truePeakDb <= -0.9, "EXPORT: the Spotify master at -14 LUFS, true peak under -1 ("
+                   + juce::String (sp.lufs, 1) + ", " + juce::String (sp.truePeakDb, 1) + ")");
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> cd (fm.createReaderFor (ex.getChildFile (am.songName() + " - Master - CD.wav")));
+            check (cd != nullptr && cd->bitsPerSample == 16 && std::abs (cd->sampleRate - 44100.0) < 1, "EXPORT: the CD master is 16-bit at 44.1 kHz");
+            auto lr = cdd::analysis::measureFile (ex.getChildFile (am.songName() + " - Master - Loud rock.wav"));
+            check (lr.ok && lr.truePeakDb <= -0.9 && lr.lufs > -11.5, "EXPORT: the Loud rock master (" + juce::String (lr.lufs, 1) + " LUFS)");
+            // the session's own master is as it was
+            st = am.runNow ("master");
+            ms = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
+            check (ms.truePeakDb <= -0.9 && limiting() <= cdd::AutoMix::maxLimiting + 0.05, "EXPORT leaves the session's master as it was (" + juce::String (ms.lufs, 1) + " LUFS)");
+            // the main target: MASTER aims at it
+            ai.run ("targets", cdd::obj ({ { "action", "main" }, { "target", "Spotify" } }));
+            st = am.runNow ("master");
+            ms = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
+            check (std::abs (ms.lufs + 14.0) < 0.5, "MASTER aims at the main target (Spotify: " + juce::String (ms.lufs, 1) + " LUFS)");
+            ai.run ("targets", cdd::obj ({ { "action", "main" }, { "target", "loud-rock" } }));
+            st = am.runNow ("master");
+        }
+        if (shots != juce::File())   // the mastering page
+        {
+            cdd::DawView v (engine, s);
+            v.setSize (1600, 900);
+            v.showMasterPage (true);
+            v.getMasterPage().analyze (juce::File (st["master_file"].toString()));
+            for (int i = 0; i < 400 && ! v.getMasterPage().analysed(); ++i) pump (50);
+            check (v.getMasterPage().analysed(), "the mastering page draws the master's loudness over the song and its tone");
+            pump (200);
+            snapshot (v, shots.getChildFile ("mastering.png"));
+        }
 
         // the stage bar
         cdd::StageBar bar (s, am);

@@ -4,6 +4,7 @@
 // Each command that changes the session is one undo step, so whatever Claude did can be undone.
 #include "Session.h"
 #include "Analysis.h"
+#include "Targets.h"
 
 namespace cdd
 {
@@ -32,7 +33,7 @@ public:
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
-                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "song",
+                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "export", "targets", "song",
                  "folders", "set-folder", "sections", "notes", "review" };
     }
 
@@ -43,7 +44,8 @@ public:
             throw CommandError ("unknown command '" + command.toStdString() + "'. Commands: "
                                 + commands().joinIntoString (", ").toStdString());
         if (command == "session")   return describe();
-        if (command == "mix" || command == "refine" || command == "master" || command == "mix-status")
+        if (command == "targets") return targetsCmd (args);
+        if (command == "mix" || command == "refine" || command == "master" || command == "mix-status" || command == "export")
         {
             if (! onStage) throw CommandError ("the mix stages aren't available here");
             return onStage (command, args);
@@ -764,6 +766,60 @@ private:
                       { "loop", obj ({ { "on", session.looping() }, { "start", round3 (lp.first) }, { "end", round3 (lp.second) } }) } });
     }
     /** The song's tempo, time signature, key and loop: shows them, or sets any that are given. */
+    /** Mastering targets: list (presets and custom, which are ticked for export, which is the main one MASTER aims at),
+        tick / untick for export, main, add (a custom one: name, lufs, true_peak_db, bits, sample_rate), remove (custom). */
+    juce::var targetsCmd (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "list").toString();
+        auto& st = session.edit().state;
+        auto* um = &session.edit().getUndoManager();
+        auto find = [&] (const juce::String& key)
+        {
+            auto t = Targets::find (key);
+            if (t.id.isEmpty()) throw CommandError ("no target '" + key.toStdString() + "'");
+            return t;
+        };
+        const auto key = a.getProperty ("target", a.getProperty ("name", "")).toString();
+        if (action == "tick" || action == "untick")
+        {
+            auto t = find (key);
+            auto ids = Targets::ticked (st);
+            if (action == "tick") ids.addIfNotAlreadyThere (t.id); else ids.removeString (t.id);
+            Targets::setTicked (st, ids, um);
+        }
+        else if (action == "main") Targets::setMain (st, find (key).id, um);
+        else if (action == "add")
+        {
+            Target t;
+            t.name = a.getProperty ("name", "").toString().trim();
+            if (t.name.isEmpty()) throw CommandError ("a custom target needs a name");
+            if (Targets::find (t.name).id.isNotEmpty() && Targets::find (t.name).preset) throw CommandError ("that's a preset's name: choose another");
+            t.id = Targets::find (t.name).id;   // the same name: changed in place
+            t.lufs = (double) a.getProperty ("lufs", -14.0); t.peakDb = (double) a.getProperty ("true_peak_db", -1.0);
+            t.bits = (int) a.getProperty ("bits", 24); t.rate = (double) a.getProperty ("sample_rate", 0.0);
+            auto id = Targets::putCustom (t);
+            auto ids = Targets::ticked (st); ids.addIfNotAlreadyThere (id); Targets::setTicked (st, ids, um);
+        }
+        else if (action == "remove")
+        {
+            auto t = find (key);
+            if (t.preset) throw CommandError ("presets can't be removed (untick it instead)");
+            Targets::removeCustom (t.id);
+        }
+        else if (action != "list") throw CommandError ("action: list, tick, untick, main, add or remove");
+        juce::Array<juce::var> list;
+        const auto ticked = Targets::ticked (st);
+        const auto mainId = Targets::main (st).id;
+        for (auto& t : Targets::all())
+        {
+            auto v = t.toVar();
+            v.getDynamicObject()->setProperty ("ticked", ticked.contains (t.id));
+            v.getDynamicObject()->setProperty ("main", t.id == mainId);
+            list.add (v);
+        }
+        return obj ({ { "targets", juce::var (list) }, { "main", mainId } });
+    }
+
     juce::var song (const juce::var& a)
     {
         bool user = false;
