@@ -1606,6 +1606,16 @@ int main (int argc, char** argv)
         s.renderTrack (byName ("Bass"), lone, 32);
         check (std::abs (rms (lone, 1.0, 5.0) - bassFolded - 6.0) < 0.3, "a track rendered alone sounds through its folder ("
                + juce::String (rms (lone, 1.0, 5.0) - bassFolded, 2) + " dB)");
+        {   // a folder's level, undone: heard at once
+            auto* bf = s.folderNamed ("Bass");
+            s.edit().getUndoManager().beginNewTransaction ("Folder level");
+            cdd::Session::setFolderVolumeDb (*bf, -9.0);
+            s.edit().getUndoManager().beginNewTransaction();
+            s.undo();
+            s.renderTrack (byName ("Bass"), lone, 32);
+            check (std::abs (cdd::Session::folderVolumeDb (*bf)) < 0.05 && std::abs (rms (lone, 1.0, 5.0) - bassFolded - 6.0) < 0.3,
+                   "a folder's level change, undone, is heard undone (" + juce::String (rms (lone, 1.0, 5.0) - bassFolded - 6.0, 2) + " dB off)");
+        }
 
         // song sections and notes
         c.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Verse" }, { "start", 0.0 }, { "end", 2.0 } }));
@@ -1741,6 +1751,27 @@ int main (int argc, char** argv)
             am.stop();   // at once: a small session can finish its passes quickly
             bool said = false; for (auto& l : am.report()) said = said || l.contains ("You stopped");
             check (! am.isRunning() && am.stage() == "mixed" && said, "STOP: nothing more is done, the mix counts as mixed, and the report says what to do next");
+            {   // STOP in the middle of a render: at once, not after it
+                am.start ("refine");
+                struct Stopper : juce::Timer
+                {
+                    cdd::AutoMix& a; juce::uint32 at = 0;
+                    explicit Stopper (cdd::AutoMix& x) : a (x) { startTimer (5); }
+                    void timerCallback() override
+                    {
+                        if (at == 0 && a.busyRendering()) { at = juce::Time::getMillisecondCounter(); a.stop(); stopTimer(); }
+                    }
+                } stopper (am);
+                for (int i = 0; i < 2400 && (am.isRunning() || am.inAStep()) && stopper.at == 0; ++i) pump (10);
+                while (am.inAStep() || am.isRunning()) pump (5);
+                const auto took = stopper.at > 0 ? juce::Time::getMillisecondCounter() - stopper.at : 99999u;
+                check (stopper.at > 0 && took < 600 && am.lastError().isEmpty(), "STOP during a render stops at once (" + juce::String ((int) took) + " ms), no error");
+            }
+            // the steps are pages: going to MASTER opens its page and starts nothing
+            v.getStageBar().setPage ("master");
+            check (v.masterPageShown() && ! am.isRunning(), "MASTER opens the mastering page; nothing starts until START");
+            v.getStageBar().setPage ("turn");
+            check (! v.masterPageShown(), "YOUR TURN: back to the tracks");
             pump (100);
             if (shots != juce::File())
             {

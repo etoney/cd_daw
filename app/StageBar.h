@@ -60,19 +60,23 @@ public:
         reviewBtn.setTooltip ("Ask Claude to review the mix (before MIX: the setup; after MIX: what stands out against the reference; "
                               "after MASTER: the master). Claude's findings show in CLAUDE'S CHANGES.");
         reviewBtn.onClick = [this] { if (onReview) onReview(); };
-        turnTab.clickable = false;
-        turnTab.setTooltip ("Your turn: change anything you like (levels, pans, effects). REFINE keeps your changes and fits the rest around them.");
-        mixBtn.setTooltip ("Mixes the stems toward the reference song: DI tracks muted, drums lined up, gain staging, chains, balance, "
-                           "tone and dynamics, pass after pass until it stops getting closer. Ends at -6 dBFS (headroom for mastering).");
-        refineBtn.setTooltip ("After your changes: everything you changed stays as you left it, and the rest of the mix is fitted around it.");
-        masterBtn.setTooltip ("The mastering page: the meters, the mastering chain, the targets and the exports. The first time, it masters in stages (each one gentle, "
-                              "a share of the way) to the main target (Loud rock: -9 LUFS, true peak -1 dBFS, unless you choose another) and the master goes to the Bounces folder.");
+        turnTab.setTooltip ("Your turn: change anything you like (levels, pans, effects), then START REFINE: it keeps your changes and fits the rest around them.");
+        mixBtn.setTooltip ("The mix step. START MIX mixes the stems toward the reference song: DI tracks muted, drums lined up, gain staging, chains, "
+                           "balance, tone and dynamics, pass after pass until it stops getting closer. Ends at -6 dBFS (headroom for mastering).");
+        refineBtn.setTooltip ("The refine step. START REFINE keeps everything you changed as you left it, and fits the rest of the mix around it.");
+        masterBtn.setTooltip ("The mastering page: the meters, the mastering chain, the targets and the exports. START MASTER masters in stages "
+                              "(each one gentle, a share of the way) to the main target and puts the master in the Bounces folder.");
+        addAndMakeVisible (startBtn);
+        startBtn.getProperties().set ("primary", true);
+        startBtn.onClick = [this] { startPage(); };
         reportBtn.setTooltip ("What Crucible did, and why");
         versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
         exportBtn.setTooltip ("Export: mixed stems, the mix and the masters, on the mastering page");
-        mixBtn.onClick = [this] { go ("mix"); };
-        refineBtn.onClick = [this] { go ("refine"); };
-        masterBtn.onClick = [this] { if (onMasterPage) onMasterPage(); else go ("master"); };
+        // the steps are pages: clicking one goes there; nothing starts until START
+        mixBtn.onClick = [this] { setPage ("mix"); };
+        turnTab.onClick = [this] { setPage ("turn"); };
+        refineBtn.onClick = [this] { setPage ("refine"); };
+        masterBtn.onClick = [this] { setPage ("master"); };
         reportBtn.onClick = [this] { showReport(); };
         versionsBtn.onClick = [this] { if (onVersions) onVersions(); };
         exportBtn.onClick = [this] { if (onExport) onExport(); };
@@ -81,7 +85,35 @@ public:
     }
 
     std::function<void (const juce::String&)> onStarted;
-    std::function<void()> onVersions, onExport, onReview, onSave, onMasterPage;
+    std::function<void()> onVersions, onExport, onReview, onSave;
+    std::function<void (const juce::String&)> onPage;   // "mix", "turn", "refine" or "master" (the mastering page)
+
+    /** Where you are in the flow (a page): nothing runs by going there. */
+    void setPage (const juce::String& p, bool tell = true)
+    {
+        if (p == page && ! tell) return;
+        page = p;
+        refresh();
+        if (tell && onPage) onPage (page);
+    }
+    const juce::String& getPage() const { return page; }
+    /** The page a session opens on: MIX before it's mixed, YOUR TURN after. */
+    void pageForStage() { setPage (autoMix.stage() == "stems" ? "mix" : "turn"); }
+    /** START on the page you're on (MIX, REFINE, or MASTER; YOUR TURN starts REFINE). */
+    void startPage()
+    {
+        const auto what = page == "turn" ? juce::String ("refine") : page;
+        if (what == "mix" && autoMix.stage() != "stems")
+        {   // the mix starts over: say so first
+            juce::Component::SafePointer<StageBar> safe (this);
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Mix again from the start?",
+                "START MIX mixes the stems again from the start: what MIX did before is replaced, and so are your changes since. "
+                "To keep your changes and fit the rest around them, use START REFINE instead.", "MIX AGAIN", "CANCEL", nullptr,
+                juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr && r == 1) safe->go ("mix"); }));
+            return;
+        }
+        go (what);
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -106,9 +138,9 @@ public:
         if (running) { s = autoMix.doing(); c = neo::text; }
         else if (autoMix.lastError().isNotEmpty()) { s = "Stopped: " + autoMix.lastError(); c = neo::bad; }
         else if (! autoMix.report().isEmpty()) s = autoMix.report()[autoMix.report().size() - 1];
-        else if (session.tracks().isEmpty()) s = "Add stems and a reference song, then press MIX.";
-        else if (session.activeReference() == juce::File()) s = "Add a reference song (REF lane, +), then press MIX.";
-        else s = autoMix.stage() == "stems" ? "Press MIX: Crucible mixes the stems toward the reference." : "Change anything you like, then REFINE or MASTER.";
+        else if (session.tracks().isEmpty()) s = "Add stems and a reference song, then START MIX.";
+        else if (session.activeReference() == juce::File()) s = "Add a reference song (REF lane, +), then START MIX.";
+        else s = autoMix.stage() == "stems" ? "START MIX: Crucible mixes the stems toward the reference." : "Your turn: change anything you like, then START REFINE (or go to MASTER).";
         auto text = statusArea.reduced (12, 0);
         if (running)
         {
@@ -136,7 +168,9 @@ public:
         turnTab.setBounds (take (128)); arrow2 = take (20);
         refineBtn.setBounds (take (112)); arrow3 = take (20);
         masterBtn.setBounds (take (112));
-        r.removeFromLeft (14);
+        r.removeFromLeft (12);
+        startBtn.setBounds (r.removeFromLeft (156));
+        r.removeFromLeft (12);
         exportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
         saveBtn.setBounds (r.removeFromRight (64)); r.removeFromRight (6);
         versionsBtn.setBounds (r.removeFromRight (86)); r.removeFromRight (6);
@@ -152,9 +186,18 @@ public:
         auto& state = session.edit().state;
         if (running && (doingKind == "mix" || doingKind == "refine")) state.setProperty ("cdRefined", doingKind == "refine", nullptr);
         refined = (bool) state.getProperty ("cdRefined", false);
-        mixBtn.setEnabled (! running && any);
-        refineBtn.setEnabled (! running && any && st != "stems");
-        masterBtn.setEnabled (! running && any && st != "stems");
+        mixBtn.setEnabled (! running);
+        turnTab.setEnabled (! running && st != "stems");
+        refineBtn.setEnabled (! running && st != "stems");
+        masterBtn.setEnabled (! running && st != "stems");
+        if (page.isEmpty()) page = st == "stems" ? "mix" : "turn";
+        {   // START for the page you're on
+            const auto what = page == "turn" ? juce::String ("refine") : page;
+            const bool again = (what == "mix" && st != "stems") || (what == "master" && st == "mastered");
+            startBtn.setButtonText (running ? juce::String ("WORKING...") : "START " + what.toUpperCase() + (again ? " AGAIN" : ""));
+            startBtn.setEnabled (! running && any && (what == "mix" || st != "stems"));
+            startBtn.setTooltip (what == "mix" ? mixBtn.getTooltip() : what == "refine" ? refineBtn.getTooltip() : masterBtn.getTooltip());
+        }
         reportBtn.setEnabled (! autoMix.report().isEmpty());
         exportBtn.setEnabled (any);
         const bool unsaved = session.edit().hasChangedSinceSaved() || session.file() == juce::File();
@@ -176,11 +219,11 @@ public:
             masterBtn.state = doingKind == "master" ? S::current : S::upcoming;
         }
         else
-        {
-            mixBtn.state = mixed ? S::done : S::current;
-            turnTab.state = ! mixed ? S::upcoming : mastered || refined ? S::done : S::current;
-            refineBtn.state = mastered && refined ? S::done : refined && ! mastered ? S::done : S::upcoming;
-            masterBtn.state = mastered ? S::done : refined ? S::current : S::upcoming;
+        {   // the page you're on is lit; the steps already done have their tick
+            mixBtn.state = page == "mix" ? S::current : mixed ? S::done : S::upcoming;
+            turnTab.state = page == "turn" ? S::current : mixed && (mastered || refined) ? S::done : S::upcoming;
+            refineBtn.state = page == "refine" ? S::current : refined ? S::done : S::upcoming;
+            masterBtn.state = page == "master" ? S::current : mastered ? S::done : S::upcoming;
         }
         repaint();
         for (auto* b : { &mixBtn, &turnTab, &refineBtn, &masterBtn }) b->repaint();
@@ -191,6 +234,9 @@ private:
     AutoMix& autoMix;
     FlowTab mixBtn { "MIX", 1 }, turnTab { "YOUR TURN", 2 }, refineBtn { "REFINE", 3 }, masterBtn { "MASTER", 4 };
     juce::TextButton reviewBtn { "REVIEW" }, reportBtn { "REPORT" }, versionsBtn { "VERSIONS" }, saveBtn { "SAVE" }, exportBtn { "EXPORT" };
+    juce::TextButton startBtn { "START MIX" };
+    juce::String page;   // the page you're on
+    bool wasRunning = false;
     juce::Rectangle<int> arrow1, arrow2, arrow3, statusArea;
     juce::String doingKind;
     bool refined = false;   // REFINE has run since the last MIX (kept in the session)
@@ -216,7 +262,11 @@ private:
     }
     void timerCallback() override
     {
-        if (autoMix.isRunning()) doingKind = autoMix.status()["doing"].toString();   // also when Claude started it
+        const bool running = autoMix.isRunning();
+        if (running) doingKind = autoMix.status()["doing"].toString();   // also when Claude started it
+        if (wasRunning && ! running && autoMix.lastError().isEmpty() && (doingKind == "mix" || doingKind == "refine"))
+            setPage ("turn");   // mixed: your turn
+        wasRunning = running;
         refresh();
     }
 };

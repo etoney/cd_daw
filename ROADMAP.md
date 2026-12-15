@@ -64,6 +64,7 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
   and find the song's tempo so the grid lines up with it.
 
 ### Also planned
+- The flow as pages (built, in the next build): MIX, YOUR TURN, REFINE and MASTER are pages; going to one starts nothing. START (MIX, REFINE, MASTER) on the stage bar runs it; START MIX on a mixed session asks first. After MIX or REFINE: YOUR TURN. STOP ends at once, even in the middle of a render. A folder's level change undoes properly.
 - Afterlife inside (built, in the next build): the reverb is Afterlife's convolution reverb (Chamber, Crypt, Catacomb, Cathedral, Cistern, Iron Plate, Mausoleum, The Void); the delay is Afterlife's, with Clean, Analog, Tape and Ping-pong modes, synced to the tempo or free, and Drive. MIX's starting chains pick a space per track (Iron Plate on the lead vocal, Cathedral on backing vocals and strings, Chamber on the snare, Mausoleum and an analog 1/4 delay on the lead guitar).
 - Section levels and REFINE (built, in the next build): MIX and REFINE judge the mix without your section level moves (so they don't squeeze them back); the stems export carries them.
 - Drag highlights, Cmd/Ctrl-drag moves a clip; Up/Down nudges the level, Option/Alt + Left/Right the pan (built, in the next build).

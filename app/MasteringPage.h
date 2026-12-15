@@ -197,7 +197,7 @@ public:
         {
             auto h = headArea.reduced (10, 7);
             backBtn.setBounds (h.removeFromLeft (150));
-            masterBtn.setBounds (h.removeFromRight (150)); h.removeFromRight (6);
+            masterBtn.setBounds (h.removeFromRight (190)); h.removeFromRight (6);
             analyzeBtn.setBounds (h.removeFromRight (100)); h.removeFromRight (6);
             resetBtn.setBounds (h.removeFromRight (110));
         }
@@ -310,7 +310,7 @@ private:
     void updateLabels()
     {
         const auto st2 = autoMix.stage();
-        masterBtn.setButtonText (st2 == "mastered" ? "MASTER AGAIN" : "MASTER");
+        masterBtn.setButtonText (st2 == "mastered" ? "START MASTER AGAIN" : "START MASTER");
         masterBtn.setEnabled (! autoMix.isRunning() && st2 != "stems");
         exportBtn.setEnabled (! autoMix.isRunning() && ! session.tracks().isEmpty());
         mastersTgl.setButtonText ("MASTERS (" + juce::String (Targets::ticked (session.edit().state).size()) + ")");

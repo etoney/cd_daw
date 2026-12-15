@@ -44,12 +44,29 @@ inline juce::Array<juce::File> audioFilesIn (const juce::StringArray& paths)
     return out;
 }
 
+/** While Crucible renders on its own (MIX, REFINE, MASTER, an export), the window keeps answering, so STOP works at
+    once: a render that's stopped ends where it is. */
+struct RenderControl
+{
+    static inline std::atomic<bool> stop { false };     // STOP pressed: the render in progress ends now
+    static inline bool keepWindowAlive = false;          // answer the window while rendering (the app, not the tests)
+};
+
 /** Runs engine jobs (like a mix export) to the end, right where they're asked for. */
 struct DawUIBehaviour : public te::UIBehaviour
 {
     void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& t) override
     {
-        while (t.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain) {}
+        auto last = juce::Time::getMillisecondCounter();
+        while (! RenderControl::stop.load() && t.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+        {
+            if (RenderControl::keepWindowAlive && juce::MessageManager::getInstance()->isThisTheMessageThread()
+                && juce::Time::getMillisecondCounter() - last > 40)
+            {   // the window (the working overlay and its STOP) gets a moment
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (4);
+                last = juce::Time::getMillisecondCounter();
+            }
+        }
     }
 };
 
@@ -330,6 +347,8 @@ public:
             }
             for (auto* fx : chain (*t)) fx->syncFromState();
         }
+        for (auto* f : folders())   // the folders' levels too (an undone folder move is heard at once)
+            if (auto* vp = f->getVolumePlugin()) vp->setVolumeDb ((float) folderVolumeDb (*f));
         for (auto* fx : masterChain()) fx->syncFromState();
         if (auto vp = editPtr->getMasterVolumePlugin()) vp->setVolumeDb ((float) masterVolumeDb());
     }
@@ -375,8 +394,8 @@ public:
     static te::FolderTrack* folderOf (te::AudioTrack& t) { return t.getParentFolderTrack(); }
     static double folderVolumeDb (te::FolderTrack& f)
     {
-        auto* vp = f.getVolumePlugin();
-        return vp != nullptr ? (double) vp->getVolumeDb() : 0.0;
+        auto* vp = f.getVolumePlugin();   // what's stored (an undo puts it back), not what the engine last heard
+        return vp != nullptr ? (double) te::volumeFaderPositionToDB ((float) vp->state.getProperty (te::IDs::volume, te::decibelsToVolumeFaderPosition (0.0f))) : 0.0;
     }
     static void setFolderVolumeDb (te::FolderTrack& f, double db)
     {
@@ -941,7 +960,8 @@ public:
         p.useMasterPlugins = true;
         p.canRenderInMono = false;
         out.deleteFile();
-        return te::Renderer::renderToFile ("Mix", p) == out && out.existsAsFile();
+        const bool ok = te::Renderer::renderToFile ("Mix", p) == out && out.existsAsFile();
+        return ok && ! RenderControl::stop.load();
     }
 
     //==============================================================================
@@ -1071,7 +1091,8 @@ public:
         p.useMasterPlugins = withMaster;   // without: a stem, as the track goes into the master
         p.canRenderInMono = false;
         out.deleteFile();
-        return te::Renderer::renderToFile ("Track", p) == out && out.existsAsFile();
+        const bool ok = te::Renderer::renderToFile ("Track", p) == out && out.existsAsFile();
+        return ok && ! RenderControl::stop.load();
     }
 
     /** The rate the session plays and renders at (the audio device's). */

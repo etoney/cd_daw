@@ -44,6 +44,7 @@ public:
     juce::var start (const juce::String& what)
     {
         begin (what);
+        RenderControl::keepWindowAlive = true;   // STOP answers at once, even in the middle of a render
         startTimer (5);
         return status();
     }
@@ -82,14 +83,20 @@ public:
     }
 
     bool isRunning() const { return ! tasks.empty(); }
+    bool inAStep() const { return inStep; }
+    /** In the middle of a render that STOP can cut short. */
+    bool busyRendering() const { return inStep && rendering; }
+    bool rendering = false;
     /** STOP on the working window: nothing more is done. What was done so far stays (and can be undone). Stopped
         during the passes of MIX or REFINE, the mix counts as mixed, and whatever the user changes next is kept by
         REFINE; stopped earlier in MIX, MIX starts over. */
     void stop()
     {
-        if (tasks.empty()) return;
+        if (tasks.empty() && ! inStep) return;
         stopTimer();
         tasks.clear();
+        if (inStep) { stopping = true; RenderControl::stop = true; }   // the render in progress ends now
+        if (runKind == "master") stagesFrom (1, true);   // the stages heard again, as far as they got
         const auto where = doingNow;
         if ((runKind == "mix" || runKind == "refine") && pass > 0)
         {
@@ -105,7 +112,7 @@ public:
         else if (runKind == "master")
             summary.add ("You stopped MASTER at \"" + where + "\". Change what you like, then MASTER again.");
         else
-            summary.add ("You stopped MIX at \"" + where + "\", before its passes. Press MIX to start again.");
+            summary.add ("You stopped MIX at \"" + where + "\", before its passes. START MIX to begin again.");
         doingNow = "Stopped";
         finished();
         if (onProgress) onProgress();
@@ -476,6 +483,7 @@ private:
         if (session.tracks().isEmpty()) throw CommandError ("add stems first");
         activityCache.clear();   // clips may have moved since
         readTarget();
+        RenderControl::stop = false; stopping = false;
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
         tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_automix");
         tmp.createDirectory();
@@ -490,11 +498,19 @@ private:
         if (tasks.empty()) return;
         auto t = std::move (tasks.front());
         tasks.pop_front();
+        inStep = true;
         try { t(); }
-        catch (const std::exception& e) { error = e.what(); tasks.clear(); doingNow = "Stopped: " + error; }
-        if (tasks.empty()) finished();
+        catch (const std::exception& e)
+        {
+            if (! stopping) { error = e.what(); doingNow = "Stopped: " + error; }   // STOP isn't an error
+            tasks.clear();
+        }
+        inStep = false;
+        if (stopping) { stopping = false; RenderControl::stop = false; tasks.clear(); }
+        if (tasks.empty()) { finished(); RenderControl::keepWindowAlive = false; }
         if (onProgress) onProgress();
     }
+    bool inStep = false, stopping = false;
     void timerCallback() override
     {
         stopTimer();
@@ -842,7 +858,7 @@ private:
         auto mixFile = tmp.getChildFile ("mix.wav");
         say ("Pass " + juce::String (n) + ": playing the mix through");
         bool rendered;
-        { SectionLevelsAside aside (session); rendered = session.renderMix (mixFile, 32); }
+        { SectionLevelsAside aside (session); rendering = true; rendered = session.renderMix (mixFile, 32); rendering = false; }
         if (! rendered) throw CommandError ("the mix couldn't be rendered");
         mixM = analysis::measureFile (mixFile);
         if (! mixM.ok) throw CommandError ("the mix is too short or silent to measure");
@@ -1581,7 +1597,10 @@ private:
     {
         say (what);
         auto f = tmp.getChildFile ("master.wav");
-        if (! session.renderMix (f, 32)) throw CommandError ("the mix couldn't be rendered");
+        rendering = true;
+        const bool ok = session.renderMix (f, 32);
+        rendering = false;
+        if (! ok) throw CommandError ("the mix couldn't be rendered");
         auto m = analysis::measureFile (f);
         if (! m.ok) throw CommandError ("the mix is too short or silent to master");
         return m;

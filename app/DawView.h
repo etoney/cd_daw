@@ -832,7 +832,7 @@ public:
             if (session.sections().isEmpty() && ! dragRange)
             {   // empty: say what it's for
                 g.setFont (neo::caps (8.0f)); g.setColour (neo::textFaint);
-                g.drawText ("SONG SECTIONS: DRAG HERE TO MARK A VERSE, CHORUS... (OR CMD/CTRL-DRAG OVER A TRACK, THEN RIGHT-CLICK)",
+                g.drawText ("SONG SECTIONS: DRAG HERE TO MARK A VERSE, CHORUS... (OR DRAG ACROSS A TRACK, THEN RIGHT-CLICK)",
                             strip.reduced (8, 0), juce::Justification::centredLeft, true);
             }
             for (auto sec : session.sections())
@@ -1434,14 +1434,10 @@ public:
         addChildComponent (updateLamp);
         updateLamp.onShown = [this] { repaint (logoArea); };
         stageBar.onVersions = [this] { showVersions(); };
-        stageBar.onExport = [this] { showMasterPage (true); };
-        stageBar.onMasterPage = [this]
-        {   // the page; the first time (or after REFINE), MASTER makes the master
-            showMasterPage (true);
-            if (autoMix.stage() != "mastered") startMaster();
-        };
+        stageBar.onExport = [this] { stageBar.setPage ("master"); };
+        stageBar.onPage = [this] (const juce::String& p) { showMasterPage (p == "master"); };
         addChildComponent (masterPage);
-        masterPage.onBack = [this] { showMasterPage (false); };
+        masterPage.onBack = [this] { stageBar.setPage ("turn"); };
         masterPage.onMaster = [this] { startMaster(); };
         masterPage.onExportStarted = [this] { working.showNow (true); stageBar.refresh(); };
         stageBar.onReview = [this] { askForReview(); };
@@ -1769,7 +1765,7 @@ public:
             || k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { session.redo(); needsRefresh = true; return true; }
         if (k == juce::KeyPress ('o', juce::ModifierKeys::commandModifier, 0)) { openSession(); return true; }
         if (k == juce::KeyPress ('n', juce::ModifierKeys::commandModifier, 0)) { newSession(); return true; }
-        if (k == juce::KeyPress ('e', juce::ModifierKeys::commandModifier, 0)) { showMasterPage (true); return true; }
+        if (k == juce::KeyPress ('e', juce::ModifierKeys::commandModifier, 0)) { stageBar.setPage ("master"); return true; }
         if (! k.getModifiers().isAnyModifierKeyDown() && juce::CharacterFunctions::toUpperCase (k.getTextCharacter()) == 'L') { toggleLoop(); return true; }
         return false;
     }
@@ -1792,6 +1788,7 @@ public:
     /** Overlord's link: whether Claude is connected, for the AI lamp. */
     std::function<bool()> aiNearby;
     AutoMix& getAutoMix() { return autoMix; }
+    StageBar& getStageBar() { return stageBar; }
     std::function<void()> onShowProjects;   // the logo and title go back to the Projects screen
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -1933,6 +1930,7 @@ private:
         refLane.refresh();
         side.refreshChanges();
         rebuild();
+        stageBar.pageForStage();   // a session opens on MIX, or YOUR TURN once it's mixed
     }
     // a clip or track added, moved or removed anywhere (also by undo): the lanes follow
     void valueTreeChanged() override {}
