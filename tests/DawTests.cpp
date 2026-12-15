@@ -126,6 +126,7 @@ int main (int argc, char** argv)
         std::abort();
     });
     keepProjectsListAway();
+    cdd::traceOn() = true;
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")
         return serve (argc > 2 ? juce::String (argv[2]).getDoubleValue() : 300.0);

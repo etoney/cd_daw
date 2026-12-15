@@ -10,6 +10,13 @@
 
 namespace cdd
 {
+/** Where it is, for finding a hang on a build machine (the tests switch it on). */
+inline std::atomic<bool>& traceOn() { static std::atomic<bool> on { false }; return on; }
+inline void trace (const juce::String& what)
+{
+    if (traceOn().load()) { std::fprintf (stderr, "  [trace %u] %s\n", juce::Time::getMillisecondCounter(), what.toRawUTF8()); std::fflush (stderr); }
+}
+
 namespace te = tracktion;
 
 struct ParamDef
@@ -377,7 +384,7 @@ private:
 class ReverbEffect : public CDEffect, private juce::AsyncUpdater
 {
 public:
-    ~ReverbEffect() override { cancelPendingUpdate(); }
+    ~ReverbEffect() override { trace ("reverb going"); cancelPendingUpdate(); }
     explicit ReverbEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "space", "Space", 0, 7, 0, "Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void" },
         { "size", "Size", 0, 1, 0.4f, "" },
@@ -404,8 +411,10 @@ private:
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
         engine.backgroundBuild = false;   // the space is built here (and on the message thread when it changes), no thread of its own
+        trace ("reverb prepare " + juce::String (s.sampleRate) + " / " + juce::String ((int) s.maximumBlockSize));
         engine.setParams (afterParams());
         engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
+        trace ("reverb prepared");
     }
     void resetState() override { engine.reset(); }
     void handleAsyncUpdate() override { engine.rebuildIfChanged(); }

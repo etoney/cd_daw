@@ -190,10 +190,13 @@ public:
     bool open (const juce::File& f)
     {
         if (! f.existsAsFile()) return false;
+        trace ("open: loading");
         auto loaded = te::loadEditFromFile (engine, f);
         if (loaded == nullptr) return false;
+        trace ("open: loaded; the old session goes");
         stopAndRelease();
         editPtr = std::move (loaded);
+        trace ("open: swapped");
         sessionFile = f;
         current = {};
         changes.clear();
@@ -1091,7 +1094,9 @@ public:
         p.useMasterPlugins = withMaster;   // without: a stem, as the track goes into the master
         p.canRenderInMono = false;
         out.deleteFile();
+        trace ("render track " + t.getName());
         const bool ok = te::Renderer::renderToFile ("Track", p) == out && out.existsAsFile();
+        trace ("rendered track");
         return ok && ! RenderControl::stop.load();
     }
 
