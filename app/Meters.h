@@ -24,6 +24,10 @@ public:
 
     void initialise (const te::PluginInitialisationInfo& info) override
     {
+        // the engine starts its graph again now and then (after a render, a new effect): the readings carry on
+        // unless the rate changed
+        if (std::abs (info.sampleRate - sr) < 1.0 && prepared) return;
+        prepared = true;
         sr = info.sampleRate;
         for (auto& k : kw) k.prepare (sr);
         loud.prepare (sr);
@@ -104,6 +108,7 @@ private:
     std::atomic<float> peak[2] { 0.0f, 0.0f };
     std::atomic<float> truePeakMax { 0.0f }, correlation { 1.0f }, width { 0.0f };
     std::atomic<bool> fed { false };
+    bool prepared = false;
     double cLR = 0, cLL = 0, cRR = 0, eM = 0, eS = 0, aCorr = 0.999;
 };
 } // namespace cdd
