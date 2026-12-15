@@ -134,15 +134,15 @@ private:
             { "Kick", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                         { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", -2 } }), 1.0 },
                         { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 100 } }), 1.0 },
-                        { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "softness", 0.5 } }), 1.0 } } },
+                        { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 } } },
             { "Snare", { { "eq", obj ({ { "highpass_hz", 80 } }), 1.0 },
                          { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", 0 } }), 1.0 },
                          { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 } }), 1.0 },
-                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "softness", 0.5 } }), 1.0 },
+                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 },
                          { "reverb", obj ({ { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
             { "Toms", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
                         { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
-                        { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "softness", 0.5 } }), 1.0 } } },
+                        { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 } } },
             { "Overheads", { { "eq", obj ({ { "highpass_hz", 200 } }), 1.0 },
                              { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 } } },
             { "Room", { { "compressor", obj ({ { "threshold_db", -24 }, { "ratio", 6 }, { "attack_ms", 10 }, { "release_ms", 200 } }), 1.0 } } },
@@ -1264,7 +1264,7 @@ private:
                     shave = juce::jlimit (1.0, 6.0, 0.5 * (tm->second.plr - (planPlr() + 4.0)) + 0.5 * juce::jmax (0.0, clipPush - 3.0));
                     if (peakIn > -60.0)
                         steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "clipper" }, { "position", fxOf (t, "trim").isObject() ? (int) fxOf (t, "trim")["number"] + 1 : 1 },
-                                          { "settings", obj ({ { "drive_db", 0.0 }, { "ceiling_db", std::round ((peakIn - shave) * 10.0) / 10.0 }, { "softness", 0.5 } }) },
+                                          { "settings", obj ({ { "drive_db", 0.0 }, { "ceiling_db", std::round ((peakIn - shave) * 10.0) / 10.0 }, { "shape", 1 } }) },
                                           { "reason", t["name"].toString() + " peaks " + juce::String (tm->second.plr, 1) + " dB over its loudness (the reference's mix: about "
                                                       + juce::String (planPlr(), 0) + "); a clipper right after its trim shaves " + juce::String (shave, 1)
                                                       + " dB off those spikes, so they don't set the mix's peaks" } }));
@@ -1320,7 +1320,7 @@ private:
                 if (mc == nullptr || ! fxLocked ("master", obj ({ { "id", mc->itemID.toString() } })))
                 {
                     const double ceil = std::round (juce::jlimit (-24.0, 0.0, mixM.truePeakDb - session.masterVolumeDb()) * 10.0) / 10.0;
-                    auto settings = obj ({ { "drive_db", mixDrive }, { "ceiling_db", ceil }, { "softness", 0.3 } });
+                    auto settings = obj ({ { "drive_db", mixDrive }, { "ceiling_db", ceil }, { "shape", 1 } });
                     const juce::String why = "Mix clipper: shaves " + juce::String (mixDrive, 1) + " dB off the very tops of the whole mix's peaks "
                                              "(whatever the drum clippers didn't catch), too short to hear";
                     if (mc == nullptr)
@@ -1494,7 +1494,7 @@ private:
         const double need = masterLufs - m.lufs;   // how much louder the master has to get
         const double drive = std::round (juce::jlimit (0.5, 3.0, 0.3 * need) * 10.0) / 10.0;
         const double ceil = std::round (juce::jlimit (-24.0, -0.5, m.truePeakDb) * 10.0) / 10.0;
-        auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "softness", 0.6 }, { "output_db", 0.0 } });
+        auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "shape", 1 }, { "output_db", 0.0 } });
         const juce::String cwhy = "The clipper shaves " + juce::String (drive, 1) + " dB off the very tops of the loudest peaks (too short to hear), "
                                   "so the limiter after it can bring the master up with less work";
         if (auto* c = masteringFx ("clipper")) setMastering (c, clip, cwhy);

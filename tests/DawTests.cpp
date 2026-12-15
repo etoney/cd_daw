@@ -1789,6 +1789,43 @@ int main (int argc, char** argv)
                "the limiter: 12 dB louder and nothing past its -3 dB ceiling (peak " + juce::String (juce::Decibels::gainToDecibels (pk), 2) + " dB)");
     }
 
+    if (only.isEmpty() || only == "limiter" || only == "cutthroat")
+    {   // Cutthroat (the clipper): its ceiling holds, Aggressive adds grit, its own name on the card
+        auto enginePtr = cdd::makeEngine ("DawTestsCutthroat");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        auto f = dir.getChildFile ("tone.wav");
+        {
+            const double sr = 44100.0;
+            juce::AudioBuffer<float> b (2, (int) (2.0 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                for (int c = 0; c < 2; ++c) b.setSample (c, i, (float) (0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * i / sr)));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ f });
+        s.setMasterVolumeDb (0.0);
+        auto* c = s.addMasterEffect ("clipper", -1);
+        check (c != nullptr && c->getName() == "Cutthroat", "the clipper is Cutthroat (" + (c != nullptr ? c->getName() : juce::String ("none")) + ")");
+        c->set (c->indexOf ("drive_db"), 9.0f);
+        c->set (c->indexOf ("ceiling_db"), -6.0f);
+        auto out = dir.getChildFile ("cut.wav");
+        s.renderMix (out, 32);
+        auto r = readWav (out);
+        const float pk = peak (r);
+        check (pk <= juce::Decibels::decibelsToGain (-6.0f) + 1e-4f && pk > juce::Decibels::decibelsToGain (-6.5f),
+               "Cutthroat: driven 9 dB, nothing past its -6 dB ceiling (peak " + juce::String (juce::Decibels::gainToDecibels (pk), 2) + " dB)");
+        auto rms = [] (const juce::AudioBuffer<float>& b) { return b.getRMSLevel (0, b.getNumSamples() / 4, b.getNumSamples() / 2); };
+        const float masterRms = rms (r.buf);
+        c->set (c->indexOf ("mode"), 1.0f);
+        s.renderMix (out, 32);
+        auto r2 = readWav (out);
+        check (peak (r2) <= juce::Decibels::decibelsToGain (-6.0f) + 1e-4f && std::abs (rms (r2.buf) - masterRms) > 1e-3f,
+               "Cutthroat Aggressive: a different (denser) sound, the same ceiling");
+    }
+
     std::printf ("\n%d passed, %d failed\n", passes, fails);
     if (! std::getenv ("CDD_KEEP")) dir.deleteRecursively();
     return fails == 0 ? 0 : 1;

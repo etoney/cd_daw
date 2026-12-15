@@ -4,6 +4,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <tracktion_engine/tracktion_engine.h>
+#include "CutthroatEngine.h"
 
 namespace cdd
 {
@@ -1315,52 +1316,51 @@ private:
 //==============================================================================
 /** Every effect type: what Claude asks for, what the menu shows, and its session type name. */
 //==============================================================================
-/** A clipper: shaves off the tops of the loudest peaks (drum hits, the odd spike) so the rest can be louder.
-    drive_db pushes the sound into the ceiling; softness rounds the corner (0 hard, 1 soft). Works at 4x the
-    sample rate, so the shaved tops don't fold back as harshness. */
+/** Cutthroat, the Castle Danger clipper: shaves off the tops of the loudest peaks (drum hits, the odd spike) so the
+    rest can be louder. drive_db pushes the sound into the ceiling; mode 0 is Master (transparent), 1 Aggressive
+    (crunchy, dense: drums with attitude); shape 0 hard, 1 soft (a rounded corner); color adds harmonic saturation
+    (0 none). Works at 4x the sample rate, so the shaved tops don't fold back as harshness. Same engine as the
+    Cutthroat plugin. Its kind stays "clipper", so older sessions and Claude's commands keep working. */
 class ClipperEffect : public CDEffect
 {
 public:
     explicit ClipperEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "drive_db", "Drive", 0, 24, 0, "dB" },
-        { "ceiling_db", "Ceiling", -24, 0, -1, "dB" },
-        { "softness", "Softness", 0, 1, 0.5f, "" },
+        { "ceiling_db", "Ceiling", -36, 0, -1, "dB" },
+        { "mode", "Mode", 0, 1, 0, "Master|Aggressive" },
+        { "shape", "Shape", 0, 1, 1, "Hard|Soft" },
+        { "color", "Color", 0, 1, 0, "%" },
         { "output_db", "Output", -24, 12, 0, "dB" } }, 1.0f) {}
-    CDD_EFFECT (ClipperEffect, "cdClipper", "Clipper", "clipper")
+    CDD_EFFECT (ClipperEffect, "cdClipper", "Cutthroat", "clipper")
     int latencySamples() const override { return lat; }
 private:
-    std::unique_ptr<juce::dsp::Oversampling<float>> os;
+    chop::Engine engine;
     int lat = 0;
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
-        os = std::make_unique<juce::dsp::Oversampling<float>> (2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
-        os->initProcessing ((size_t) s.maximumBlockSize);
-        lat = (int) std::lround (os->getLatencyInSamples());
+        engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
+        engine.setParams (cutParams(), true);
+        float* none[2] = { nullptr, nullptr };
+        engine.process (none, 2, 0);   // settles the oversampling (4x), so the latency is known now
+        lat = engine.getLatency();
     }
-    void resetState() override { if (os) os->reset(); }
+    void resetState() override { engine.setParams (cutParams(), true); }
+    chop::Params cutParams() const
+    {
+        chop::Params q;
+        q.mode = p ("mode") >= 0.5f ? chop::aggressive : chop::master;
+        q.shape = p ("shape") >= 0.5f ? chop::soft : chop::hard;
+        q.oversample = 2;   // 4x
+        q.inputDb = p ("drive_db"); q.ceilingDb = p ("ceiling_db"); q.color = juce::jlimit (0.0f, 1.0f, p ("color"));
+        q.mix = 1.0f;       // the chain's MIX blends it
+        q.outputDb = p ("output_db");
+        return q;
+    }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        if (os == nullptr) return;
-        const float drive = juce::Decibels::decibelsToGain (p ("drive_db")), ceil = juce::Decibels::decibelsToGain (p ("ceiling_db"));
-        const float out = juce::Decibels::decibelsToGain (p ("output_db")), soft = juce::jlimit (0.0f, 1.0f, p ("softness"));
-        const float knee = 1.0f - 0.5f * soft;   // below this (in ceilings) the sound passes untouched
-        auto up = os->processSamplesUp (blk);
-        for (size_t c = 0; c < up.getNumChannels(); ++c)
-        {
-            auto* d = up.getChannelPointer (c);
-            for (size_t i = 0; i < up.getNumSamples(); ++i)
-            {
-                const float u = d[i] * drive / ceil, a = std::abs (u);
-                float y = a;
-                if (a > knee)   // a smooth curve from the knee up to the ceiling, flat above it
-                {
-                    const float w = 1.0f - knee;
-                    y = w <= 1.0e-6f ? 1.0f : knee + w * std::tanh ((a - knee) / w);
-                }
-                d[i] = std::copysign (juce::jmin (y, 1.0f), u) * ceil * out;
-            }
-        }
-        os->processSamplesDown (blk);
+        engine.setParams (cutParams());
+        float* ch[2] = { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : blk.getChannelPointer (0) };
+        engine.process (ch, (int) juce::jmin ((size_t) 2, blk.getNumChannels()), (int) blk.getNumSamples());
     }
 };
 
@@ -1463,7 +1463,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "leveler", "Leveler", RiderEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
-        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Clipper", ClipperEffect::xmlTypeName } };
+        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName } };
     return t;
 }
 
