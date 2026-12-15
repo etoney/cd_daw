@@ -1745,12 +1745,21 @@ int main (int argc, char** argv)
             }
             // STOP on the working window: MIX stops after the step it's on; stopped in its passes, it counts as mixed
             auto& am = v.getAutoMix();
+            // STOP the moment the first pass starts (a fast machine can finish a small session's passes in one breath)
+            auto keepProgress = am.onProgress;
+            bool stoppedInPass = false, runningThen = false;
+            int passThen = 0;
+            am.onProgress = [&]
+            {
+                if (keepProgress) keepProgress();
+                if (! stoppedInPass && am.passNow() >= 1) { stoppedInPass = true; runningThen = am.isRunning() || am.inAStep(); passThen = am.passNow(); am.stop(); }
+            };
             am.start ("mix");
-            pump (100);
-            if (shots != juce::File() && am.isRunning()) snapshot (v, shots.getChildFile ("working.png"));
-            for (int i = 0; i < 2400 && am.isRunning() && am.passNow() < 1; ++i) pump (25);
-            check (am.isRunning() && am.passNow() >= 1, "MIX runs in steps (pass " + juce::String (am.passNow()) + ")");
-            am.stop();   // at once: a small session can finish its passes quickly
+            if (shots != juce::File()) { pump (60); if (am.isRunning()) snapshot (v, shots.getChildFile ("working.png")); }
+            for (int i = 0; i < 4800 && ! stoppedInPass && (am.isRunning() || am.inAStep()); ++i) pump (25);
+            while (am.inAStep() || am.isRunning()) pump (5);
+            am.onProgress = keepProgress;
+            check (stoppedInPass && runningThen && passThen >= 1, "MIX runs in steps (pass " + juce::String (passThen) + ")");
             bool said = false; for (auto& l : am.report()) said = said || l.contains ("You stopped");
             check (! am.isRunning() && am.stage() == "mixed" && said, "STOP: nothing more is done, the mix counts as mixed, and the report says what to do next");
             {   // STOP in the middle of a render: at once, not after it
