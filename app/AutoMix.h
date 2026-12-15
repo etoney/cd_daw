@@ -70,8 +70,10 @@ public:
             else if (m.isString() && m.toString().isNotEmpty()) o.masters.add (m.toString());
             else if ((bool) m) o.masters = Targets::ticked (session.edit().state);
             for (auto& id : o.masters) if (Targets::find (id).id.isEmpty()) throw CommandError ("no target '" + id.toStdString() + "' (daw_targets lists them)");
-            o.folder = args.hasProperty ("folder") ? juce::File (args["folder"].toString().replace ("~", juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName()))
-                                                   : exportFolder();
+            auto given = args.getProperty ("folder", "").toString().trim();
+            if (given.startsWith ("~"))   // only a leading ~ is home (Windows' short names have ~ inside them)
+                given = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName() + given.substring (1);
+            o.folder = given.isNotEmpty() && juce::File::isAbsolutePath (given) ? juce::File (given) : exportFolder();
             if (! o.stems && ! o.mix && o.masters.isEmpty()) throw CommandError ("nothing to export: stems, mix and/or masters");
             exportOpts = o;
         }
