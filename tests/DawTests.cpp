@@ -133,7 +133,7 @@ int main (int argc, char** argv)
     auto shots = argc > 1 ? juce::File (juce::String (argv[1])) : juce::File();
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cd_daw_tests");
     dir.deleteRecursively(); dir.createDirectory();
-    const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "";   // run one part: stages, limiter
+    const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "parts";   // TEMPORARY: finding a hang on the build machines   // run one part: stages, limiter
 
     if (only.isEmpty() || only == "basics")
     {

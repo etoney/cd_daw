@@ -57,9 +57,13 @@ struct DawUIBehaviour : public te::UIBehaviour
 {
     void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& t) override
     {
-        auto last = juce::Time::getMillisecondCounter();
+        auto last = juce::Time::getMillisecondCounter(), traced = last;
+        trace ("render job: stop " + juce::String ((int) RenderControl::stop.load()) + ", keep alive " + juce::String ((int) RenderControl::keepWindowAlive));
+        int runs = 0;
         while (! RenderControl::stop.load() && t.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
         {
+            ++runs;
+            if (juce::Time::getMillisecondCounter() - traced > 5000) { traced = juce::Time::getMillisecondCounter(); trace ("render job still running: " + juce::String (runs) + " runs, progress " + juce::String (t.getCurrentTaskProgress())); }
             if (RenderControl::keepWindowAlive && juce::MessageManager::getInstance()->isThisTheMessageThread()
                 && juce::Time::getMillisecondCounter() - last > 40)
             {   // the window (the working overlay and its STOP) gets a moment
