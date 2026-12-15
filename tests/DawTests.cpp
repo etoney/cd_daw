@@ -1671,8 +1671,9 @@ int main (int argc, char** argv)
             c.run ("export", cdd::obj ({ { "stems", true }, { "folder", exDir.getFullPathName() }, { "wait", true } }));
             stemFiles = exDir.findChildFiles (juce::File::findFiles, true, "*Bass*.wav");
             const double sc0 = stemFiles.isEmpty() ? -100 : rms (stemFiles[0], 2.7, 3.3), sv0 = stemFiles.isEmpty() ? -100 : rms (stemFiles[0], 0.2, 0.8);
-            check (std::abs (sc - sc0 - 2.0) < 0.2 && std::abs (sv - sv0) < 0.1, "the stems carry a section's level (the Bass stem: chorus "
-                   + juce::String (sc - sc0, 2) + " dB, verse " + juce::String (sv - sv0, 2) + " dB)");
+            // (the stems may all come down together so none clips: compare the chorus against the verse)
+            check (std::abs ((sc - sv) - (sc0 - sv0) - 2.0) < 0.2, "the stems carry a section's level (the Bass stem's chorus "
+                   + juce::String ((sc - sv) - (sc0 - sv0), 2) + " dB against its verse)");
             c.onStage = nullptr;
             int after = 0; for (auto* fx : s.masterChain()) after += fx->state["cdSectionLevel"].toString().isNotEmpty() ? 1 : 0;
             check (trims == 1 && after == 0, "back to 0 dB: its trim goes");

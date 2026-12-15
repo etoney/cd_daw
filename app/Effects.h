@@ -155,6 +155,14 @@ public:
 
     void applyToBuffer (const te::PluginRenderContext& fc) override
     {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        applyToBufferTimed (fc);
+        const auto took = juce::Time::getMillisecondCounterHiRes() - t0;
+        if (took > 200.0 && traceOn().load()) trace ("slow effect: " + getName() + " on " + (getOwnerTrack() != nullptr ? getOwnerTrack()->getName() : juce::String ("master"))
+                                                     + " took " + juce::String (took, 0) + " ms for " + juce::String (fc.bufferNumSamples) + " samples");
+    }
+    void applyToBufferTimed (const te::PluginRenderContext& fc)
+    {
         if (fc.destBuffer == nullptr) return;
         auto& b = *fc.destBuffer;
         const int start = fc.bufferStartSample, n = fc.bufferNumSamples;
