@@ -142,16 +142,16 @@ private:
                               { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
                               { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 6 }, { "threshold_db", -10 } }), 1.0 },
                               { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 800 }, { "high_hz", 6000 } }), 1.0 },
-                              { "reverb", obj ({ { "size", 0.45 }, { "predelay_ms", 30 }, { "lowcut_hz", 250 } }), 0.12 } } },
+                              { "reverb", obj ({ { "space", 5 }, { "size", 0.45 }, { "predelay_ms", 30 }, { "lowcut_hz", 250 } }), 0.12 } } },
             { "Backing Vocal", { { "eq", obj ({ { "highpass_hz", 120 } }), 1.0 },
                                  { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 4 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
                                  { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 8 }, { "threshold_db", -12 } }), 1.0 },
-                                 { "reverb", obj ({ { "size", 0.55 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.18 } } },
+                                 { "reverb", obj ({ { "space", 3 }, { "size", 0.55 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.18 } } },
             { "Lead Guitar", { { "eq", obj ({ { "highpass_hz", 90 }, { "lowpass_hz", 12000 } }), 1.0 },
                                { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
                                { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 },
-                               { "delay", obj ({ { "time_ms", 375 }, { "feedback", 0.25 }, { "tone_hz", 4500 } }), 0.12 },
-                               { "reverb", obj ({ { "size", 0.5 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.1 } } },
+                               { "delay", obj ({ { "mode", 1 }, { "sync", 6 }, { "time_ms", 375 }, { "feedback", 0.25 }, { "tone_hz", 4500 } }), 0.12 },
+                               { "reverb", obj ({ { "space", 6 }, { "size", 0.5 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.1 } } },
             { "Rhythm Guitar", { { "eq", obj ({ { "highpass_hz", 80 }, { "lowpass_hz", 13000 } }), 1.0 },
                                  { "compressor", obj ({ { "threshold_db", -19 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 150 } }), 1.0 },
                                  { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 } } },
@@ -169,7 +169,7 @@ private:
                          { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", 0 } }), 1.0 },
                          { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 } }), 1.0 },
                          { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 },
-                         { "reverb", obj ({ { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
+                         { "reverb", obj ({ { "space", 0 }, { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
             { "Toms", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
                         { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 } } },
@@ -191,7 +191,7 @@ private:
             { "Synth", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
                          { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
             { "Strings", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
-                           { "reverb", obj ({ { "size", 0.6 }, { "predelay_ms", 20 } }), 0.15 } } } };
+                           { "reverb", obj ({ { "space", 3 }, { "size", 0.6 }, { "predelay_ms", 20 } }), 0.15 } } } };
         return m;
     }
     /** Per role: the threshold and ratio that catch the peaks of a stem gain staged to -18 dBFS. */
@@ -788,13 +788,62 @@ private:
         tasks.push_back ([this] { passStart (1); });
     }
 
+    /** The user's section level moves (raise the chorus...), switched off quietly while MIX and REFINE measure: the
+        passes judge the mix as it was before them, so they don't squeeze the moves back. On again after (the
+        headroom at the end, the mastering and the exports hear them). */
+    struct SectionLevelsAside
+    {
+        explicit SectionLevelsAside (Session& s)
+        {
+            for (auto* fx : s.masterChain())
+                if (fx->state.hasProperty ("cdSectionLevel") && fx->isEnabled()) { fx->setOnQuietly (false); off.add (fx); }
+        }
+        ~SectionLevelsAside() { for (auto* fx : off) fx->setOnQuietly (true); }
+        juce::Array<CDEffect*> off;
+    };
+    /** How much the user's section level moves change the sound at time t (a factor: 1 = no change), with the same
+        short fades the master's section trims use. */
+    double sectionGainAt (double t)
+    {
+        double g = 1.0;
+        for (auto* fx : session.masterChain())
+        {
+            if (! fx->state.hasProperty ("cdSectionLevel") || ! fx->isEnabled()) continue;
+            const double lin = juce::Decibels::decibelsToGain ((double) fx->stored (fx->indexOf ("gain_db")));
+            const double ramp = 0.01;
+            for (auto& r : fx->sections())
+            {
+                if (t <= r.getStart() - ramp || t >= r.getEnd() + ramp) continue;
+                const double gate = juce::jlimit (0.0, 1.0, juce::jmin ((t - (r.getStart() - ramp)) / ramp, ((r.getEnd() + ramp) - t) / ramp));
+                g *= 1.0 + gate * (lin - 1.0);
+            }
+        }
+        return g;
+    }
+    bool anySectionLevels()
+    {
+        for (auto* fx : session.masterChain()) if (fx->state.hasProperty ("cdSectionLevel") && fx->isEnabled()) return true;
+        return false;
+    }
+    void applySectionLevels (juce::AudioBuffer<float>& b, double sr)
+    {
+        if (! anySectionLevels()) return;
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            const float g = (float) sectionGainAt (i / sr);
+            if (g != 1.0f) for (int c = 0; c < b.getNumChannels(); ++c) b.getWritePointer (c)[i] *= g;
+        }
+    }
+
     void passStart (int n)
     {
         pass = n;
         trackM.clear();
         auto mixFile = tmp.getChildFile ("mix.wav");
         say ("Pass " + juce::String (n) + ": playing the mix through");
-        if (! session.renderMix (mixFile, 32)) throw CommandError ("the mix couldn't be rendered");
+        bool rendered;
+        { SectionLevelsAside aside (session); rendered = session.renderMix (mixFile, 32); }
+        if (! rendered) throw CommandError ("the mix couldn't be rendered");
         mixM = analysis::measureFile (mixFile);
         if (! mixM.ok) throw CommandError ("the mix is too short or silent to measure");
         if (n == 1 || window.isEmpty())
@@ -819,6 +868,7 @@ private:
                 if (auto* t = trackById (id))
                 {
                     auto f = tmp.getChildFile ("track.wav");
+                    SectionLevelsAside aside (session);
                     if (session.renderTrack (*t, f, 32, window)) trackM[id] = analysis::measureFile (f);
                 }
             });
@@ -1897,7 +1947,7 @@ private:
         st.name = name;
         if (! session.renderTrack (*t, st.file, 32, {}, false)) throw CommandError ("the stem " + t->getName().toStdString() + " couldn't be rendered");
         juce::AudioBuffer<float> b; double sr = 0;
-        if (readWav (st.file, b, sr)) st.peak = b.getMagnitude (0, b.getNumSamples());
+        if (readWav (st.file, b, sr)) { applySectionLevels (b, sr); st.peak = b.getMagnitude (0, b.getNumSamples()); }
         stemTmps.push_back (st);
         stepDone();
     }
@@ -1914,13 +1964,15 @@ private:
         {
             juce::AudioBuffer<float> b; double sr = 0;
             if (! readWav (st.file, b, sr)) continue;
+            applySectionLevels (b, sr);   // the section moves (a raised chorus) are on the master: each stem carries them too
             b.applyGain (g);
             auto out = dir.getChildFile (st.name + ".wav");
             if (! writeWav (out, b, sr, 24, false)) throw CommandError ("couldn't write " + out.getFullPathName().toStdString());
             exported.add (out.getFullPathName());
             st.file.deleteFile();
         }
-        summary.add ("Stems: " + juce::String ((int) stemTmps.size()) + " tracks, each with its own chain, level and pan, without the master's processing, in "
+        summary.add ("Stems: " + juce::String ((int) stemTmps.size()) + " tracks, each with its own chain, level and pan"
+                     + (anySectionLevels() ? juce::String (" and your section level moves") : juce::String()) + ", without the master's processing, in "
                      + dir.getFileName() + (g < 1.0f ? " (all turned down " + juce::String (juce::Decibels::gainToDecibels (g), 1) + " dB together, so none clips)" : juce::String()) + ".");
         stepDone();
     }

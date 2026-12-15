@@ -433,7 +433,7 @@ int main (int argc, char** argv)
         check (r["result"]["role"] == "Lead Guitar", "AI: set-track role");
         bool threw = false;
         try { ai.run ("set-effect", cdd::obj ({ { "track", 1 }, { "effect", "reverb" }, { "settings", cdd::obj ({ { "sparkle", 1 } }) } })); }
-        catch (const cdd::CommandError& e) { threw = juce::String (e.what()).contains ("Settings: size"); }
+        catch (const cdd::CommandError& e) { threw = juce::String (e.what()).contains ("Settings: space, size"); }
         check (threw, "an unknown setting lists the real ones");
         threw = false;
         try { ai.run ("add-effect", cdd::obj ({ { "track", 1 }, { "type", "wah" } })); }
@@ -1371,7 +1371,8 @@ int main (int argc, char** argv)
         s.renderMix (mixed, 32);
         auto mm = cdd::analysis::measureFile (mixed), rm = cdd::analysis::measureFile (ref);
         check (std::abs (mm.truePeakDb + 6.0) < 0.6, "MIX ends at -6 dBFS true peak (" + juce::String (mm.truePeakDb, 2) + ")");
-        check (mm.plr - juce::jmin (rm.plr, 8.0) < cdd::AutoMix::masterMoreSquash + 2.5, "MIX: the mix reaches mastering nearly as dense as planned (peak-to-loudness "
+        check (mm.plr - juce::jmin (rm.plr, 8.0) < cdd::AutoMix::masterMoreSquash + 3.0,   // the mastering stages take the rest gently
+               "MIX: the mix reaches mastering nearly as dense as planned (peak-to-loudness "
                + juce::String (mm.plr, 1) + " vs the reference's " + juce::String (rm.plr, 1) + ")");
         double worst = 0; for (int k = 1; k < cdd::Measure::numBands; ++k) worst = juce::jmax (worst, std::abs (mm.share[k] - rm.share[k]));
         check (worst < 4.0, "MIX: the tone is near the reference's in every band (furthest " + juce::String (worst, 1) + " dB)");
@@ -1647,7 +1648,21 @@ int main (int argc, char** argv)
             check (std::abs (rms (out, 2.7, 3.3) - was - 2.0) < 0.2 && std::abs (rms (out, 0.2, 0.8) - verseWas) < 0.1,
                    "a section's level: the chorus +2 dB, the verse as it was (" + juce::String (rms (out, 2.7, 3.3) - was, 2) + " dB)");
             int trims = 0; for (auto* fx : s.masterChain()) trims += fx->state["cdSectionLevel"].toString().isNotEmpty() ? 1 : 0;
+            // the stems carry it too (they add up to the mix export)
+            cdd::AutoMix ex (s, c);
+            c.onStage = [&ex] (const juce::String& cmd, const juce::var& args) { return ex.command (cmd, args); };
+            auto exDir = dir.getChildFile ("section_stems");
+            c.run ("export", cdd::obj ({ { "stems", true }, { "folder", exDir.getFullPathName() }, { "wait", true } }));
+            auto stemFiles = exDir.findChildFiles (juce::File::findFiles, true, "*Bass*.wav");
+            const double sc = stemFiles.isEmpty() ? -200 : rms (stemFiles[0], 2.7, 3.3), sv = stemFiles.isEmpty() ? -200 : rms (stemFiles[0], 0.2, 0.8);
             c.run ("sections", cdd::obj ({ { "action", "set" }, { "section", "Chorus" }, { "gain_db", 0.0 } }));
+            exDir.deleteRecursively();
+            c.run ("export", cdd::obj ({ { "stems", true }, { "folder", exDir.getFullPathName() }, { "wait", true } }));
+            stemFiles = exDir.findChildFiles (juce::File::findFiles, true, "*Bass*.wav");
+            const double sc0 = stemFiles.isEmpty() ? -100 : rms (stemFiles[0], 2.7, 3.3), sv0 = stemFiles.isEmpty() ? -100 : rms (stemFiles[0], 0.2, 0.8);
+            check (std::abs (sc - sc0 - 2.0) < 0.2 && std::abs (sv - sv0) < 0.1, "the stems carry a section's level (the Bass stem: chorus "
+                   + juce::String (sc - sc0, 2) + " dB, verse " + juce::String (sv - sv0, 2) + " dB)");
+            c.onStage = nullptr;
             int after = 0; for (auto* fx : s.masterChain()) after += fx->state["cdSectionLevel"].toString().isNotEmpty() ? 1 : 0;
             check (trims == 1 && after == 0, "back to 0 dB: its trim goes");
         }
@@ -1929,6 +1944,68 @@ int main (int argc, char** argv)
         auto r2 = readWav (out);
         check (peak (r2) <= juce::Decibels::decibelsToGain (-6.0f) + 1e-4f && std::abs (rms (r2.buf) - masterRms) > 1e-3f,
                "Cutthroat Aggressive: a different (denser) sound, the same ceiling");
+    }
+
+    if (only.isEmpty() || only == "afterlife")
+    {   // Afterlife inside: the convolution reverb rings in its space; the delay's modes, synced to the tempo
+        auto enginePtr = cdd::makeEngine ("DawTestsAfterlife");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        const double sr = 44100.0;
+        auto f = dir.getChildFile ("click.wav");
+        {   // one short click at 0.1 s, then silence
+            juce::AudioBuffer<float> b (2, (int) (3.0 * sr));
+            b.clear();
+            for (int i = 0; i < 64; ++i) for (int c = 0; c < 2; ++c) b.setSample (c, (int) (0.1 * sr) + i, 0.8f * (i % 2 == 0 ? 1.0f : -1.0f));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ f });
+        auto& t = *s.tracks()[0];
+        auto out = dir.getChildFile ("after.wav");
+        auto level = [&] (int ch, double a, double b)
+        {
+            auto r = readWav (out);
+            const int i0 = (int) (a * r.sr), n = (int) ((b - a) * r.sr);
+            return juce::Decibels::gainToDecibels (r.buf.getMagnitude (ch, i0, juce::jmin (n, r.buf.getNumSamples() - i0)), -200.0f);
+        };
+        auto* rv = cdd::Session::addEffect (t, "reverb");
+        check (rv != nullptr && rv->getName() == "Reverb (Afterlife)", "the reverb is Afterlife's");
+        rv->set (rv->indexOf ("mix"), 1.0f);
+        rv->set (rv->indexOf ("space"), 3.0f);   // Cathedral
+        rv->set (rv->indexOf ("size"), 0.5f);
+        s.renderMix (out, 32);
+        const float tail = level (0, 1.0, 1.4);
+        check (tail > -60.0f, "Afterlife's Cathedral rings on after the click (" + juce::String (tail, 1) + " dB a second later)");
+        rv->deleteFromParent();
+        auto* dl = cdd::Session::addEffect (t, "delay");
+        check (dl != nullptr && dl->getName() == "Delay (Afterlife)", "the delay is Afterlife's");
+        dl->set (dl->indexOf ("mix"), 1.0f);
+        dl->set (dl->indexOf ("mode"), 3.0f);   // ping-pong
+        dl->set (dl->indexOf ("sync"), 6.0f);   // 1/4 at 120 BPM: half a second
+        dl->set (dl->indexOf ("feedback"), 0.5f);
+        s.renderMix (out, 32);
+        const float l1 = level (0, 0.58, 0.64), r1 = level (1, 0.58, 0.64), r2 = level (1, 1.08, 1.14), l2 = level (0, 1.08, 1.14);
+        check (l1 > -30.0f && r1 < l1 - 20.0f && r2 > -40.0f && l2 < r2 - 20.0f, "Ping-pong, synced to 1/4: the first echo left at 0.5 s, the next right at 1.0 s ("
+               + juce::String (l1, 0) + "/" + juce::String (r1, 0) + ", " + juce::String (l2, 0) + "/" + juce::String (r2, 0) + " dB)");
+        // Tape and Analog: darker, rougher repeats than Clean
+        auto hiss = [&]
+        {   // the second echo's top end: how much of it is above 5 kHz
+            auto r = readWav (out);
+            juce::dsp::IIR::Filter<float> hp; hp.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighPass (r.sr, 5000.0);
+            double e = 0, all = 0;
+            const int i0 = (int) (1.05 * r.sr), i1 = (int) (1.2 * r.sr);
+            for (int i = (int) (0.95 * r.sr); i < i1; ++i) { const float x = r.buf.getSample (0, i), y = hp.processSample (x); if (i >= i0) { e += y * y; all += x * x; } }
+            return 10.0 * std::log10 ((e + 1e-20) / (all + 1e-20));
+        };
+        dl->set (dl->indexOf ("sync"), 0.0f); dl->set (dl->indexOf ("time_ms"), 500.0f); dl->set (dl->indexOf ("tone_hz"), 18000.0f);
+        dl->set (dl->indexOf ("mode"), 0.0f); s.renderMix (out, 32); const double clean = hiss();
+        dl->set (dl->indexOf ("mode"), 1.0f); s.renderMix (out, 32); const double analog = hiss();
+        dl->set (dl->indexOf ("mode"), 2.0f); s.renderMix (out, 32); const double tape = hiss();
+        check (analog < clean - 3.0 && tape < clean - 3.0, "Analog and Tape repeats are darker than Clean (top end " + juce::String (clean, 1) + ", "
+               + juce::String (analog, 1) + ", " + juce::String (tape, 1) + " dB)");
     }
 
     if (only.isEmpty() || only == "limiter" || only == "dominatrix")

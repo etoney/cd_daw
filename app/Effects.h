@@ -6,6 +6,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include "CutthroatEngine.h"
 #include "DominatrixEngine.h"
+#include "afterlife/AfterlifeEngine.h"
 
 namespace cdd
 {
@@ -370,112 +371,115 @@ private:
     }
 };
 
+/** Afterlife's convolution reverb: real rooms grown as impulse responses (Chamber, Crypt, Catacomb, Cathedral,
+    Cistern, Iron Plate, Mausoleum, The Void). Size sets how long the tail lasts (0.3 to 8 seconds; 0.5 is about 3), pre-delay the
+    gap before it, low and high cut trim what it adds, width how wide it spreads. Its MIX is how much of it. */
 class ReverbEffect : public CDEffect
 {
 public:
     explicit ReverbEffect (te::PluginCreationInfo i) : CDEffect (i, {
-        { "size", "Size", 0, 1, 0.6f, "" },
-        { "damping", "Damping", 0, 1, 0.4f, "" },
-        { "width", "Width", 0, 1, 1, "" },
+        { "space", "Space", 0, 7, 0, "Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void" },
+        { "size", "Size", 0, 1, 0.4f, "" },
         { "predelay_ms", "Pre-delay", 0, 200, 15, "ms", 40 },
-        { "lowcut_hz", "Low cut", 20, 1000, 200, "Hz", 200 } }, 0.25f) {}
-    CDD_EFFECT (ReverbEffect, "cdReverb", "Reverb", "reverb")
-    double tailSeconds() const override { return 0.8 + stored (indexOf ("size")) * 7.0 + stored (indexOf ("predelay_ms")) / 1000.0; }
+        { "lowcut_hz", "Low cut", 20, 1000, 200, "Hz", 200 },
+        { "highcut_hz", "High cut", 2000, 20000, 9000, "Hz", 8000 },
+        { "width", "Width", 0, 1, 1, "" } }, 0.25f) {}
+    CDD_EFFECT (ReverbEffect, "cdReverb", "Reverb (Afterlife)", "reverb")
+    static double decayFor (double size) { return 0.3 + std::pow (juce::jlimit (0.0, 1.0, size), 1.5) * 7.7; }   // 0.3 to 8 s
+    double tailSeconds() const override { return decayFor (stored (indexOf ("size"))) * 1.15 + stored (indexOf ("predelay_ms")) / 1000.0 + 0.2; }
 private:
-    juce::dsp::Reverb verb;
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> pre { 48000 };
-    juce::dsp::IIR::Filter<float> hp[2];
-    float lastCut = -1;
+    after::Engine engine;
+    after::Params afterParams() const
+    {
+        after::Params q;
+        q.rvOn = true; q.dlOn = false; q.lanes = false;
+        q.space = juce::jlimit (0, 7, juce::roundToInt (p ("space")));
+        q.decay = (float) decayFor (p ("size"));
+        q.predelayMs = p ("predelay_ms"); q.rvLowCut = p ("lowcut_hz"); q.rvHighCut = p ("highcut_hz");
+        q.width = 2.0f * juce::jlimit (0.0f, 1.0f, p ("width"));   // Afterlife's width: 0 mono, 1 as recorded, 2 wider
+        q.rvSend = 1.0f; q.rvLevelDb = 0.0f; q.dry = 0.0f; q.outputDb = 0.0f;   // all wet: the chain's MIX blends it
+        return q;
+    }
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
-        verb.prepare (s); pre.prepare (s); pre.setMaximumDelayInSamples ((int) (s.sampleRate * 0.25));
-        for (auto& h : hp) h.reset();
-        lastCut = -1;
+        engine.setParams (afterParams());
+        engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
     }
-    void resetState() override { verb.reset(); pre.reset(); for (auto& h : hp) h.reset(); }
+    void resetState() override { engine.reset(); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        juce::dsp::Reverb::Parameters r;
-        r.roomSize = p ("size"); r.damping = p ("damping"); r.width = p ("width");
-        r.wetLevel = 1.0f / 3.0f; r.dryLevel = 0.0f;   // all reverb: MIX blends in the dry
-        verb.setParameters (r);
-        const float cut = p ("lowcut_hz");
-        if (cut != lastCut)
-        {
-            lastCut = cut;
-            auto c = juce::dsp::IIR::Coefficients<float>::makeHighPass (sampleRate, cut);
-            for (auto& h : hp) *h.coefficients = *c;
-        }
-        pre.setDelay ((float) (p ("predelay_ms") * sampleRate / 1000.0));
-        for (size_t ch = 0; ch < blk.getNumChannels(); ++ch)
-        {
-            auto* d = blk.getChannelPointer (ch);
-            for (size_t i = 0; i < blk.getNumSamples(); ++i)
-            {
-                pre.pushSample ((int) ch, hp[ch].processSample (d[i]));
-                d[i] = pre.popSample ((int) ch);
-            }
-        }
-        juce::dsp::ProcessContextReplacing<float> ctx (blk);
-        verb.process (ctx);
+        engine.setParams (afterParams());
+        float* ch[2] = { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : blk.getChannelPointer (0) };
+        engine.process (ch, (int) juce::jmin ((size_t) 2, blk.getNumChannels()), (int) blk.getNumSamples(), {}, nullptr);
     }
 };
 
+/** Afterlife's delay, four ways: Clean (a plain echo), Analog (darker, warm and a little gritty, like a bucket-
+    brigade pedal), Tape (wow and flutter, saturated repeats that lose their top) and Ping-pong (left, right, left).
+    Sync follows the song's tempo (Free: the TIME setting); Drive adds grit and wobble to any of them. */
 class DelayEffect : public CDEffect
 {
 public:
     explicit DelayEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "mode", "Mode", 0, 3, 0, "Clean|Analog|Tape|Ping-pong" },
+        { "sync", "Sync", 0, 9, 0, "Free|1/16|1/8T|1/8|1/8.|1/4T|1/4|1/4.|1/2|1/1" },
         { "time_ms", "Time", 1, 2000, 375, "ms", 300 },
         { "feedback", "Feedback", 0, 0.95f, 0.35f, "" },
         { "tone_hz", "Tone", 1000, 20000, 6000, "Hz", 5000 },
-        { "pingpong", "Ping-pong", 0, 1, 0, "" } }, 0.25f) {}
-    CDD_EFFECT (DelayEffect, "cdDelay", "Delay", "delay")
+        { "lowcut_hz", "Low cut", 20, 1000, 150, "Hz", 150 },
+        { "drive", "Drive", 0, 1, 0, "%" } }, 0.25f) {}
+    CDD_EFFECT (DelayEffect, "cdDelay", "Delay (Afterlife)", "delay")
     double tailSeconds() const override
     {
-        const double t = stored (indexOf ("time_ms")) / 1000.0, fb = juce::jmax (0.01f, stored (indexOf ("feedback")));
+        const double t = juce::jmin (6.0, seconds (stored (indexOf ("sync")), stored (indexOf ("time_ms")))),
+                     fb = juce::jmax (0.01f, stored (indexOf ("feedback")));
         return juce::jmin (15.0, t * (1.0 + std::log (0.001) / std::log (fb)));
     }
 private:
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> line { 192000 };
-    juce::dsp::IIR::Filter<float> lp[2];
-    float lastTone = -1;
+    after::Echo echo;
+    double bpm = 120.0;
+    double seconds (float sync, float timeMs) const
+    {
+        static const double quarters[] { 0, 0.25, 1.0 / 3.0, 0.5, 0.75, 2.0 / 3.0, 1.0, 1.5, 2.0, 4.0 };
+        const int k = juce::jlimit (0, 9, juce::roundToInt (sync));
+        return k == 0 ? timeMs * 0.001 : quarters[k] * 60.0 / juce::jlimit (20.0, 400.0, bpm);
+    }
+    void readTempo()
+    {
+        if (auto* t = edit.tempoSequence.getTempo (0)) bpm = t->getBpm();
+    }
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
-        line.prepare (s); line.setMaximumDelayInSamples ((int) (s.sampleRate * 2.1));
-        for (auto& f : lp) f.reset();
-        lastTone = -1;
+        readTempo();
+        echo.prepare (s.sampleRate, 6.5);
     }
-    void resetState() override { line.reset(); for (auto& f : lp) f.reset(); }
+    void resetState() override { echo.reset(); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        const float tone = p ("tone_hz");
-        if (tone != lastTone)
+        readTempo();
+        const int mode = juce::jlimit (0, 3, juce::roundToInt (p ("mode")));
+        const float drive = juce::jlimit (0.0f, 1.0f, p ("drive"));
+        float tone = p ("tone_hz"), low = p ("lowcut_hz"), dirt = 0.6f * drive;
+        int em = after::kStereo;
+        switch (mode)
         {
-            lastTone = tone;
-            auto c = juce::dsp::IIR::Coefficients<float>::makeLowPass (sampleRate, juce::jmin ((double) tone, sampleRate * 0.45));
-            for (auto& f : lp) *f.coefficients = *c;
+            case 1: tone = juce::jmin (tone, 3800.0f); dirt = 0.2f + 0.5f * drive; break;          // analog: dark and warm
+            case 2: tone = juce::jmin (tone, 7000.0f); low = juce::jmax (low, 90.0f); dirt = 0.45f + 0.55f * drive; break;   // tape
+            case 3: em = after::kPingPong; break;
+            default: break;
         }
-        line.setDelay ((float) (p ("time_ms") * sampleRate / 1000.0));
-        const float fb = p ("feedback");
-        const bool ping = p ("pingpong") >= 0.5f && blk.getNumChannels() == 2;
-        auto* l = blk.getChannelPointer (0);
-        auto* r = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
-        for (size_t i = 0; i < blk.getNumSamples(); ++i)
+        echo.setFilters (tone, low);
+        echo.setTime ((float) (seconds (p ("sync"), p ("time_ms")) * sampleRate), false);
+        after::Echo::Cfg cfg { juce::jlimit (0.0f, 0.95f, p ("feedback")), em, dirt };
+        const int n = (int) blk.getNumSamples();
+        auto* L = blk.getChannelPointer (0);
+        auto* R = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
+        for (int i = 0; i < n; ++i)
         {
-            const float dl = line.popSample (0), dr = r ? line.popSample (1) : 0.0f;
-            const float inL = l[i], inR = r ? r[i] : 0.0f;
-            if (ping)
-            {   // the echoes bounce side to side
-                line.pushSample (0, lp[0].processSample (0.5f * (inL + inR) + dr * fb));
-                line.pushSample (1, lp[1].processSample (dl * fb));
-            }
-            else
-            {
-                line.pushSample (0, lp[0].processSample (inL + dl * fb));
-                if (r) line.pushSample (1, lp[1].processSample (inR + dr * fb));
-            }
-            l[i] = dl;
-            if (r) r[i] = dr;
+            float oL, oR;
+            echo.tick (L[i], R != nullptr ? R[i] : L[i], oL, oR, cfg);
+            L[i] = oL;   // all wet: the chain's MIX blends it
+            if (R != nullptr) R[i] = oR;
         }
     }
 };
@@ -1519,7 +1523,7 @@ inline const std::vector<EffectType>& effectTypes()
     static const std::vector<EffectType> t {
         { "eq", "EQ", EqEffect::xmlTypeName }, { "compressor", "Compressor", CompressorEffect::xmlTypeName },
         { "gate", "Gate", GateEffect::xmlTypeName }, { "saturation", "Saturation", SaturationEffect::xmlTypeName },
-        { "reverb", "Reverb", ReverbEffect::xmlTypeName }, { "delay", "Delay", DelayEffect::xmlTypeName },
+        { "reverb", "Reverb (Afterlife)", ReverbEffect::xmlTypeName }, { "delay", "Delay (Afterlife)", DelayEffect::xmlTypeName },
         { "chorus", "Chorus", ChorusEffect::xmlTypeName }, { "flanger", "Flanger", FlangerEffect::xmlTypeName },
         { "phaser", "Phaser", PhaserEffect::xmlTypeName },
         { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName },

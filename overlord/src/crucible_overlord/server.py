@@ -45,7 +45,7 @@ daw_projects makes, lists and opens projects). daw_edit makes changes (one undo 
 call; give every change a "reason", it shows in the DAW's CLAUDE'S CHANGES panel
 where the user keeps or rejects each one): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
-gate, saturation, reverb, delay, chorus, flanger, phaser, dynamic EQ, ducker,
+gate, saturation, reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus, flanger, phaser, dynamic EQ, ducker,
 de-esser, resonance suppressor, transient shaper, multiband compressor, phase, stereo
 width, leveler, noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
 high/low-pass, low/high shelves and four mid bands. The master has its own chain
