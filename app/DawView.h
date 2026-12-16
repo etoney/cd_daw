@@ -2101,9 +2101,9 @@ private:
         g.setColour (neo::text); g.setFont (neo::caps (20.0f));
         g.drawText ("DROP YOUR STEMS HERE", c.removeFromTop (40).toNearestInt(), juce::Justification::centred);
         g.setColour (neo::textDim); g.setFont (neo::font (13.5f));
-        g.drawText ("WAV, AIFF, FLAC or MP3, or a whole folder. Each stem gets its own track at 0:00.",
+        g.drawText ("Lossless stems (WAV, AIFF, FLAC or CAF), or a whole folder. Each stem gets its own track at 0:00.",
                     c.removeFromTop (26).toNearestInt(), juce::Justification::centred);
-        g.drawText ("Drag a clip to line it up. It snaps to the other clips; hold Shift to move it freely.",
+        g.drawText ("To line a stem up, hold Cmd (Ctrl on Windows) and drag its clip. The reference song goes in the REFERENCE lane below.",
                     c.removeFromTop (22).toNearestInt(), juce::Justification::centred);
     }
 

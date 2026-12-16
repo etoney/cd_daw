@@ -137,6 +137,16 @@ def build_server():
             raise RuntimeError("Castle Danger Link is off")
         return cd.daw_command(command, timeout=timeout, **{k: v for k, v in args.items() if v is not None})
 
+    def _wait_done(status: dict, limit_s: float = 3600.0, every_s: float = 3.0) -> dict:
+        """Waits for MIX / REFINE / MASTER / export by asking mix-status now and then. Never asks Crucible to run a
+        stage in one go: that held its window for the whole run, so it looked locked up."""
+        import time
+        end = time.monotonic() + limit_s
+        while status.get("running") and time.monotonic() < end:
+            time.sleep(every_s)
+            status = _daw("mix-status")
+        return status
+
     @app.tool(description="CDMC Crucible: the whole session. Tracks (number, id, name, role, volume_db, pan, mute, solo, heard) "
                           "with their chain of effects (number, type, on, mix, settings) and their clips (id, name, file, start, end, "
                           "length in seconds), the playhead, whether it's playing, the session file and length; the song (tempo, key, "
@@ -260,7 +270,8 @@ def build_server():
         extra = {} if lazy is None else {"lazy": lazy}
         if action == "status":
             return _daw("mix-status", **extra)
-        return _daw(action, timeout=3600.0 if wait else 30.0, wait=wait, **extra)
+        started = _daw(action, **extra)   # starts it the way the user's START button does
+        return _wait_done(started) if wait else started
 
     @app.tool(description=(
         "CDMC Crucible: mastering targets. Presets (Loud rock -9 LUFS, Spotify, YouTube, Tidal, Amazon -14, Deezer -15, "
@@ -283,7 +294,8 @@ def build_server():
     @_blocking
     def daw_export(stems: bool = False, mix: bool = False, masters: bool | list[str] = False, folder: str | None = None,
                    wait: bool = False) -> dict:
-        return _daw("export", timeout=3600.0 if wait else 30.0, stems=stems, mix=mix, masters=masters, folder=folder, wait=wait)
+        started = _daw("export", stems=stems, mix=mix, masters=masters, folder=folder)
+        return _wait_done(started) if wait else started
 
     @app.tool(description="CDMC Crucible: Claude's changes, each with its reason and status (pending, kept, rejected). "
                           "action=keep or reject with change = its id or \"all\". Reject takes back just that change. "
