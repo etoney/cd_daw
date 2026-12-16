@@ -382,7 +382,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 23, "23 effect types to choose from (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 24, "24 effect types to choose from (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -1038,11 +1038,11 @@ int main (int argc, char** argv)
         }, 8.0);
         s.addStems ({ vox });
         auto raw = mixOf ("rider raw.wav");
-        ai.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "rider" }, { "settings", cdd::obj ({ { "target_db", -20 }, { "range_db", 10 }, { "speed_ms", 150 } }) } }));
+        ai.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "rider" }, { "settings", cdd::obj ({ { "sections", 0 }, { "target_db", -20 }, { "range_db", 14 }, { "speed", 1.0 } }) } }));
         auto ridden = mixOf ("rider ridden.wav");
         auto lvl = [] (const Rendered& x, double a, double b) { return juce::Decibels::gainToDecibels (x.buf.getRMSLevel (0, (int) (a * x.sr), (int) ((b - a) * x.sr))); };
         const float before = lvl (raw, 4.5, 4.95) - lvl (raw, 5.5, 5.95), after = lvl (ridden, 4.5, 4.95) - lvl (ridden, 5.5, 5.95);
-        check (std::abs (before - 20.0f) < 0.5f && after < 6.0f, "Level rider: lines 20 dB apart end up " + juce::String (after, 1) + " dB apart");
+        check (std::abs (before - 20.0f) < 0.5f && after < 6.0f, "Flatliner (the leveler): lines 20 dB apart end up " + juce::String (after, 1) + " dB apart");
         ai.run ("delete-track", cdd::obj ({ { "track", "Lead Vox" } }));
 
         // noise removal: a guitar note with gaps, hiss under everything, and 60 Hz hum
@@ -1072,6 +1072,37 @@ int main (int argc, char** argv)
         check (std::abs (cdd::Session::chain (*s.tracks()[0])[0]->getLatencySeconds() - 2048.0 / s.edit().engine.getDeviceManager().getSampleRate()) < 1e-6
                || cdd::Session::chain (*s.tracks()[0])[0]->getLatencySeconds() > 0.03, "and tells the engine its delay, so every track stays in time");
         ai.run ("delete-track", cdd::obj ({ { "track", "Gtr DI" } }));
+
+        // Dead Air: the same guitar, gated between notes, untouched while it plays
+        {
+            juce::Random rnd2 (12);
+            auto gtr2 = write ("Rhythm Gtr.wav", 2, [&] (int, int i)
+            {
+                const double t = i / sr;
+                const bool playing = (t > 1.0 && t < 2.0) || (t > 3.0 && t < 4.0);
+                float x = (float) (playing ? 0.25 * std::sin (twoPi * 196 * t) * std::exp (-0.6 * std::fmod (t, 1.0)) : 0.0);
+                x += 0.004f * (rnd2.nextFloat() * 2 - 1);
+                for (int h = 1; h <= 4; ++h) x += (float) (0.01 / h * std::sin (twoPi * 60 * h * t));
+                return x;
+            }, 6.0);
+            s.addStems ({ gtr2 });
+            auto raw = mixOf ("deadair raw.wav");
+            auto* fx = s.addEffect (*s.tracks()[0], "dead air");
+            check (fx != nullptr && juce::String (fx->kind()) == "deadair", "Dead Air goes on a track by its name");
+            auto gated = mixOf ("deadair gated.wav");
+            const double gapDown = bandDb (gated, 0, 20, 12000, 4.6, 5.8) - bandDb (raw, 0, 20, 12000, 4.6, 5.8);
+            const double firstGap = bandDb (gated, 0, 20, 12000, 0.3, 0.9) - bandDb (raw, 0, 20, 12000, 0.3, 0.9);
+            const double kept = bandDb (gated, 0, 150, 250, 3.2, 3.8) - bandDb (raw, 0, 150, 250, 3.2, 3.8);
+            check (gapDown < -25.0, "Dead Air: the hum and hiss between notes are gone (" + juce::String (gapDown, 1) + " dB)");
+            check (firstGap < -25.0, "already in the first gap: it read the take and knows the noise before playing (" + juce::String (firstGap, 1) + " dB)");
+            check (std::abs (kept) < 0.3, "while the guitar plays it is untouched (" + juce::String (kept, 2) + " dB)");
+            check (std::abs (fx->getLatencySeconds() - 0.005) < 0.0005, "and tells the engine its 5 ms look-ahead");
+            fx->set (fx->indexOf ("hear_removed"), 1.0f);
+            auto removed = mixOf ("deadair removed.wav");
+            const double heardNote = bandDb (removed, 0, 150, 250, 3.2, 3.8) - bandDb (raw, 0, 150, 250, 3.2, 3.8);
+            check (heardNote < -30.0, "HEAR REMOVED plays only what it takes out: none of the guitar (" + juce::String (heardNote, 1) + " dB)");
+            ai.run ("delete-track", cdd::obj ({ { "track", "Rhythm Gtr" } }));
+        }
 
         // EQ: four mid bands now
         auto tone = write ("Tone.wav", 1, [&] (int, int i) { return (float) (0.2 * std::sin (twoPi * 2000 * i / sr)); }, 1.0);

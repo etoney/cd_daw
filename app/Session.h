@@ -760,7 +760,8 @@ public:
     static CDEffect* addEffectIn (te::PluginList& list, te::Edit& edit, const juce::String& kind, int position, te::Plugin* before)
     {
         const EffectType* type = nullptr;
-        const auto k = kind.equalsIgnoreCase ("rider") || kind.equalsIgnoreCase ("level rider") ? juce::String ("leveler") : kind;   // its old name
+        auto k = kind.equalsIgnoreCase ("rider") || kind.equalsIgnoreCase ("level rider") || kind.equalsIgnoreCase ("flatliner") ? juce::String ("leveler") : kind;   // its old name, or the plugin's
+        if (k.equalsIgnoreCase ("dead air") || k.equalsIgnoreCase ("dead-air") || k.equalsIgnoreCase ("buzzkill")) k = "deadair";
         for (auto& et : effectTypes()) if (k.equalsIgnoreCase (et.kind) || k.equalsIgnoreCase (et.display)) type = &et;
         if (type == nullptr) return nullptr;
         auto existing = chainIn (list);
@@ -952,6 +953,7 @@ public:
         transport().stop (false, false);
         auto len = length();
         if (len <= 0s) return false;
+        const OfflineRender rendering;
         te::Renderer::Parameters p (*editPtr);   // every track, each with its own mute and solo
         p.tracksToDo = te::toBitSet (te::getAllTracks (*editPtr));
         p.destFile = out;
@@ -1082,6 +1084,7 @@ public:
         transport().stop (false, false);
         auto len = length();
         if (len <= 0s) return false;
+        const OfflineRender rendering;
         te::Renderer::Parameters p (*editPtr);
         juce::BigInteger which; which.setBit (t.getIndexInEditTrackList());
         for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack()) which.setBit (f->getIndexInEditTrackList());   // its folder's submix

@@ -47,7 +47,7 @@ where the user keeps or rejects each one): move or nudge clips to line them up, 
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
 gate, saturation, reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus, flanger, phaser, dynamic EQ, ducker,
 de-esser, resonance suppressor, transient shaper, multiband compressor, phase, stereo
-width, leveler, noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
+width, leveler (Flatliner: rides the level phrase by phrase; SECTIONS keeps a louder chorus louder), dead air (the guitar gate: untouched while playing, shuts the amp noise between notes; it reads the take first and learns the noise from its quiet stretches), noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
 high/low-pass, low/high shelves and four mid bands. The master has its own chain
 (track "master" in daw_edit: glue compression, width with mono_below_hz for the low end);
 set-master sets its level. Every mix ends at -6 dBFS true peak (headroom for a mastering
@@ -174,8 +174,8 @@ def build_server():
         "- headroom {peak_db (-6)}: renders the mix and sets the master level so its true peak lands there; the last step of a mix\n"
         "- align {track, to, max_ms (10)}: lines `track` up with `to` (same source, different mics): delay and polarity on a Phase effect\n"
         "transient: attack_db, sustain_db, speed_ms. multiband: low_hz, high_hz, then low_/mid_/high_ threshold_db, ratio, gain_db, "
-        "attack_ms, release_ms. phase: invert (0/1), delay_ms. width: width (%), mono_below_hz (0 off). rider: target_db, range_db, "
-        "speed_ms, gate_db. denoise: hum (0 off, 1 = 50 Hz, 2 = 60 Hz), hiss_db, sensitivity_db. eq also has mid3_/mid4_ hz, db, q.\n"
+        "attack_ms, release_ms. phase: invert (0/1), delay_ms. width: width (%), mono_below_hz (0 off). leveler: sections (0 off, 1 on), target_db (used with sections off), "
+        "range_db (0-18), speed (0-1), gate_db, output_db. deadair: release (0 natural to 1 tight), hear_removed (0/1). denoise: hum (0 off, 1 = 50 Hz, 2 = 60 Hz), hiss_db, sensitivity_db. eq also has mid3_/mid4_ hz, db, q.\n"
         "- gain-stage {tracks (default all), target_db (-18), peak_ceiling_db (-6), keep_balance (true)}: each stem's input trim "
         "set from its measured level so every chain is hit evenly; the faders take the trims back. Do this before setting effects.\n"
         "- move-effect {track, effect, position}, remove-effect {track, effect}\n"

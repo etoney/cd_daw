@@ -6,6 +6,8 @@
 #include <tracktion_engine/tracktion_engine.h>
 #include "CutthroatEngine.h"
 #include "DominatrixEngine.h"
+#include "FlatlinerEngine.h"
+#include "DeadAirEngine.h"
 #include "afterlife/AfterlifeEngine.h"
 
 namespace cdd
@@ -18,6 +20,11 @@ inline void trace (const juce::String& what)
 }
 
 namespace te = tracktion;
+
+/** Set while a mix or a track is being rendered to a file: effects that need a moment to read the take first do it
+    before the render starts, so a render never depends on timing. */
+inline std::atomic<int>& offlineRenders() { static std::atomic<int> n { 0 }; return n; }
+struct OfflineRender { OfflineRender() { ++offlineRenders(); } ~OfflineRender() { --offlineRenders(); } };
 
 struct ParamDef
 {
@@ -755,43 +762,175 @@ private:
     }
 };
 
-/** The leveler: rides the track's level toward a target, phrase by phrase, within a set range: quiet lines
-    come up and loud ones come down, smoother than a compressor. Below the gate (breaths, silence) it holds. */
+/** Flatliner, the leveler: rides the track's level like a hand on the fader, phrase by phrase, within RANGE dB:
+    quiet lines come up and loud ones come down, smoother than a compressor. SECTIONS on (the default): it aims at
+    where the track has sat over the last few seconds, so it evens out the phrases while a louder chorus stays louder;
+    off: one fixed TARGET. Below GATE (breaths, gaps) it holds. Cuts move faster than boosts. A 10 ms look-ahead lets
+    it move before a loud or quiet phrase arrives. Same engine as the Flatliner plugin. */
 class RiderEffect : public CDEffect
 {
 public:
     explicit RiderEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "target_db", "Target", -40, 0, -18, "dB" },
-        { "range_db", "Range", 0, 12, 6, "dB" },
-        { "speed_ms", "Speed", 50, 2000, 300, "ms", 300 },
-        { "gate_db", "Gate", -70, -20, -45, "dB" } }, 1.0f) {}
-    CDD_EFFECT (RiderEffect, "cdRider", "Leveler", "leveler")
-    std::atomic<float> rideDb { 0.0f };
+        { "range_db", "Range", 0, 18, 6, "dB" },
+        { "speed", "Speed", 0, 1, 0.5f, "%" },
+        { "gate_db", "Gate", -80, -20, -55, "dB" },
+        { "sections", "Sections", 0, 1, 1, "Off|On" },
+        { "output_db", "Output", -12, 12, 0, "dB" } }, 1.0f) {}
+    CDD_EFFECT (RiderEffect, "cdRider", "Flatliner", "leveler")
+    int latencySamples() const override { return lat; }
+    /** Where the fader is now (dB): cuts below 0, boosts above. */
+    float rideDb() const { return engine.faderDb.load(); }
 private:
-    double ms = 0; float gDb = 0;
-    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
-    void resetState() override { ms = 0; gDb = 0; }
+    flat::Engine engine;
+    int lat = 0;
+    flat::Params riderParams() const
+    {
+        flat::Params q;
+        q.targetDb = p ("target_db"); q.rangeDb = p ("range_db"); q.speed = juce::jlimit (0.0f, 1.0f, p ("speed"));
+        q.gateDb = p ("gate_db"); q.follow = p ("sections") >= 0.5f; q.outputDb = p ("output_db");
+        q.lookaheadMs = 10.0f; q.music = 0.0f; q.ride = true;
+        return q;
+    }
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
+        engine.setParams (riderParams(), true);
+        lat = engine.getLatency();
+    }
+    void resetState() override { engine.prepare (sampleRate, maxBlock); engine.setParams (riderParams(), true); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        const float target = p ("target_db"), range = p ("range_db"), gate = p ("gate_db");
-        const double a = std::exp (-1.0 / (sampleRate * 0.05));                          // the level, over 50 ms
-        const float follow = (float) std::exp (-1.0 / (sampleRate * p ("speed_ms") * 0.001));
-        const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
-        for (int i = 0; i < n; ++i)
+        engine.setParams (riderParams());
+        float* ch[2] = { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr };
+        engine.process (ch, blk.getNumChannels() > 1 ? 2 : 1, nullptr, 0, (int) blk.getNumSamples());
+    }
+};
+
+/** Dead Air, the guitar gate: while the guitar plays it does nothing at all; between notes it shuts the amp's hum,
+    hiss and buzz out. A palm mute or choke clamps it within a few milliseconds; a ringing note is followed down
+    through its harmonics and let go gently (RELEASE: Natural to Tight). Before playing it reads the whole take and
+    learns the amp's noise from its longest quiet stretch, so the first gap is already clean. 5 ms look-ahead, so
+    attacks are never clipped. Same engine as the Dead Air plugin. HEAR REMOVED plays only what it takes out. */
+class DeadAirEffect : public CDEffect
+{
+public:
+    explicit DeadAirEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "release", "Release (Natural to Tight)", 0, 1, 0.35f, "%" },
+        { "hear_removed", "Hear removed", 0, 1, 0, "Off|On" } }, 1.0f) {}
+    CDD_EFFECT (DeadAirEffect, "cdDeadAir", "Dead Air", "deadair")
+    int latencySamples() const override { return lat; }
+    /** What it has learned about the noise (dBFS), and whether it knows it yet. */
+    float noiseFloorDb() const { return engine.tele.floorDb.load(); }
+    bool knowsTheNoise() const { return engine.isLearned(); }
+    /** How far it turned the sound down at most since the last call (dB, 0 = untouched). */
+    float takeCutDb() { return cutDb.exchange (0.0f); }
+
+    /** The noise learned from the takes on this track (read once per file, then kept). Public for the tests. */
+    static bkill::NoiseProfile learnFromFiles (const juce::Array<juce::File>& files, double rate)
+    {
+        bkill::NoiseProfile best;
+        for (auto& f : files)
         {
-            double x2 = 0;
-            for (int ch = 0; ch < chans; ++ch) x2 += (double) blk.getSample (ch, i) * blk.getSample (ch, i);
-            ms = a * ms + (1 - a) * x2 / chans;
-            const float lvl = (float) (10.0 * std::log10 (ms + 1e-12));
-            if (lvl > gate)
+            const auto key = keyOf (f, rate);
+            bkill::NoiseProfile prof;
             {
-                const float want = juce::jlimit (-range, range, target - lvl);
-                gDb = want + (gDb - want) * follow;
+                const juce::ScopedLock sl (cacheLock());
+                auto it = cache().find (key);
+                if (it != cache().end()) prof = it->second;
+                else
+                {
+                    prof = learnFromFile (f, rate);
+                    cache()[key] = prof;
+                }
             }
-            const float g = juce::Decibels::decibelsToGain (gDb);
-            for (int ch = 0; ch < chans; ++ch) blk.setSample (ch, i, blk.getSample (ch, i) * g);
+            if (prof.valid() && (! best.valid() || prof.quietSeconds > best.quietSeconds)) best = prof;
         }
-        rideDb = gDb;
+        return best;
+    }
+
+private:
+    bkill::Engine engine;
+    int lat = 0;
+    struct Slot { bkill::NoiseProfile profile; std::atomic<bool> ready { false }; };
+    std::shared_ptr<Slot> slot;
+    std::atomic<float> cutDb { 0.0f };
+
+    static juce::String keyOf (const juce::File& f, double rate)
+    {
+        return f.getFullPathName() + "|" + juce::String (f.getSize()) + "|" + juce::String (f.getLastModificationTime().toMilliseconds()) + "|" + juce::String (rate, 1);
+    }
+    static bool allKnown (const juce::Array<juce::File>& files, double rate)
+    {
+        const juce::ScopedTryLock sl (cacheLock());   // busy reading another take: not known yet
+        if (! sl.isLocked()) return false;
+        for (auto& f : files) if (cache().find (keyOf (f, rate)) == cache().end()) return false;
+        return true;
+    }
+
+    static std::map<juce::String, bkill::NoiseProfile>& cache() { static std::map<juce::String, bkill::NoiseProfile> c; return c; }
+    static juce::CriticalSection& cacheLock() { static juce::CriticalSection l; return l; }
+    static bkill::NoiseProfile learnFromFile (const juce::File& f, double rate)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+        if (r == nullptr || std::abs (r->sampleRate - rate) > 0.5) return {};   // another rate: it learns as it plays
+        bkill::Engine e;
+        e.prepare (r->sampleRate);
+        e.setCaptureBest (true);
+        const int chans = juce::jlimit (1, 2, (int) r->numChannels), block = 16384;
+        juce::AudioBuffer<float> buf (chans, block);
+        for (juce::int64 pos = 0; pos < r->lengthInSamples; pos += block)
+        {
+            const int n = (int) juce::jmin ((juce::int64) block, r->lengthInSamples - pos);
+            r->read (&buf, 0, n, pos, true, chans > 1);
+            e.process (buf.getWritePointer (0), chans > 1 ? buf.getWritePointer (1) : nullptr, n);
+        }
+        return e.takeBestProfile();
+    }
+    juce::Array<juce::File> takeFiles()
+    {
+        juce::Array<juce::File> files;
+        if (auto* t = dynamic_cast<te::AudioTrack*> (getOwnerTrack()))
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::AudioClipBase*> (c))
+                    if (auto f = w->getAudioFile().getFile(); f.existsAsFile()) files.addIfNotAlreadyThere (f);
+        return files;
+    }
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        engine.prepare (s.sampleRate);
+        lat = engine.latencySamples();
+        // Reading a long take takes a moment. A render waits for it (the result must not depend on timing); playback
+        // starts at once, listening as it plays, and the take's noise is used from the next start of playback.
+        const auto files = takeFiles();
+        const double rate = s.sampleRate;
+        auto sl = std::make_shared<Slot>();
+        slot = sl;
+        if (offlineRenders().load() > 0 || ! juce::MessageManager::existsAndIsCurrentThread() || allKnown (files, rate))
+        {
+            sl->profile = learnFromFiles (files, rate);
+            sl->ready = true;
+        }
+        else
+            juce::Thread::launch ([sl, files, rate] { sl->profile = learnFromFiles (files, rate); sl->ready = true; });
+        resetState();
+    }
+    void resetState() override
+    {
+        engine.prepare (sampleRate);
+        engine.setTightness (juce::jlimit (0.0f, 1.0f, p ("release")));
+        if (slot != nullptr && slot->ready.load() && slot->profile.valid()) engine.primeWith (slot->profile);
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        engine.setTightness (juce::jlimit (0.0f, 1.0f, p ("release")));
+        engine.setListenRemoved (p ("hear_removed") >= 0.5f);
+        engine.process (blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr, (int) blk.getNumSamples());
+        const float cut = engine.tele.removedDb.load();
+        float prev = cutDb.load();
+        while (cut > prev && ! cutDb.compare_exchange_weak (prev, cut)) {}
     }
 };
 
@@ -1545,7 +1684,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
         { "phase", "Phase", PhaseEffect::xmlTypeName },
         { "width", "Stereo Width", WidthEffect::xmlTypeName },
-        { "leveler", "Leveler", RiderEffect::xmlTypeName },
+        { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (guitar gate)", DeadAirEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
         { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName }, { "dominatrix", "Dominatrix (glue)", DominatrixEffect::xmlTypeName } };
@@ -1573,6 +1712,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<PhaseEffect>();
     pm.createBuiltInType<WidthEffect>();
     pm.createBuiltInType<RiderEffect>();
+    pm.createBuiltInType<DeadAirEffect>();
     pm.createBuiltInType<DenoiseEffect>();
     pm.createBuiltInType<ResonanceEffect>();
     pm.createBuiltInType<LimiterEffect>();

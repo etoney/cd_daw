@@ -31,7 +31,7 @@ def test_starting_chains_from_roles_and_nothing_else_when_close():
     s = {"tracks": [track("Lead Vox", "Lead Vocal"), track("Bass Amp", "Bass", n=2)]}
     out = chainmatch.plan(s, rep(FLAT), rep(FLAT), {"Lead Vox": rep(FLAT), "Bass Amp": rep(FLAT)})
     kinds = [(c["track"], c["type"]) for c in out["changes"] if c["command"] == "add-effect" and c["track"] != "master"]
-    assert kinds == [("Lead Vox", "eq"), ("Lead Vox", "rider"), ("Lead Vox", "compressor"), ("Lead Vox", "de-esser"),
+    assert kinds == [("Lead Vox", "eq"), ("Lead Vox", "leveler"), ("Lead Vox", "compressor"), ("Lead Vox", "de-esser"),
                      ("Lead Vox", "resonance"), ("Lead Vox", "reverb"), ("Bass Amp", "eq"), ("Bass Amp", "multiband"), ("Bass Amp", "compressor")]
     assert out["changes"][-1]["command"] == "headroom" and out["changes"][-1]["peak_db"] == -6
     assert all(c["reason"] for c in out["changes"])
@@ -106,7 +106,7 @@ def test_double_guitars_are_panned_when_the_reference_is_wider():
 
 
 def test_loudness_is_only_reported():
-    s = {"tracks": [track("Gtr", "Rhythm Guitar", chain=[{"type": "eq"}, {"type": "resonance"}])], "master": {"chain": [{"type": "width"}]}}
+    s = {"tracks": [track("Gtr", "Rhythm Guitar", chain=[{"type": "deadair"}, {"type": "eq"}, {"type": "resonance"}])], "master": {"chain": [{"type": "width"}]}}
     out = chainmatch.plan(s, rep(FLAT, lufs=-20), rep(FLAT, lufs=-9), {"Gtr": rep(FLAT)})
     assert out["changes"] == [] and any("11.0 LU quieter" in x for x in out["summary"])
 
