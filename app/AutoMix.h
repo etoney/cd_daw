@@ -35,7 +35,9 @@ public:
     static constexpr double maxLimiting = 8.0;       // the most the master's limiter may take off the loudest peaks
     static constexpr int maxPasses = 6;
     static constexpr double leadDoubleUnder = 7.0;    // a lead vocal's double sits this far under it (while both sing)
-    static constexpr double backingEachUnder = 6.0;   // each backing or harmony vocal at least this far under the lead
+    static constexpr double backingEachUnder = 6.0;
+    static constexpr double fxUnderLead = 10.0;      // an FX track (riser, hit, noise) this far under the lead vocal while it plays
+    static constexpr double fxTopUnderLead = 3.0;    // and its loudest moment at least this far under the lead   // each backing or harmony vocal at least this far under the lead
     static constexpr double backingAllUnder = 3.0;    // and all of them together at least this far under it
 
     AutoMix (Session& s, DawControl& c) : session (s), control (c) {}
@@ -1428,6 +1430,15 @@ private:
                             const bool dbl = b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString());
                             if (! backing && ! dbl) continue;
                             const double over = after[id] - (lead - (dbl ? leadDoubleUnder : backingEachUnder));
+                            if (over > 0.5) lower (b.t, over);
+                        }
+                        // FX tucked in: risers, hits and noises sit well under the lead vocal while they play, and even their
+                        // loudest moment stays under it (an effect that only plays now and then is judged by its hits)
+                        for (auto& b : active)
+                        {
+                            const auto id = b.t["id"].toString();
+                            if (b.t["role"].toString() != "FX" || faderLocked (id)) continue;
+                            const double over = juce::jmax (after[id] - (lead - fxUnderLead), afterTop[id] - (lead - fxTopUnderLead));
                             if (over > 0.5) lower (b.t, over);
                         }
                     }

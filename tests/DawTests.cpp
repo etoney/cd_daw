@@ -2100,13 +2100,15 @@ int main (int argc, char** argv)
         auto verse = write ("Lead Vox 1.wav", voice (330, 0.10, 0.0, 20.0));       // the verse line, recorded quiet
         auto chorus = write ("Lead Vox 2.wav", voice (392, 0.30, 20.0, 40.0));     // the chorus line, recorded hot
         auto harm = write ("Lead Vox 3.wav", voice (494, 0.30, 20.0, 40.0));       // a harmony on the chorus, recorded hot
+        auto sfx = write ("SFX Riser.wav", [&] (double t)                           // a loud riser before the chorus, nothing else
+        { return t > 14.0 && t < 19.5 ? (float) (0.8 * ((t - 14.0) / 5.5) * (rnd.nextFloat() * 2 - 1)) : 0.0f; });
         auto ref = write ("Reference.wav", [&] (double t)
         {
             const double x = std::fmod (t, 0.5);
             return (float) std::tanh (2.0 * (0.6 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x) + 0.2 * (2 * std::fmod (t * 55, 1.0) - 1)
                                              + 0.15 * std::tanh (4 * std::sin (twoPi * 110 * t)) + 0.3 * voice (330, 0.5, 0.0, 40.0) (t)));
         });
-        s.addStems ({ kick, snare, bass, gtr, verse, chorus, harm });
+        s.addStems ({ kick, snare, bass, gtr, verse, chorus, harm, sfx });
         s.addReference (ref);
         auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
         am.runNow ("mix");
@@ -2130,6 +2132,24 @@ int main (int argc, char** argv)
         std::printf ("    verse lead %.1f, chorus lead %.1f, harmony %.1f\n", v, c, h);
         check (std::abs (v - c) < 3.0, "the verse line and the chorus line each sit where a lead does (" + juce::String (v - c, 1) + " dB apart)");
         check (c - h > 4.5, "the harmony sits under the chorus line (" + juce::String (c - h, 1) + " dB)");
+        auto peakOf = [&] (const juce::String& name)
+        {
+            auto out = hd.getChildFile (name + " peak.wav");
+            s.renderTrack (byName (name), out, 32, {}, false);
+            auto r = readWav (out);
+            double best = -200;   // its loudest 400 ms
+            const int blk = (int) (0.4 * r.sr);
+            for (int a = 0; a + blk <= r.buf.getNumSamples(); a += blk / 4)
+            {
+                double sum = 0;
+                for (int i = a; i < a + blk; ++i) for (int ch = 0; ch < r.buf.getNumChannels(); ++ch) sum += (double) r.buf.getSample (ch, i) * r.buf.getSample (ch, i);
+                best = juce::jmax (best, 10.0 * std::log10 (sum / (blk * r.buf.getNumChannels()) + 1e-12));
+            }
+            return best;
+        };
+        const double fx = peakOf ("SFX Riser");
+        std::printf ("    riser at its loudest %.1f\n", fx);
+        check (v - fx > 2.0, "an FX riser, even at its loudest, stays under the lead vocal (" + juce::String (v - fx, 1) + " dB)");
     }
 
     if (only.isEmpty() || only == "cleanup")
