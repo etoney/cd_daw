@@ -1238,6 +1238,14 @@ int main (int argc, char** argv)
         v.getView().select (s.tracks()[5]->getClips()[0]);
         v.selectTrack (s.tracks()[4]);
         v.aiNearby = [] { return true; };       // as when Overlord is connected
+        {   // a song dropped on the REFERENCE lane becomes the reference, not a new track
+            auto refSong = writeWav (st.getChildFile ("Ref Song.wav"), 10.0, 0, 0.5f, 330.0);
+            const int tracksBefore = s.tracks().size();
+            const auto c = v.referenceLaneBounds().getCentre();
+            v.filesDropped ({ refSong.getFullPathName() }, c.x, c.y);
+            check (s.tracks().size() == tracksBefore && s.activeReference().getFileName() == "Ref Song.wav",
+                   "a song dropped on the REFERENCE lane is added as the reference");
+        }
         v.showActivity ("move-clip", true);
         for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);
         pump (300);

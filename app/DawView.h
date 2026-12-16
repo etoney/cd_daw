@@ -1628,15 +1628,16 @@ public:
     void paintOverChildren (juce::Graphics& g) override
     {
         if (! dropping) return;
-        auto r = getLocalBounds().withTrimmedTop (headerH + StageBar::height).toFloat().reduced (10);
+        auto r = dropOnRef ? refLane.getBounds().toFloat().reduced (4)
+                           : getLocalBounds().withTrimmedTop (headerH + StageBar::height).toFloat().reduced (10);
         g.setColour (neo::teal.withAlpha (0.08f)); g.fillRoundedRectangle (r, 12.0f);
         juce::Path p; p.addRoundedRectangle (r, 12.0f);
         juce::Path d; const float dash[] { 10.0f, 7.0f };
         juce::PathStrokeType (2.0f).createDashedStroke (d, p, dash, 2);
         g.setColour (neo::teal); g.fillPath (d);
         g.setFont (neo::caps (16.0f));
-        g.drawText (dropLane != nullptr ? "DROP ON " + dropLane->getName().toUpperCase() : "DROP TO ADD AS NEW TRACKS",
-                    r.toNearestInt().removeFromBottom (60), juce::Justification::centred);
+        g.drawText (dropOnRef ? juce::String ("DROP TO ADD AS A REFERENCE") : dropLane != nullptr ? "DROP ON " + dropLane->getName().toUpperCase() : "DROP TO ADD AS NEW TRACKS",
+                    dropOnRef ? r.toNearestInt() : r.toNearestInt().removeFromBottom (60), juce::Justification::centred);
     }
 
     void resized() override
@@ -1716,14 +1717,23 @@ public:
     void fileDragEnter (const juce::StringArray&, int x, int y) override { dropping = true; fileDragMove ({}, x, y); }
     void fileDragMove (const juce::StringArray&, int x, int y) override
     {
-        auto* t = laneTrackAt ({ x, y });
-        if (t != dropLane || ! dropping) { dropLane = t; dropping = true; repaint(); }
+        const bool onRef = refLane.getBounds().contains (x, y);
+        auto* t = onRef ? nullptr : laneTrackAt ({ x, y });
+        if (t != dropLane || ! dropping || onRef != dropOnRef) { dropLane = t; dropOnRef = onRef; dropping = true; repaint(); }
     }
-    void fileDragExit (const juce::StringArray&) override { dropping = false; dropLane = nullptr; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { dropping = false; dropOnRef = false; dropLane = nullptr; repaint(); }
     void filesDropped (const juce::StringArray& paths, int x, int y) override
     {
         dropping = false;
         auto files = audioFilesIn (paths);
+        if (std::exchange (dropOnRef, false) || refLane.getBounds().contains (x, y))
+        {   // onto the REFERENCE lane: reference songs (any format, MP3 too); the last one dropped is the one heard
+            for (auto& f : files) session.addReference (f);
+            refLane.refresh();
+            refPlayer.setReference (session.activeReference());
+            repaint();
+            return;
+        }
         juce::StringArray lossy;
         for (int i = files.size(); --i >= 0;) if (! isLosslessFile (files[i])) { lossy.insert (0, files[i].getFileName()); files.remove (i); }
         if (! lossy.isEmpty())
@@ -1796,6 +1806,7 @@ public:
     std::function<bool()> aiNearby;
     AutoMix& getAutoMix() { return autoMix; }
     StageBar& getStageBar() { return stageBar; }
+    juce::Rectangle<int> referenceLaneBounds() const { return refLane.getBounds(); }
     std::function<void()> onShowProjects;   // the logo and title go back to the Projects screen
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -2638,7 +2649,7 @@ private:
     int tkTick = 0;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ValueTree watched;
-    bool needsRebuild = false, needsRefresh = false, dropping = false, aiShown = false;
+    bool needsRebuild = false, needsRefresh = false, dropping = false, dropOnRef = false, aiShown = false;
     juce::String activity;
     bool activityOk = true;
     juce::uint32 activityUntil = 0;
