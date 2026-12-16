@@ -397,6 +397,13 @@ public:
     {
         rows.clear();
         review.reset();
+        songs.reset();
+        auto sg = session.edit().state.getChildWithName ("CDSUGGEST");
+        if (sg.isValid() && sg.getNumChildren() > 0)
+        {
+            songs = std::make_unique<SongsCard> (sg);
+            list.addAndMakeVisible (*songs);
+        }
         auto rv = session.edit().state.getChildWithName ("CDREVIEW");
         if (rv.isValid() && rv.getNumChildren() + rv["summary"].toString().length() > 0)
         {
@@ -414,7 +421,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (rows.isEmpty() && review == nullptr)
+        if (rows.isEmpty() && review == nullptr && songs == nullptr)
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
             g.drawFittedText ("Nothing yet. When Claude changes the mix, each change shows here with its reason. "
@@ -474,6 +481,49 @@ private:
     };
     std::unique_ptr<ReviewCard> review;
 
+    /** Claude's reference suggestions: songs in the stems' own genre, each with why it fits. */
+    struct SongsCard : public juce::Component
+    {
+        explicit SongsCard (juce::ValueTree v) : songs (v) {}
+        juce::ValueTree songs;
+        juce::AttributedString text() const
+        {
+            juce::AttributedString a;
+            bool first = true;
+            for (auto s : songs)
+            {
+                a.append (juce::String (first ? "" : "\n\n") + s["artist"].toString() + "  /  " + s["title"].toString(), neo::font (12.5f, true), neo::text);
+                juce::StringArray more;
+                if (s["album"].toString().isNotEmpty()) more.add (s["album"].toString());
+                if (s["year"].toString().isNotEmpty()) more.add (s["year"].toString());
+                if (! more.isEmpty()) a.append ("\n" + more.joinIntoString (", "), neo::font (11.5f), neo::textFaint);
+                if (s["why"].toString().isNotEmpty()) a.append ("\n" + s["why"].toString(), neo::font (12.0f), neo::textDim);
+                first = false;
+            }
+            a.append ("\n\nDrop your copy of one on the REFERENCE lane to use it.", neo::font (11.5f), neo::textFaint);
+            return a;
+        }
+        int heightFor (int w) const
+        {
+            juce::TextLayout t; t.createLayout (text(), (float) (w - 28));
+            return 34 + (int) std::ceil (t.getHeight()) + 12;
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (2.0f);
+            neo::drawPanel (g, r, 6.0f);
+            g.setColour (neo::amber); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.2f);
+            auto area = getLocalBounds().reduced (14, 8);
+            const auto genre = songs["genre"].toString();
+            g.setFont (neo::caps (10.5f)); g.setColour (neo::amber);
+            g.drawText ("REFERENCE SUGGESTIONS" + (genre.isEmpty() ? juce::String() : "  /  " + genre.toUpperCase()), area.removeFromTop (18), juce::Justification::centredLeft, true);
+            area.removeFromTop (6);
+            juce::TextLayout t; t.createLayout (text(), (float) area.getWidth());
+            t.draw (g, area.toFloat());
+        }
+    };
+    std::unique_ptr<SongsCard> songs;
+
     struct Row : public juce::Component
     {
         explicit Row (const Change& c) : change (c) {}
@@ -509,6 +559,7 @@ private:
     {
         const int w = juce::jmax (200, viewport.getMaximumVisibleWidth());
         int y = 0;
+        if (songs != nullptr) { const int h = songs->heightFor (w); songs->setBounds (0, y, w, h); y += h + 8; }
         if (review != nullptr) { const int h = review->heightFor (w); review->setBounds (0, y, w, h); y += h + 8; }
         for (auto* r : rows) { const int h = r->heightFor (w); r->setBounds (0, y, w, h); y += h + 4; }
         list.setSize (w, juce::jmax (y, 10));

@@ -1193,7 +1193,9 @@ public:
     static constexpr int height = 64;
     ReferenceLane (Session& s, View& v, ReferencePlayer& p) : session (s), view (v), player (p)
     {
-        addAndMakeVisible (choose); addAndMakeVisible (add); addAndMakeVisible (remove);
+        addAndMakeVisible (choose); addAndMakeVisible (add); addAndMakeVisible (remove); addAndMakeVisible (suggest);
+        suggest.setTooltip ("Ask Claude for reference songs that suit these stems: same genre, a similar tempo, line-up and sound");
+        suggest.onClick = [this] { if (onSuggest) onSuggest(); };
         choose.setTextWhenNothingSelected ("No reference yet");
         choose.onChange = [this]
         {
@@ -1214,7 +1216,7 @@ public:
         };
         startTimerHz (4);
     }
-    std::function<void()> onAdd, onChanged;
+    std::function<void()> onAdd, onChanged, onSuggest;
     bool listening = false;
 
     void refresh()
@@ -1261,7 +1263,7 @@ public:
         else
         {
             g.setColour (neo::textFaint); g.setFont (neo::font (12.0f));
-            g.drawText ("Add a song you'd like your mix to sound like. Hold REF (or R) to hear it in place of your mix, matched in loudness.",
+            g.drawText ("Add a song you'd like your mix to sound like (drop it here, or SUGGEST for ideas). Hold REF (or R) to hear it in place of your mix, matched in loudness.",
                         lane.reduced (12, 0), juce::Justification::centredLeft, true);
         }
         g.restoreState();
@@ -1273,6 +1275,7 @@ public:
         auto row = left.removeFromTop (26);
         remove.setBounds (row.removeFromRight (26)); row.removeFromRight (4);
         add.setBounds (row.removeFromRight (26)); row.removeFromRight (4);
+        suggest.setBounds (row.removeFromRight (74)); row.removeFromRight (4);
         choose.setBounds (row);
     }
 
@@ -1292,7 +1295,7 @@ private:
     View& view;
     ReferencePlayer& player;
     juce::ComboBox choose;
-    juce::TextButton add { "+" }, remove { "X" };
+    juce::TextButton add { "+" }, remove { "X" }, suggest { "SUGGEST" };
     std::unique_ptr<te::SmartThumbnail> thumb;
     juce::File thumbFile, shownActive;
     juce::Array<juce::File> shownRefs;
@@ -1488,6 +1491,7 @@ public:
         };
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
+        refLane.onSuggest = [this] { askForSuggestions(); };
         refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); };
         for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
@@ -1603,7 +1607,8 @@ public:
             g.setFont (neo::caps (8.0f));
             g.setColour (busy && ! activityOk ? neo::bad : aiShown ? neo::teal : neo::textFaint);
             const bool asked = session.edit().state.getProperty ("cdReviewRequest").toString().isNotEmpty();
-            g.drawText (busy ? activity.toUpperCase() : asked ? "REVIEW ASKED FOR" : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
+            const bool askedSongs = (bool) session.edit().state.getProperty ("cdSuggestRequest", false);
+            g.drawText (busy ? activity.toUpperCase() : asked ? "REVIEW ASKED FOR" : askedSongs ? "SONGS ASKED FOR" : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
         }
 
         // the stems bar over the track headers
@@ -2196,6 +2201,20 @@ private:
             "Copied for you: \u201c" + prompt + "\u201d\n\nPaste it to Claude (the desktop app, with Crucible's Overlord connected: the CLAUDE light). "
             "Claude listens through Crucible, posts what it finds in CLAUDE'S CHANGES and suggests changes; it makes only the ones you agree to, "
             "and REFINE keeps them."
+            + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
+        repaint();
+    }
+    /** SUGGEST: asks Claude for reference songs in the stems' own genre; they show in CLAUDE'S CHANGES. */
+    void askForSuggestions()
+    {
+        control.run ("suggest", obj ({ { "action", "request" } }));
+        const juce::String prompt = "In Crucible, suggest reference songs for this song.";
+        juce::SystemClipboard::copyTextToClipboard (prompt);
+        side.show (true);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Reference suggestions",
+            "Claude will suggest 3 to 5 released songs in the same genre as your stems, with a similar tempo, line-up and sound, "
+            "each with the reason. They show in CLAUDE'S CHANGES; add the one you like by dropping your copy on the REFERENCE lane.\n\n"
+            "If Claude isn't working in Crucible right now, paste this to Claude (copied for you): \u201c" + prompt + "\u201d"
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();
     }

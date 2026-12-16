@@ -34,7 +34,7 @@ public:
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
                  "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "export", "targets", "song",
-                 "folders", "set-folder", "sections", "notes", "review" };
+                 "folders", "set-folder", "sections", "notes", "review", "suggest" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -62,6 +62,7 @@ public:
         if (command == "sections")  return sectionsCmd (args);
         if (command == "review")    return reviewCmd (args);
         if (command == "notes")     return notesCmd (args);
+        if (command == "suggest")   return suggestCmd (args);
         if (command == "render")    return render (args);
         if (command == "new")       { session.newSession(); return describe(); }
         if (command == "projects")
@@ -348,6 +349,7 @@ public:
                       { "song", describeSong() },
                       { "sections", describeSections() }, { "notes", describeNotes() }, { "folders", describeFolders() },
                       { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() },
+                      { "suggest_request", (bool) session.edit().state.getProperty ("cdSuggestRequest", false) },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
                       { "references", [this] { juce::Array<juce::var> r; for (auto& f : session.references()) r.add (f.getFullPathName()); return r; }() },
                       { "active_reference", session.activeReference().getFullPathName() },
@@ -1245,6 +1247,77 @@ private:
                                                                   { "side_to_mid_db", round3 (m.sideToMidDb - refM.sideToMidDb) } }));
                 }
             }
+            tmp.deleteFile();
+        }
+        return result;
+    }
+
+    //==============================================================================
+    // Reference suggestions: the user presses SUGGEST in the REFERENCE lane; Claude reads the song's profile (context),
+    // picks real songs in the stems' own genre and posts them, shown in CLAUDE'S CHANGES. No links: the user adds the file.
+    juce::var suggestCmd (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "context").toString();
+        auto& state = session.edit().state;
+        if (action == "request") { state.setProperty ("cdSuggestRequest", true, nullptr); return obj ({ { "requested", true } }); }
+        if (action == "clear")
+        {
+            state.removeChild (state.getChildWithName ("CDSUGGEST"), nullptr);
+            state.removeProperty ("cdSuggestRequest", nullptr);
+            if (session.onChangesChanged) session.onChangesChanged();
+            return obj ({ { "cleared", true } });
+        }
+        if (action == "post")
+        {
+            juce::ValueTree sg ("CDSUGGEST");
+            sg.setProperty ("genre", a.getProperty ("genre", "").toString(), nullptr);
+            sg.setProperty ("when", juce::Time::getCurrentTime().formatted ("%b %d, %H:%M"), nullptr);
+            if (auto* list = a.getProperty ("suggestions", {}).getArray())
+                for (auto& x : *list)
+                {
+                    if (x.getProperty ("artist", "").toString().isEmpty() || x.getProperty ("title", "").toString().isEmpty()) continue;
+                    juce::ValueTree song ("SONG");
+                    for (auto* k : { "artist", "title", "album", "year", "why" }) song.setProperty (k, x.getProperty (k, "").toString(), nullptr);
+                    sg.appendChild (song, nullptr);
+                }
+            if (sg.getNumChildren() == 0) throw CommandError ("post suggestions [{artist, title, album, year, why}] and the genre");
+            state.removeChild (state.getChildWithName ("CDSUGGEST"), nullptr);
+            state.appendChild (sg, nullptr);
+            state.removeProperty ("cdSuggestRequest", nullptr);
+            if (session.onChangesChanged) session.onChangesChanged();
+            return obj ({ { "posted", sg.getNumChildren() }, { "genre", sg["genre"] } });
+        }
+        if (action != "context") throw CommandError ("suggest action is context, request, post or clear");
+
+        auto out = new juce::DynamicObject();
+        juce::var result (out);
+        out->setProperty ("how", juce::var (juce::StringArray {
+            "Decide the genre (and style within it) from what's in the stems: the track names and types, the tempo and key, the sound "
+            "measured below and the user's notes. Any genre: rock, metal, pop, country, hip-hop, electronic, jazz, folk... Match the stems, "
+            "not a house style. If it's genuinely unclear, ask the user before suggesting.",
+            "Suggest 3 to 5 real, commercially released studio recordings in that genre, known for a good mix and master (no live "
+            "versions, demos or covers): a similar tempo (within about 10%) and feel, the same kind of line-up and arrangement (what "
+            "leads, what's under it), and a similar sound and era. A close key is a bonus, not a must.",
+            "Check anything you're not sure of (that the song exists, its album and year) with a web search. Never invent one.",
+            "Leave out songs already among the references.",
+            "Post them: suggest {action: post, genre, suggestions: [{artist, title, album, year, why}]} where why is one line on what "
+            "matches. No links. Then tell the user, briefly; they add the file they own by dropping it on the REFERENCE lane." }));
+        out->setProperty ("song", describeSong());
+        out->setProperty ("length_seconds", round3 (session.length().inSeconds()));
+        out->setProperty ("sections", describeSections());
+        out->setProperty ("notes", describeNotes());
+        juce::Array<juce::var> tracks;
+        for (auto* t : session.tracks())
+            tracks.add (obj ({ { "name", t->getName() }, { "role", Session::role (*t) }, { "muted", t->isMuted (false) } }));
+        out->setProperty ("tracks", tracks);
+        juce::Array<juce::var> refs;
+        for (auto& f : session.references()) refs.add (f.getFileNameWithoutExtension());
+        out->setProperty ("references_already", refs);
+        if (! session.tracks().isEmpty())
+        {   // the stems together as they play now: the tone, dynamics and width hint at the style
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-suggest-mix.wav");
+            if (session.renderMix (tmp, 32))
+                if (auto m = analysis::measureFile (tmp); m.ok) out->setProperty ("sound_now", measureVar (m));
             tmp.deleteFile();
         }
         return result;

@@ -1246,6 +1246,28 @@ int main (int argc, char** argv)
             check (s.tracks().size() == tracksBefore && s.activeReference().getFileName() == "Ref Song.wav",
                    "a song dropped on the REFERENCE lane is added as the reference");
         }
+        {   // SUGGEST: Claude gets the song's profile and posts songs in the stems' genre; they show in CLAUDE'S CHANGES
+            cdd::DawControl sc (s);
+            sc.run ("suggest", cdd::obj ({ { "action", "request" } }));
+            check ((bool) sc.run ("session", {})["suggest_request"], "SUGGEST leaves a request Claude sees in the session");
+            auto ctx = sc.run ("suggest", cdd::obj ({ { "action", "context" } }));
+            check (ctx["tracks"].size() == s.tracks().size() && ctx["how"].size() >= 4 && ctx["sound_now"].isObject() && ctx["song"].isObject(),
+                   "the profile for suggestions: the tracks and their types, the song, the stems' sound and how to choose");
+            juce::Array<juce::var> songs;
+            songs.add (cdd::obj ({ { "artist", "Alter Bridge" }, { "title", "Open Your Eyes" }, { "album", "One Day Remains" }, { "year", "2004" },
+                                   { "why", "Same tempo range, layered distorted guitars under a soaring lead vocal, a big modern rock master." } }));
+            songs.add (cdd::obj ({ { "artist", "Shinedown" }, { "title", "Second Chance" }, { "album", "The Sound of Madness" }, { "year", "2008" },
+                                   { "why", "Vocal on top of a full band, a clean low end and wide guitars." } }));
+            songs.add (cdd::obj ({ { "artist", "Only Artist" } }));   // no title: left out
+            auto posted = sc.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "Hard rock" }, { "suggestions", songs } }));
+            check ((int) posted["posted"] == 2 && ! (bool) sc.run ("session", {})["suggest_request"],
+                   "the suggestions are posted (an incomplete one left out) and the request is answered");
+            v.getSide().refreshChanges();
+            v.getSide().show (true);
+            pump (300);
+            snapshot (v, shots.getChildFile ("suggestions.png"));
+            v.getSide().show (false);
+        }
         v.showActivity ("move-clip", true);
         for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);
         pump (300);

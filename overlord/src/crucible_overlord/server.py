@@ -23,6 +23,8 @@ log = logging.getLogger("crucible_overlord")
 
 INSTRUCTIONS = """\
 CDMC CRUCIBLE (Castle Danger's stem processing tool): when it's open, use the daw_* tools.
+REFERENCE SUGGESTIONS: when daw_session shows suggest_request (the user pressed SUGGEST) or the user asks for
+reference songs, call daw_suggest: match the stems' own genre, whatever it is, and post the songs so they show in Crucible.
 REVIEWING THE MIX: Crucible asks for a review by itself when REFINE and MASTER finish, and the user can
 press REVIEW any time. Whenever daw_stage or daw_session shows a review_request, or the user asks, do the
 review right away without waiting to be asked again: call daw_review: it gives the checklist and the measurements for the stage. Add the judgment
@@ -309,6 +311,18 @@ def build_server():
                    stage: Literal["before_mix", "after_mix", "after_master"] | None = None,
                    summary: str | None = None, findings: list[dict] | None = None) -> dict:
         return _daw("review", timeout=600.0, action=action, stage=stage, summary=summary, findings=findings)
+
+    @app.tool(description=(
+        "CDMC Crucible: suggest reference songs. action=context (default) gives the song's profile (tempo, key, length, the "
+        "tracks and their types, sections, notes, the stems' sound measured now) and how to choose. Decide the genre from the "
+        "stems (any genre, not only rock or metal), pick 3 to 5 real released studio recordings in it with a similar tempo, "
+        "line-up and sound (check facts with a web search; never invent a song), then action=post with genre and "
+        "suggestions [{artist, title, album, year, why}]: they show in Crucible's CLAUDE'S CHANGES. No links. The user's "
+        "SUGGEST button leaves a request (suggest_request in daw_session); action=clear removes the posted suggestions."))
+    @_blocking
+    def daw_suggest(action: Literal["context", "post", "request", "clear"] = "context",
+                    genre: str | None = None, suggestions: list[dict] | None = None) -> dict:
+        return _daw("suggest", timeout=600.0, action=action, genre=genre, suggestions=suggestions)
 
     @app.tool(description="CDMC Crucible: the song's sections (Intro, Verse, Chorus 2...) with the user's directions for each. "
                           "action list, add {name, start, end (seconds), directions, gain_db}, set {section (id or name), name, start, end, "
