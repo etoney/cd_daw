@@ -780,6 +780,18 @@ int main (int argc, char** argv)
         auto moved = pd.getChildFile ("Moved"); moved.createDirectory();
         check (folder.copyDirectoryTo (moved.getChildFile ("Happy Pills")), "(the project folder is copied somewhere else)");
         folder.deleteRecursively();
+        {   // the Projects screen: the moved project shows as not found; Locate points the list at its new folder
+            const auto oldFile = folder.getChildFile ("Happy Pills.crucible");
+            int at = -1; bool missing = false;
+            auto es = cdd::ProjectList::entries();
+            for (int i = 0; i < (int) es.size(); ++i) if (es[(size_t) i].file == oldFile) { at = i; missing = es[(size_t) i].missing; }
+            const auto found2 = cdd::ProjectList::projectIn (moved.getChildFile ("Happy Pills"), "Happy Pills");
+            cdd::ProjectList::replace (oldFile, found2);
+            es = cdd::ProjectList::entries();
+            check (missing && at >= 0 && found2 == moved.getChildFile ("Happy Pills/Happy Pills.crucible") && es[(size_t) at].file == found2
+                   && ! es[(size_t) at].missing && (int) es.size() == 3,
+                   "a moved project: Locate finds it from its folder and the list points there, in the same place");
+        }
         s.open (moved.getChildFile ("Happy Pills/Happy Pills.crucible"));
         bool found = s.tracks().size() == 2;
         for (auto* t : s.tracks())

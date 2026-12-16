@@ -60,6 +60,32 @@ public:
         x.prependChildElement (e);
         save (x);
     }
+    /** A project found somewhere else (its folder moved): the list points there, in the same place on the list. */
+    static void replace (const juce::File& was, const juce::File& now)
+    {
+        auto x = load();
+        juce::XmlElement* kept = nullptr;
+        for (auto* e : x.getChildWithTagNameIterator ("PROJECT"))
+            if (juce::File (e->getStringAttribute ("path")) == was) { e->setAttribute ("path", now.getFullPathName()); kept = e; break; }
+        if (kept == nullptr) { add (now); return; }
+        for (auto* e = x.getFirstChildElement(); e != nullptr;)   // no second entry for it
+        {
+            auto* next = e->getNextElement();
+            if (e != kept && e->hasTagName ("PROJECT") && juce::File (e->getStringAttribute ("path")) == now) x.removeChildElement (e, true);
+            e = next;
+        }
+        save (x);
+    }
+    /** The session file in a folder the user points at: the same name as before, else the only project file in it. */
+    static juce::File projectIn (const juce::File& chosen, const juce::String& name)
+    {
+        if (chosen.existsAsFile()) return chosen;
+        if (! chosen.isDirectory()) return {};
+        for (auto ext : { ".crucible", ".cdsession" })
+            if (auto f = chosen.getChildFile (name + ext); f.existsAsFile()) return f;
+        auto all = chosen.findChildFiles (juce::File::findFiles, false, "*.crucible;*.cdsession");
+        return all.size() == 1 ? all[0] : juce::File();
+    }
     /** Off the list (the files stay where they are). */
     static void remove (const juce::File& f)
     {

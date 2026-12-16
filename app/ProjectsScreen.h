@@ -72,6 +72,7 @@ public:
         refresh();
     }
     ~ProjectsScreen() override { list.setModel (nullptr); }
+    std::unique_ptr<juce::FileChooser> chooser;
 
     void refresh()
     {
@@ -170,6 +171,30 @@ private:
         }
     }
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { open (row); }
+    /** A project whose folder moved: point at its folder (or its .crucible file); the list follows and it opens. */
+    void locate (const juce::File& was)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Where is \"" + was.getFileNameWithoutExtension() + "\" now? Pick its folder or its project file",
+                                                       was.getParentDirectory().getParentDirectory().isDirectory() ? was.getParentDirectory().getParentDirectory()
+                                                                                                                   : ProjectList::defaultLocation(),
+                                                       "*.crucible;*.cdsession");
+        juce::Component::SafePointer<ProjectsScreen> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe, was] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || fc.getResult() == juce::File()) return;
+            const auto now = ProjectList::projectIn (fc.getResult(), was.getFileNameWithoutExtension());
+            if (now == juce::File())
+            {
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Locate",
+                    "There's no Crucible project in " + fc.getResult().getFullPathName() + ". Pick the project's folder or its .crucible file.");
+                return;
+            }
+            ProjectList::replace (was, now);
+            safe->refresh();
+            if (safe->onOpen) safe->onOpen (now);
+        });
+    }
     void listBoxItemClicked (int row, const juce::MouseEvent& ev) override
     {
         if (row < 0 || row >= (int) entries.size()) return;
@@ -177,6 +202,7 @@ private:
         auto f = entries[(size_t) row].file;
         juce::PopupMenu m;
         m.addItem (1, "Open", f.existsAsFile());
+        m.addItem (4, "Locate...", ! f.existsAsFile());
         m.addItem (2, "Show the folder", f.getParentDirectory().isDirectory());
         m.addSeparator();
         m.addItem (3, "Remove from this list (the files stay)");
@@ -185,6 +211,7 @@ private:
             if (r == 1 && onOpen) onOpen (f);
             if (r == 2) f.existsAsFile() ? f.revealToUser() : f.getParentDirectory().revealToUser();
             if (r == 3) { ProjectList::remove (f); refresh(); }
+            if (r == 4) locate (f);
         });
     }
     void open (int row)
@@ -192,8 +219,12 @@ private:
         auto& e = entries[(size_t) row];
         if (e.missing)
         {
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Project not found",
-                                                    e.file.getFullPathName() + " isn't there any more. Right-click it to take it off the list.");
+            const auto f = e.file;
+            juce::Component::SafePointer<ProjectsScreen> safe (this);
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Project not found",
+                f.getFullPathName() + " isn't there any more. If you moved or renamed its folder, find it and Crucible will open it from there "
+                "(its stems come along). Or right-click it to take it off the list.", "LOCATE...", "CANCEL", this,
+                juce::ModalCallbackFunction::create ([safe, f] (int r) { if (safe != nullptr && r == 1) safe->locate (f); }));
             return;
         }
         if (onOpen) onOpen (e.file);
