@@ -116,7 +116,8 @@ static void keepProjectsListAway()
 
 int main (int argc, char** argv)
 {
-    std::setvbuf (stdout, nullptr, _IONBF, 0);   // every line out at once (a crash on CI still shows where it was)
+    std::setvbuf (stdout, nullptr, _IONBF, 0);
+    cdd::DawView::revealFiles = false;   // a finished master doesn't open a Finder window here   // every line out at once (a crash on CI still shows where it was)
     std::set_terminate ([]
     {   // an error nobody caught: say what it was before stopping
         try { if (auto e = std::current_exception()) std::rethrow_exception (e); }

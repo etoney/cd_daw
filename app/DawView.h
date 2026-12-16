@@ -1423,7 +1423,13 @@ public:
         session.onEditAboutToChange = [this] { autoMix.cancel(); detach(); };
         addAndMakeVisible (stageBar);
         control.onStage = [this] (const juce::String& c, const juce::var& a) { return autoMix.command (c, a); };
-        autoMix.onProgress = [this] { needsRefresh = true; stageBar.refresh(); if (working.isVisible()) working.repaint(); };
+        autoMix.onProgress = [this]
+        {
+            needsRefresh = true; stageBar.refresh(); if (working.isVisible()) working.repaint();
+            const bool running = autoMix.isRunning();
+            if (wasRunning && ! running) revealWhatWasMade();
+            wasRunning = running;
+        };
 
         for (auto* b : std::initializer_list<juce::Button*> { &audioBtn, &toStartBtn, &stopBtn, &playBtn, &loopBtn, &snapBtn, &addBtn, &undoBtn, &redoBtn })
             addAndMakeVisible (*b);
@@ -1812,6 +1818,7 @@ public:
     std::function<bool()> aiNearby;
     AutoMix& getAutoMix() { return autoMix; }
     StageBar& getStageBar() { return stageBar; }
+    static inline bool revealFiles = true;   // a finished MASTER or export opens its folder (off in the tests)
     juce::Rectangle<int> referenceLaneBounds() const { return refLane.getBounds(); }
     std::function<void()> onShowProjects;   // the logo and title go back to the Projects screen
     void mouseDown (const juce::MouseEvent& e) override
@@ -2204,6 +2211,16 @@ private:
             "and REFINE keeps them."
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();
+    }
+    /** Shows the files a finished MASTER or export wrote: the folder opens with the file picked (Finder or Explorer),
+        so you see where it went. Not after STOP or an error, and not in the tests. */
+    void revealWhatWasMade()
+    {
+        const auto kind = autoMix.kind();
+        if (! revealFiles || (kind != "master" && kind != "export") || autoMix.lastError().isNotEmpty()
+            || autoMix.status()["doing"].toString() == "Stopped") return;
+        juce::File made = autoMix.exportedFiles().isEmpty() ? autoMix.masterFileNow() : juce::File (autoMix.exportedFiles()[0]);
+        if (made.existsAsFile()) made.revealToUser();
     }
     /** SUGGEST: asks Claude for reference songs in the stems' own genre; they show in CLAUDE'S CHANGES. */
     void askForSuggestions()
@@ -2670,7 +2687,7 @@ private:
     int tkTick = 0;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ValueTree watched;
-    bool needsRebuild = false, needsRefresh = false, dropping = false, dropOnRef = false, aiShown = false;
+    bool needsRebuild = false, needsRefresh = false, dropping = false, dropOnRef = false, aiShown = false, wasRunning = false;
     juce::String activity;
     bool activityOk = true;
     juce::uint32 activityUntil = 0;
