@@ -547,11 +547,13 @@ private:
     juce::var snapshotOf (const juce::var& s) const
     {
         auto* root = new juce::DynamicObject();
-        auto fxMap = [] (const juce::var& chain)
+        const auto mastering = masteringIds();
+        auto fxMap = [&mastering] (const juce::var& chain)
         {
             auto* m = new juce::DynamicObject();
             if (auto* c = chain.getArray())
                 for (auto& e : *c)
+                    if (! mastering.contains (e["id"].toString()))   // MASTER's own stages aren't part of the mix
                     m->setProperty (e["id"].toString(), e["type"].toString() + "|" + (((bool) e["on"]) ? "1" : "0") + "|"
                                     + juce::String ((double) e["mix"], 3) + "|" + juce::JSON::toString (e["settings"], true));
             return juce::var (m);
@@ -566,6 +568,14 @@ private:
             for (auto& x : *f) folders->setProperty (x["name"].toString(), juce::String ((double) x["volume_db"], 2) + "|" + (((bool) x["mute"]) ? "1" : "0"));
         root->setProperty ("folders", juce::var (folders));
         return juce::var (root);
+    }
+    /** The ids of the master effects MASTER put in (its stages). */
+    juce::StringArray masteringIds() const
+    {
+        juce::StringArray ids;
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId]) ids.add (fx->itemID.toString());
+        return ids;
     }
     void saveSnapshot()
     {
@@ -600,6 +610,7 @@ private:
         juce::StringArray found;
         auto snap = juce::JSON::parse (session.edit().state[snapId].toString());
         if (! snap.isObject()) return found;
+        const auto mastering = masteringIds();
         auto diffFx = [&] (const juce::String& id, const juce::var& was, const juce::var& chain, const juce::String& who)
         {
             auto& l = locks[id];
@@ -609,6 +620,7 @@ private:
                 {
                     const auto fid = e["id"].toString();
                     seen.add (fid);
+                    if (mastering.contains (fid)) continue;   // MASTER's stages are Crucible's, not the user's changes
                     const auto now = e["type"].toString() + "|" + (((bool) e["on"]) ? "1" : "0") + "|" + juce::String ((double) e["mix"], 3)
                                      + "|" + juce::JSON::toString (e["settings"], true);
                     if (! was.hasProperty (fid))
@@ -618,7 +630,7 @@ private:
                 }
             if (auto* o = was.getDynamicObject())
                 for (auto& nv : o->getProperties())
-                    if (! seen.contains (nv.name.toString()))
+                    if (! seen.contains (nv.name.toString()) && ! mastering.contains (nv.name.toString()))
                     {
                         const auto kind = nv.value.toString().upToFirstOccurrenceOf ("|", false, false);
                         if (! l.removed.contains (kind)) { l.removed.add (kind); found.add (who + ": removed " + kind); }
