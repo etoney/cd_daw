@@ -35,6 +35,11 @@ struct Measure
 namespace analysis
 {
 /** The K-weighted power of each sample, summed over the channels (BS.1770). */
+/** Long measurements call this now and then: while MIX runs on the message thread, the window (its working overlay and
+    STOP) gets a moment, and a STOP ends the step. Nothing is hooked in the tests. */
+inline std::function<void()>& breatheHook() { static std::function<void()> h; return h; }
+inline void breathe() { if (auto& h = breatheHook()) h(); }
+
 inline std::vector<double> kWeightedPower (const juce::AudioBuffer<float>& b, double sr)
 {
     const int chans = juce::jmin (2, b.getNumChannels()), n = b.getNumSamples();
@@ -60,6 +65,7 @@ inline std::vector<double> kWeightedPower (const juce::AudioBuffer<float>& b, do
         auto* d = b.getReadPointer (c);
         for (int i = 0; i < n; ++i)
         {
+            if ((i & 0x1ffff) == 0) breathe();
             const double x = d[i];
             const double y = sb[0] * x + sb[1] * x1 + sb[2] * x2 - sa[1] * y1 - sa[2] * y2;
             x2 = x1; x1 = x; 
@@ -134,6 +140,7 @@ inline double truePeakDb (const juce::AudioBuffer<float>& b)
     float peak = 0;
     for (int pos = 0; pos < n + block; pos += block)
     {
+        if ((pos / block) % 16 == 0) breathe();
         tmp.clear();
         const int len = juce::jlimit (0, block, n - pos);
         for (int c = 0; c < chans; ++c) if (len > 0) tmp.copyFrom (c, 0, b, c, pos, len);
@@ -197,6 +204,7 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
     std::vector<float> mono ((size_t) n), side ((size_t) n, 0.0f);
     for (int i = 0; i < n; ++i)
     {
+        if ((i & 0x1ffff) == 0) breathe();
         const float l = b.getSample (0, i), r = chans > 1 ? b.getSample (1, i) : l;
         mono[(size_t) i] = 0.5f * (l + r); side[(size_t) i] = 0.5f * (l - r);
     }

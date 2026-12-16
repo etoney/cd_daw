@@ -1872,10 +1872,11 @@ int main (int argc, char** argv)
                 am.start ("refine");
                 struct Stopper : juce::Timer
                 {
-                    cdd::AutoMix& a; juce::uint32 at = 0;
+                    cdd::AutoMix& a; juce::uint32 at = 0; bool idleMidStep = false;
                     explicit Stopper (cdd::AutoMix& x) : a (x) { startTimer (5); }
                     void timerCallback() override
                     {
+                        if (a.inAStep() && ! a.isRunning()) idleMidStep = true;
                         if (at == 0 && a.busyRendering()) { at = juce::Time::getMillisecondCounter(); a.stop(); stopTimer(); }
                     }
                 } stopper (am);
@@ -1883,6 +1884,7 @@ int main (int argc, char** argv)
                 while (am.inAStep() || am.isRunning()) pump (5);
                 const auto took = stopper.at > 0 ? juce::Time::getMillisecondCounter() - stopper.at : 99999u;
                 check (stopper.at > 0 && took < 600 && am.lastError().isEmpty(), "STOP during a render stops at once (" + juce::String ((int) took) + " ms), no error");
+                check (! stopper.idleMidStep, "in the middle of a step MIX still counts as running: the working window stays and the steps wait");
             }
             // the steps are pages: going to MASTER opens its page and starts nothing
             v.getStageBar().setPage ("master");
@@ -1904,6 +1906,84 @@ int main (int argc, char** argv)
                 snapshot (v, shots.getChildFile ("review.png"));
             }
         }
+    }
+
+    if (only.isEmpty() || only == "vocals")
+    {   // the vocals, like the kit: the lead on top; its double and the backing vocals tucked under it, however hot they came in
+        auto enginePtr = cdd::makeEngine ("DawTestsVocals");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto vd = dir.getChildFile ("vocals"); vd.createDirectory();
+        const double sr = 44100.0, len = 10.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (21);
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = vd.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto voice = [&] (double hz, double amp, double wobble, int seed)
+        {
+            auto r = std::make_shared<juce::Random> (seed);
+            return [=] (double t)
+            {
+                const double phrase = std::fmod (t, 2.5) < 2.0 ? 1.0 : 0.0;   // sings 2 s, breathes 0.5 s
+                const double f = hz * (1.0 + 0.004 * std::sin (twoPi * wobble * t));
+                return (float) (amp * phrase * (std::sin (twoPi * f * t) + 0.5 * std::sin (twoPi * 2 * f * t) + 0.25 * std::sin (twoPi * 3 * f * t)
+                                                + 0.02 * (r->nextFloat() * 2 - 1)));
+            };
+        };
+        auto kick = write ("Kick.wav", [&] (double t) { const double x = std::fmod (t, 0.5); return (float) (0.8 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x)); });
+        auto snare = write ("Snare.wav", [&] (double t) { const double x = std::fmod (t + 0.25, 0.5); return (float) (0.5 * std::exp (-x / 0.05) * (rnd.nextFloat() * 2 - 1)); });
+        auto bass = write ("Bass.wav", [&] (double t) { return (float) (0.3 * (2 * std::fmod (t * 55, 1.0) - 1)); });
+        auto gtr = write ("Rhythm Gtr.wav", [&] (double t) { return (float) (0.3 * std::tanh (4 * std::sin (twoPi * 110 * t))); });
+        auto lead = write ("Lead Vox.wav", voice (330, 0.10, 5.0, 1));
+        auto dbl = write ("Lead Vox DT1.wav", voice (330, 0.10, 5.5, 2));
+        auto bv1 = write ("Backing Vox 1.wav", voice (415, 0.25, 4.5, 3));
+        auto bv2 = write ("Backing Vox 2.wav", voice (495, 0.25, 4.0, 4));
+        auto bv3 = write ("Harmony Vox.wav", voice (660, 0.25, 6.0, 5));
+        auto ref = write ("Reference.wav", [&] (double t)
+        {
+            const double x = std::fmod (t, 0.5);
+            return (float) std::tanh (2.0 * (0.6 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x) + 0.2 * (2 * std::fmod (t * 55, 1.0) - 1)
+                                             + 0.15 * std::tanh (4 * std::sin (twoPi * 110 * t)) + 0.3 * voice (330, 0.5, 5.0, 9) (t)));
+        });
+        s.addStems ({ kick, snare, bass, gtr, lead, dbl, bv1, bv2, bv3 });
+        s.addReference (ref);
+        auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
+        check (cdd::Session::role (byName ("Backing Vox 1")) == "Backing Vocal" && cdd::Session::role (byName ("Harmony Vox")) == "Backing Vocal"
+               && cdd::Session::role (byName ("Lead Vox DT1")) == "Lead Vocal", "vocals: the lead, its double and the backing vocals known by name");
+        auto st = am.runNow ("mix");
+        check (st["stage"] == "mixed", "vocals: MIX runs to the end");
+        // each vocal as it goes into the mix (its chain and fader), while it sings
+        auto loud = [&] (const juce::String& name)
+        {
+            auto out = vd.getChildFile (name + " out.wav");
+            s.renderTrack (byName (name), out, 32, {}, false);
+            auto r = readWav (out);
+            double sum = 0; int n = 0;
+            for (int i = 0; i < r.buf.getNumSamples(); ++i)
+            {
+                if (std::fmod (i / r.sr, 2.5) > 1.9 || i / r.sr < 0.3) continue;
+                for (int c = 0; c < r.buf.getNumChannels(); ++c) { const double x = r.buf.getSample (c, i); sum += x * x; ++n; }
+            }
+            return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-12);
+        };
+        const double L = loud ("Lead Vox"), D = loud ("Lead Vox DT1"), b1 = loud ("Backing Vox 1"), b2 = loud ("Backing Vox 2"), b3 = loud ("Harmony Vox");
+        const double all = 10.0 * std::log10 (std::pow (10.0, b1 / 10) + std::pow (10.0, b2 / 10) + std::pow (10.0, b3 / 10));
+        std::printf ("    lead %.1f, double %.1f, backing %.1f %.1f %.1f (together %.1f)\n", L, D, b1, b2, b3, all);
+        check (L - juce::jmax (b1, juce::jmax (b2, b3)) > 5.0, "the lead vocal sits on top: each backing vocal well under it (" + juce::String (L - juce::jmax (b1, juce::jmax (b2, b3)), 1) + " dB)");
+        check (L - all > 2.5, "and the backing vocals all together still under the lead (" + juce::String (L - all, 1) + " dB)");
+        check (L - D > 6.0, "the lead's double tucked under it (" + juce::String (L - D, 1) + " dB)");
     }
 
     if (only.isEmpty() || only == "tempokey")

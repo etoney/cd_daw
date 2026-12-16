@@ -54,6 +54,16 @@ struct RenderControl
 {
     static inline std::atomic<bool> stop { false };     // STOP pressed: the render in progress ends now
     static inline bool keepWindowAlive = false;          // answer the window while rendering (the app, not the tests)
+    /** While MIX runs (keepWindowAlive) on the message thread: let the window answer for a moment, at most every 40 ms. */
+    static void pump()
+    {
+        static juce::uint32 last = 0;
+        if (! keepWindowAlive || ! juce::MessageManager::getInstance()->isThisTheMessageThread()) return;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - last < 40) return;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (4);
+        last = juce::Time::getMillisecondCounter();
+    }
 };
 
 /** Runs engine jobs (like a mix export) to the end, right where they're asked for. */
@@ -61,19 +71,14 @@ struct DawUIBehaviour : public te::UIBehaviour
 {
     void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& t) override
     {
-        auto last = juce::Time::getMillisecondCounter(), traced = last;
+        auto traced = juce::Time::getMillisecondCounter();
         trace ("render job: stop " + juce::String ((int) RenderControl::stop.load()) + ", keep alive " + juce::String ((int) RenderControl::keepWindowAlive));
         int runs = 0;
         while (! RenderControl::stop.load() && t.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
         {
             ++runs;
             if (juce::Time::getMillisecondCounter() - traced > 5000) { traced = juce::Time::getMillisecondCounter(); trace ("render job still running: " + juce::String (runs) + " runs, progress " + juce::String (t.getCurrentTaskProgress())); }
-            if (RenderControl::keepWindowAlive && juce::MessageManager::getInstance()->isThisTheMessageThread()
-                && juce::Time::getMillisecondCounter() - last > 40)
-            {   // the window (the working overlay and its STOP) gets a moment
-                juce::MessageManager::getInstance()->runDispatchLoopUntil (4);
-                last = juce::Time::getMillisecondCounter();
-            }
+            RenderControl::pump();   // the window (the working overlay and its STOP) gets a moment
         }
     }
 };

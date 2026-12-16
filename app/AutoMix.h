@@ -33,6 +33,9 @@ public:
     static constexpr double masterMoreSquash = 2.0;  // the master (clipper + limiter) cleanly takes about this much peak-to-loudness off the mix
     static constexpr double maxLimiting = 8.0;       // the most the master's limiter may take off the loudest peaks
     static constexpr int maxPasses = 6;
+    static constexpr double leadDoubleUnder = 7.0;    // a lead vocal's double sits this far under it (while both sing)
+    static constexpr double backingEachUnder = 6.0;   // each backing or harmony vocal at least this far under the lead
+    static constexpr double backingAllUnder = 3.0;    // and all of them together at least this far under it
 
     AutoMix (Session& s, DawControl& c) : session (s), control (c) {}
     ~AutoMix() override { stopTimer(); }
@@ -45,7 +48,12 @@ public:
     {
         begin (what);
         RenderControl::keepWindowAlive = true;   // STOP answers at once, even in the middle of a render
-        startTimer (5);
+        analysis::breatheHook() = []
+        {   // long measurements let the window answer too, and STOP ends them
+            RenderControl::pump();
+            if (RenderControl::stop.load()) throw std::runtime_error ("stopped");
+        };
+        startTimer (120);   // the working window shows first
         return status();
     }
     /** Runs MIX / REFINE / MASTER to the end now (tests, or Claude waiting for it). */
@@ -82,7 +90,7 @@ public:
         return start (cmd);
     }
 
-    bool isRunning() const { return ! tasks.empty(); }
+    bool isRunning() const { return inStep || ! tasks.empty(); }   // the step in progress counts: MIX isn't done until it ends
     bool inAStep() const { return inStep; }
     /** In the middle of a render that STOP can cut short. */
     bool busyRendering() const { return inStep && rendering; }
@@ -115,6 +123,7 @@ public:
             summary.add ("You stopped MIX at \"" + where + "\", before its passes. START MIX to begin again.");
         doingNow = "Stopped";
         finished();
+        if (! inStep) { RenderControl::keepWindowAlive = false; analysis::breatheHook() = nullptr; }   // else when the step ends
         if (onProgress) onProgress();
     }
     const juce::String& kind() const { return runKind; }
@@ -394,6 +403,7 @@ private:
                 double top = 0;
                 for (int k = 0; k < n; ++k)
                 {
+                    if (k % 16 == 0) analysis::breathe();
                     rd->read (&b, 0, block, (juce::int64) k * block, true, true);
                     double sum = 0;
                     for (int ch = 0; ch < b.getNumChannels(); ++ch) { auto* d = b.getReadPointer (ch); for (int i = 0; i < block; ++i) sum += (double) d[i] * d[i]; }
@@ -512,7 +522,7 @@ private:
         }
         inStep = false;
         if (stopping) { stopping = false; RenderControl::stop = false; tasks.clear(); }
-        if (tasks.empty()) { finished(); RenderControl::keepWindowAlive = false; }
+        if (tasks.empty()) { finished(); RenderControl::keepWindowAlive = false; analysis::breatheHook() = nullptr; }
         if (onProgress) onProgress();
     }
     bool inStep = false, stopping = false;
@@ -1148,9 +1158,11 @@ private:
                 double c = 1.0;
                 const auto& mine = activityOf (b.t);
                 int playing = 0; for (auto a : mine) playing += a ? 1 : 0;
+                const bool bDouble = b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString());
                 for (auto& o : active)
                 {
                     if (&o == &b || o.t["role"].toString() != b.t["role"].toString()) continue;
+                    if (bDouble != (o.t["role"].toString() == "Lead Vocal" && isDouble (o.t["name"].toString()))) continue;   // a lead's doubles don't take its place
                     const auto& theirs = activityOf (o.t);
                     int both = 0;
                     for (size_t k = 0; k < juce::jmin (mine.size(), theirs.size()); ++k) both += mine[k] && theirs[k] ? 1 : 0;
@@ -1161,6 +1173,7 @@ private:
             for (auto& b : active)
             {
                 b.T = balanceTarget (balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
+                if (b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString())) b.T -= leadDoubleUnder;   // a double sits under its lead
                 if (! faderLocked (b.t["id"].toString())) offs.push_back (b.L - b.T);
             }
             if (offs.size() >= 2)
@@ -1213,6 +1226,39 @@ private:
                             for (auto& mv : moves) if (mv.first["id"].toString() == id) { mv.second -= over; found2 = true; }
                             if (! found2) moves.push_back ({ b.t, -over - shift });
                         }
+                    // the vocals, like the kit: the lead vocal on top; its doubles, the backing and harmony vocals tucked under it
+                    double lead = -1000;
+                    for (auto& b : active)
+                        if (b.t["role"].toString() == "Lead Vocal" && ! isDouble (b.t["name"].toString())) lead = juce::jmax (lead, after[b.t["id"].toString()]);
+                    if (lead > -999)
+                    {
+                        auto lower = [&] (const juce::var& t, double by)
+                        {
+                            const auto id = t["id"].toString();
+                            after[id] -= by;
+                            for (auto& mv : moves) if (mv.first["id"].toString() == id) { mv.second -= by; return; }
+                            moves.push_back ({ t, -by - shift });
+                        };
+                        // the backing vocals together stay well under the lead, however many there are
+                        double sum = 0; int count = 0;
+                        for (auto& b : active)
+                            if (b.t["role"].toString() == "Backing Vocal" && ! faderLocked (b.t["id"].toString())) { sum += std::pow (10.0, after[b.t["id"].toString()] / 10.0); ++count; }
+                        const double together2 = count > 0 ? 10.0 * std::log10 (sum) : -1000, over2 = together2 - (lead - backingAllUnder);
+                        if (count > 0 && over2 > 0.5)
+                            for (auto& b : active)
+                                if (b.t["role"].toString() == "Backing Vocal" && ! faderLocked (b.t["id"].toString())) lower (b.t, over2);
+                        // and each one (and each lead double) under the lead on its own
+                        for (auto& b : active)
+                        {
+                            const auto id = b.t["id"].toString();
+                            if (faderLocked (id)) continue;
+                            const bool backing = b.t["role"].toString() == "Backing Vocal";
+                            const bool dbl = b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString());
+                            if (! backing && ! dbl) continue;
+                            const double over = after[id] - (lead - (dbl ? leadDoubleUnder : backingEachUnder));
+                            if (over > 0.5) lower (b.t, over);
+                        }
+                    }
                 }
                 for (auto& [t, m0] : moves)
                 {
