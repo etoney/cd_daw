@@ -1483,6 +1483,7 @@ public:
         area.onSelectTrack = [this] (te::AudioTrack& t) { selectTrack (&t); };
         addAndMakeVisible (side);
         addAndMakeVisible (refLane);
+        chainPanel.setFooter (&spectrum, SpectrumView::height);   // the spectrum stays put under the chain
         side.getChanges().onDecide = [this] (const juce::String& cmd, const juce::String& id)
         {
             try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
@@ -2635,6 +2636,7 @@ private:
     ChainPanel& chainPanel = side.getChain();
     ReferenceLane refLane { session, view, refPlayer };
     MeterBar meters { refPlayer.output() };
+    SpectrumView spectrum { refPlayer.output() };
     WorkingOverlay working { autoMix };
     juce::Viewport viewport;
     juce::ScrollBar hbar { false };

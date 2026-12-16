@@ -193,7 +193,14 @@ public:
             }
             keyData = (keyed() && b.getNumChannels() > 2 && getSidechainSourceID().isValid()) ? b.getReadPointer (2, start + pos) : nullptr;
             juce::dsp::AudioBlock<float> block (b.getArrayOfWritePointers(), (size_t) chans, (size_t) (start + pos), (size_t) len);
+            const double msIn = meanSquare (b, chans, start + pos, len);
             process (block);
+            {   // what goes in and comes out (before MIX), for the chain panel: about 300 ms of memory
+                const double msOut = meanSquare (b, chans, start + pos, len);
+                const float k = (float) (1.0 - std::exp (-len / (0.3 * sampleRate)));
+                levelIn.store (levelIn.load (std::memory_order_relaxed) + k * ((float) msIn - levelIn.load (std::memory_order_relaxed)), std::memory_order_relaxed);
+                levelOut.store (levelOut.load (std::memory_order_relaxed) + k * ((float) msOut - levelOut.load (std::memory_order_relaxed)), std::memory_order_relaxed);
+            }
             mixSmoothed.setTargetValue (get (indexOf ("mix")));
             const int lat = latencySamples();
             for (int i = 0; i < len; ++i)
@@ -218,6 +225,10 @@ public:
         te::sanitiseValues (b, start, n, 4.0f);
     }
 
+    /** The level going in and coming out of the effect (before MIX), dBFS RMS over about 300 ms; -100 when silent. */
+    float inDb() const  { return 10.0f * std::log10 (levelIn.load (std::memory_order_relaxed) + 1.0e-10f); }
+    float outDb() const { return 10.0f * std::log10 (levelOut.load (std::memory_order_relaxed) + 1.0e-10f); }
+
     void restorePluginStateFromValueTree (const juce::ValueTree& v) override
     {
         for (auto& d : paramDefs)
@@ -227,6 +238,13 @@ public:
     }
 
 protected:
+    std::atomic<float> levelIn { 0.0f }, levelOut { 0.0f };
+    static double meanSquare (const juce::AudioBuffer<float>& b, int chans, int start, int len)
+    {
+        double sum = 0;
+        for (int c = 0; c < chans; ++c) { auto* d = b.getReadPointer (c, start); for (int i = 0; i < len; ++i) sum += (double) d[i] * d[i]; }
+        return sum / juce::jmax (1, chans * len);
+    }
     virtual void prepare (const juce::dsp::ProcessSpec&) = 0;
     virtual void process (juce::dsp::AudioBlock<float>&) = 0;
     virtual void resetState() {}
@@ -816,13 +834,21 @@ class DeadAirEffect : public CDEffect
 {
 public:
     explicit DeadAirEffect (te::PluginCreationInfo i) : CDEffect (i, {
-        { "release", "Release (Natural to Tight)", 0, 1, 0.35f, "%" },
+        { "release", "Release", 0, 1, 0.35f, "%" },   // 0 natural (gentle tails), 1 tight
         { "hear_removed", "Hear removed", 0, 1, 0, "Off|On" } }, 1.0f) {}
     CDD_EFFECT (DeadAirEffect, "cdDeadAir", "Dead Air", "deadair")
     int latencySamples() const override { return lat; }
     /** What it has learned about the noise (dBFS), and whether it knows it yet. */
     float noiseFloorDb() const { return engine.tele.floorDb.load(); }
     bool knowsTheNoise() const { return engine.isLearned(); }
+    /** 0 listening, 1 playing, 2 letting go, 3 shut (dead air). */
+    int gateState() const { return engine.tele.state.load(); }
+    /** Its view of the sound for the panel: what comes in, what gets through and the learned noise, per FFT bin (dB). */
+    int bins() const { return engine.tele.numBins.load(); }
+    float binHz() const { return engine.tele.binHz.load(); }
+    float inBinDb (int b) const { return engine.tele.inSpec[b].load(); }
+    float outBinDb (int b) const { return engine.tele.outSpec[b].load(); }
+    float noiseBinDb (int b) const { return engine.tele.noiseSpec[b].load(); }
     /** How far it turned the sound down at most since the last call (dB, 0 = untouched). */
     float takeCutDb() { return cutDb.exchange (0.0f); }
 

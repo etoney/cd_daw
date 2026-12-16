@@ -1268,6 +1268,39 @@ int main (int argc, char** argv)
             snapshot (v, shots.getChildFile ("suggestions.png"));
             v.getSide().show (false);
         }
+        {   // the chain panel: folded cards with a live reading, open cards with a picture, ring knobs and buttons for choices
+            auto& cp = v.getSide().getChain();
+            auto* vox = s.tracks()[4];
+            auto* lev = cdd::Session::addEffect (*vox, "leveler", 1);
+            for (auto* fx : cdd::Session::chain (*vox))
+                if (juce::String (fx->kind()) == "eq" || juce::String (fx->kind()) == "leveler") cdd::EffectCard::openIds().insert (fx->itemID.toString());
+            v.selectTrack (vox);
+            v.getSide().show (false);
+            cp.refresh();
+            pump (300);
+            snapshot (v, shots.getChildFile ("chain.png"));
+            check (cp.numCards() == 4 && cp.card (0)->isOpen() && cp.card (1)->isOpen() && ! cp.card (2)->isOpen(),
+                   "the chain panel: each effect a card, the ones you opened open, the rest folded to one line");
+            const int folded = cp.card (2)->getHeight();
+            cp.card (2)->setOpen (true);
+            check (cp.card (2)->getHeight() > folded + 60, "a folded card opens to its picture and knobs (" + juce::String (folded) + " -> " + juce::String (cp.card (2)->getHeight()) + " px)");
+            cp.card (2)->setOpen (false);
+            auto* gtr = s.tracks()[5];
+            auto* da = cdd::Session::addEffect (*gtr, "deadair");
+            auto* dl = cdd::Session::addEffect (*gtr, "delay");
+            dl->set (dl->indexOf ("mode"), 1.0f); dl->set (dl->indexOf ("sync"), 6.0f);
+            cdd::EffectCard::openIds().insert (da->itemID.toString());
+            cdd::EffectCard::openIds().insert (dl->itemID.toString());
+            v.selectTrack (gtr);
+            cp.refresh();
+            pump (300);
+            snapshot (v, shots.getChildFile ("chain_guitar.png"));
+            check (cp.numCards() == 2 && cp.card (1)->isOpen(), "Dead Air and the delay as cards");
+            cdd::Session::removeEffect (*da); cdd::Session::removeEffect (*dl); cdd::Session::removeEffect (*lev);
+            cdd::EffectCard::openIds().clear();
+            v.selectTrack (vox);
+            cp.refresh();
+        }
         v.showActivity ("move-clip", true);
         for (int i = 0; i < 100 && ! te::SmartThumbnail::areThumbnailsFullyLoaded (engine); ++i) pump (50);
         pump (300);
