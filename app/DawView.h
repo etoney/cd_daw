@@ -1693,20 +1693,12 @@ public:
             g.drawImage (logoC, cBox.withSizeKeepingCentre (cw * swell, ch * swell), juce::RectanglePlacement::centred);
             const float aspect = (float) logoWord.getWidth() / (float) logoWord.getHeight();
             const float wh = juce::jmin (ch * 0.32f, (lr.getRight() - cBox.getRight() - 14.0f) / aspect), ww = wh * aspect;
-            auto words = juce::Rectangle<float> (cBox.getRight() + 14.0f, cBox.getCentreY() - wh * 1.45f, juce::jmin (ww, lr.getRight() - cBox.getRight() - 14.0f), wh);
+            auto words = juce::Rectangle<float> (cBox.getRight() + 14.0f, cBox.getCentreY() - wh * 0.85f, juce::jmin (ww, lr.getRight() - cBox.getRight() - 14.0f), wh);
             g.drawImage (logoWord, words, juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
             g.setFont (neo::caps (juce::jmin (9.5f, ww / 21.0f))); g.setColour (updateLamp.isVisible() ? juce::Colours::transparentBlack : neo::textFaint);
             g.drawText ("BY CASTLE DANGER MUSIC COMPANY", juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 9, lr.getRight() - words.getX(), 14).toNearestInt(),
                         juce::Justification::topLeft, true);
             byline = juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 7, juce::jmin (170.0f, lr.getRight() - words.getX()), 18).toNearestInt();
-            // the song you're working on, under it
-            if (! session.tracks().isEmpty() || session.file() != juce::File())
-            {
-                auto song = juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 27, lr.getRight() - words.getX(), 18);
-                g.setColour (neo::red.withAlpha (0.5f)); g.fillRect (song.withWidth (2.0f).reduced (0, 2));
-                g.setFont (neo::caps (13.0f)); g.setColour (neo::text);
-                g.drawFittedText (sessionName(), song.withTrimmedLeft (9).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
-            }
         }
 
         // the clock: time, then bar, beat and tempo
