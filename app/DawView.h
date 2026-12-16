@@ -1517,6 +1517,8 @@ public:
         for (auto* b : std::initializer_list<juce::Button*> { &audioBtn, &toStartBtn, &stopBtn, &playBtn, &loopBtn, &snapBtn, &addBtn, &undoBtn, &redoBtn })
             addAndMakeVisible (*b);
         logo = juce::ImageCache::getFromMemory (CrucibleAssets::cruciblelogo_png, CrucibleAssets::cruciblelogo_pngSize);
+        logoC = juce::ImageCache::getFromMemory (CrucibleAssets::cruciblec_png, CrucibleAssets::cruciblec_pngSize);
+        logoWord = juce::ImageCache::getFromMemory (CrucibleAssets::crucibleword_png, CrucibleAssets::crucibleword_pngSize);
         stopBtn.onClick = [this] { startedByHold = false; session.transport().stop (false, false); repaintAll(); };
         undoBtn.onClick = [this] { session.undo(); needsRefresh = true; updateUndo(); };
         redoBtn.onClick = [this] { session.redo(); needsRefresh = true; updateUndo(); };
@@ -1633,21 +1635,44 @@ public:
     void paint (juce::Graphics& g) override
     {
         neo::fillBackground (g, getLocalBounds().toFloat());
-        auto top = getLocalBounds().removeFromTop (headerH).toFloat();
+        auto top = getLocalBounds().removeFromTop (headerH).withTrimmedLeft (logoColW).toFloat();
         g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1c1c1f), 0, 0, juce::Colour (0xff0e0e10), 0, top.getBottom(), false));
         g.fillRect (top);
-        g.setColour (juce::Colours::black); g.drawHorizontalLine (headerH - 1, 0, (float) getWidth());
+        g.setColour (juce::Colours::black); g.drawHorizontalLine (headerH - 1, (float) logoColW, (float) getWidth());
         g.setColour (juce::Colours::white.withAlpha (0.04f)); g.drawHorizontalLine (0, 0, (float) getWidth());
 
-        // the logo, and who made it (click: the Projects screen)
-        if (logo.isValid())
+        // the logo, across both rows of the header, and who made it (click: the Projects screen). The C swells
+        // and glows with the low end of what you hear.
+        {
+            auto col = juce::Rectangle<float> (0, 0, (float) logoColW, (float) (headerH + StageBar::height));
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1c1c1f), 0, 0, juce::Colour (0xff0e0e10), 0, col.getBottom(), false));
+            g.fillRect (col);
+            g.setColour (juce::Colours::black); g.drawVerticalLine (logoColW - 1, 0, col.getBottom());
+            g.drawHorizontalLine (headerH + StageBar::height - 1, 0, col.getRight());
+        }
+        if (logoC.isValid() && logoWord.isValid())
         {
             auto lr = logoArea.toFloat();
-            const float h = juce::jmin (34.0f, lr.getHeight() - 14.0f), w = h * (float) logo.getWidth() / (float) logo.getHeight();
+            const float ch = juce::jmin (70.0f, lr.getHeight() - 20.0f), cw = ch * (float) logoC.getWidth() / (float) logoC.getHeight();
+            auto cBox = juce::Rectangle<float> (lr.getX(), lr.getCentreY() - ch / 2, cw, ch);
+            const float swell = 1.0f + 0.08f * bassPump;
+            if (bassPump > 0.02f)
+            {   // the glow behind it
+                juce::ColourGradient glow (neo::red.withAlpha (0.45f * bassPump), cBox.getCentreX(), cBox.getCentreY(),
+                                           neo::red.withAlpha (0.0f), cBox.getCentreX() + ch * 0.75f, cBox.getCentreY(), true);
+                g.setGradientFill (glow);
+                g.fillEllipse (cBox.withSizeKeepingCentre (ch * 1.5f, ch * 1.5f));
+            }
             g.setOpacity (1.0f);
-            g.drawImage (logo, juce::Rectangle<float> (lr.getX(), lr.getY(), juce::jmin (w, lr.getWidth()), h), juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yTop);
-            g.setFont (neo::caps (7.5f)); g.setColour (updateLamp.isVisible() ? juce::Colours::transparentBlack : neo::textFaint);
-            g.drawText ("BY CASTLE DANGER MUSIC COMPANY", logoArea.withTrimmedTop ((int) h + 3).withTrimmedLeft (2), juce::Justification::topLeft, true);
+            g.drawImage (logoC, cBox.withSizeKeepingCentre (cw * swell, ch * swell), juce::RectanglePlacement::centred);
+            const float aspect = (float) logoWord.getWidth() / (float) logoWord.getHeight();
+            const float wh = juce::jmin (ch * 0.32f, (lr.getRight() - cBox.getRight() - 14.0f) / aspect), ww = wh * aspect;
+            auto words = juce::Rectangle<float> (cBox.getRight() + 14.0f, cBox.getCentreY() - wh * 0.85f, juce::jmin (ww, lr.getRight() - cBox.getRight() - 14.0f), wh);
+            g.drawImage (logoWord, words, juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
+            g.setFont (neo::caps (juce::jmin (9.5f, ww / 21.0f))); g.setColour (updateLamp.isVisible() ? juce::Colours::transparentBlack : neo::textFaint);
+            g.drawText ("BY CASTLE DANGER MUSIC COMPANY", juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 9, lr.getRight() - words.getX(), 14).toNearestInt(),
+                        juce::Justification::topLeft, true);
+            byline = juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 7, juce::jmin (170.0f, lr.getRight() - words.getX()), 18).toNearestInt();
         }
 
         // the clock: time, then bar, beat and tempo
@@ -1739,17 +1764,20 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        auto top = r.removeFromTop (headerH).reduced (14, 9);
-        stageBar.setBounds (r.removeFromTop (StageBar::height));
+        // the logo's column runs down both rows of the header; the transport row and the steps sit beside it
+        logoColW = getWidth() >= 1500 ? 340 : 300;
+        logoArea = juce::Rectangle<int> (0, 0, logoColW, headerH + StageBar::height).reduced (20, 8);
+        auto head = r.removeFromTop (headerH + StageBar::height);
+        head.removeFromLeft (logoColW);
+        auto top = head.removeFromTop (headerH).reduced (14, 9);
+        stageBar.setBounds (head);
         working.setBounds (getLocalBounds());
         const int cy = top.getCentreY();
         auto centred = [cy] (juce::Rectangle<int> a, int h) { return a.withHeight (h).withY (cy - h / 2); };
 
-        logoArea = top.removeFromLeft (juce::jmin (200, juce::jmax (120, top.getWidth() - 1230)));
-        top.removeFromLeft (8);
         undoBtn.setBounds (centred (top.removeFromLeft (36), 32)); top.removeFromLeft (4);
         redoBtn.setBounds (centred (top.removeFromLeft (36), 32)); top.removeFromLeft (10);
-        updateLamp.setBounds (logoArea.getX(), logoArea.getY() + 35, juce::jmin (logoArea.getWidth(), 150), 16);   // over the byline
+        updateLamp.setBounds (byline.isEmpty() ? juce::Rectangle<int> (logoArea.getX() + 90, logoArea.getCentreY() + 6, 160, 16) : byline);   // over the byline
         top.removeFromLeft (12);
         aiArea = centred (top.removeFromRight (148), 50);
         top.removeFromRight (10);
@@ -1786,12 +1814,11 @@ public:
             side.setBounds (r.removeFromRight (SidePanel::width));
             meters.setBounds (r.removeFromBottom (MeterBar::height));
         }
-        {   // the footer's right end: snap, zoom, audio
+        {   // the footer's right end: zoom (snap and the audio settings are in the Transport menu)
             auto f = meters.getBounds().reduced (12, 11);
-            audioBtn.setBounds (f.removeFromRight (66)); f.removeFromRight (8);
-            zoom.setBounds (f.removeFromRight (96)); f.removeFromRight (8);
-            snapBtn.setBounds (f.removeFromRight (58));
-            meters.reserveRight = 66 + 8 + 96 + 8 + 58 + 24;
+            zoom.setBounds (f.removeFromRight (96));
+            snapBtn.setVisible (false); audioBtn.setVisible (false);
+            meters.reserveRight = 96 + 24;
         }
         hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
         refLane.setBounds (r.removeFromBottom (ReferenceLane::height));
@@ -2085,6 +2112,7 @@ private:
         if (playBtn.lit != playing) { playBtn.lit = playing; playBtn.repaint(); }
         if (loopBtn.lit != session.looping()) { loopBtn.lit = session.looping(); loopBtn.repaint(); area.getLanes().repaint(); ruler.repaint(); }
         if (! meterArea.isEmpty()) repaint (meterArea);
+        pumpTick (playing);
         tempoKeyTick();
         if (session.transport().isPlaying())
         {   // keep the playhead in view
@@ -2097,6 +2125,29 @@ private:
         area.getLanes().repaint();
     }
     void scrollBarMoved (juce::ScrollBar*, double newStart) override { setStart (newStart); }
+    /** The C follows the low end (under about 150 Hz) of what you hear: up at once on a hit, back over about 0.2 s.
+        Still when stopped. */
+    void pumpTick (bool playing)
+    {
+        float target = 0.0f;
+        if (playing)
+        {
+            auto& out = refPlayer.output();
+            const int pos = out.scopePos.load(), n = 1024;
+            const double sr = out.getRate() > 0 ? out.getRate() : 44100.0, k = 1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * 150.0 / sr);
+            double lp = 0, sum = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                lp += k * ((double) out.scope[(size_t) ((pos - n + i + CompareOutput::scopeSize) % CompareOutput::scopeSize)] - lp);
+                if (i >= n / 2) sum += lp * lp;
+            }
+            const double db = 10.0 * std::log10 (sum / (n / 2) + 1e-12);
+            target = (float) juce::jlimit (0.0, 1.0, (db + 30.0) / 22.0);   // -30 dBFS of low end: still; -8: full swell
+        }
+        const float was = bassPump;
+        bassPump = target > bassPump ? target : bassPump + (target - bassPump) * 0.18f;
+        if (std::abs (bassPump - was) > 0.003f) repaint (0, 0, logoColW, headerH + StageBar::height);
+    }
 
     int lanesWidth() const { return juce::jmax (1, viewport.getWidth() - TracksArea::headerW - viewport.getScrollBarThickness()); }
     void setZoom (double pps, int anchorX)
@@ -3105,9 +3156,11 @@ private:
     }
     IconButton toStartBtn { "Back to the start", IconButton::toStart }, stopBtn { "Stop", IconButton::stop },
                playBtn { "Play", IconButton::play }, loopBtn { "Loop", IconButton::loop };
-    juce::Image logo;
+    juce::Image logo, logoC, logoWord;
+    float bassPump = 0.0f;   // the C's swell with the low end of what you hear (0..1)
     UpdateLamp updateLamp;
-    juce::Rectangle<int> clockArea, aiArea, logoArea, sigArea, tempoArea, keyArea, meterArea, hoverArea;
+    juce::Rectangle<int> clockArea, aiArea, logoArea, sigArea, tempoArea, keyArea, meterArea, hoverArea, byline;
+    int logoColW = 300;
     std::unique_ptr<TempoKeyJob> tkJob;
     juce::String tkSignature;
     int tkTick = 0;

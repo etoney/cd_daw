@@ -54,7 +54,8 @@ public:
     StageBar (Session& s, AutoMix& a) : session (s), autoMix (a)
     {
         for (auto* b : { &mixBtn, &turnTab, &refineBtn, &masterBtn }) addAndMakeVisible (*b);
-        for (auto* b : { &reviewBtn, &reportBtn, &versionsBtn, &saveBtn, &exportBtn }) addAndMakeVisible (*b);
+        addAndMakeVisible (saveBtn);   // review, report, versions and export are in the Mix and File menus
+        for (auto* b : { &reviewBtn, &reportBtn, &versionsBtn, &exportBtn }) addChildComponent (*b);
         saveBtn.setTooltip ("Save the session (Cmd/Ctrl+S). A new session asks where.");
         saveBtn.onClick = [this] { if (onSave) onSave(); };
         reviewBtn.setTooltip ("Ask Claude to review the mix (before MIX: the setup; after MIX: what stands out against the reference; "
@@ -179,11 +180,7 @@ public:
         r.removeFromLeft (6);
         lazyBtn.setBounds (r.removeFromLeft (60));
         r.removeFromLeft (12);
-        exportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
-        saveBtn.setBounds (r.removeFromRight (64)); r.removeFromRight (6);
-        versionsBtn.setBounds (r.removeFromRight (86)); r.removeFromRight (6);
-        reportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
-        reviewBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (12);
+        saveBtn.setBounds (r.removeFromRight (64)); r.removeFromRight (12);
         statusArea = r;
     }
 
