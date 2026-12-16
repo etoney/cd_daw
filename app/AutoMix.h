@@ -14,6 +14,7 @@
 #include <map>
 #include <regex>
 #include <deque>
+#include <set>
 
 namespace cdd
 {
@@ -155,6 +156,24 @@ public:
 private:
     //==============================================================================
     struct Base { const char* kind; juce::var settings; double mix; };
+    /** What each folder's own chain (its bus) starts with. The tracks are summed into it, then its level. */
+    static const std::map<juce::String, std::vector<Base>>& busBase()
+    {
+        static const std::map<juce::String, std::vector<Base>> m {
+            // the kit hits as one; half dry, half glued (parallel compression)
+            { "Drums", { { "dominatrix", obj ({ { "discipline", 0.5 }, { "saturation", 0.2 }, { "type", 0 }, { "analog", 0.2 }, { "ceiling", 2 } }), 0.5 } } },
+            // the wall of guitars sits as one; a little low-mid mud out of the sum
+            { "Rhythm Guitars", { { "dominatrix", obj ({ { "discipline", 0.25 }, { "saturation", 0.1 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }), 1.0 },
+                                  { "eq", obj ({ { "highpass_hz", 80 }, { "mid3_hz", 350 }, { "mid3_db", -1.5 }, { "mid3_q", 1.0 } }), 1.0 } } },
+            // one space and one echo for the lead vocals
+            { "Lead Vocals", { { "reverb", obj ({ { "space", 5 }, { "size", 0.45 }, { "predelay_ms", 30 }, { "lowcut_hz", 250 } }), 0.14 },
+                               { "delay", obj ({ { "mode", 1 }, { "sync", 6 }, { "time_ms", 375 }, { "feedback", 0.2 }, { "tone_hz", 4000 } }), 0.08 } } },
+            // the backing vocals glued, de-essed together, and set back a little further than the lead
+            { "Backing Vocals", { { "dominatrix", obj ({ { "discipline", 0.3 }, { "saturation", 0.1 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }), 1.0 },
+                                  { "de-esser", obj ({ { "freq_hz", 6000 }, { "amount_db", 6 }, { "threshold_db", -14 } }), 1.0 },
+                                  { "reverb", obj ({ { "space", 3 }, { "size", 0.6 }, { "predelay_ms", 15 }, { "lowcut_hz", 300 } }), 0.22 } } } };
+        return m;
+    }
     static const std::map<juce::String, std::vector<Base>>& roleBase()
     {
         static const std::map<juce::String, std::vector<Base>> m {
@@ -162,13 +181,11 @@ private:
                               { "leveler", obj ({ { "sections", 1 }, { "range_db", 6 }, { "speed", 0.5 }, { "gate_db", -50 } }), 1.0 },
                               { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
                               { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 6 }, { "threshold_db", -10 } }), 1.0 },
-                              { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 800 }, { "high_hz", 6000 } }), 1.0 },
-                              { "reverb", obj ({ { "space", 5 }, { "size", 0.45 }, { "predelay_ms", 30 }, { "lowcut_hz", 250 } }), 0.12 } } },
+                              { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 800 }, { "high_hz", 6000 } }), 1.0 } } },   // its reverb and echo: the Lead Vocals bus
             { "Backing Vocal", { { "eq", obj ({ { "highpass_hz", 120 } }), 1.0 },
                                  { "leveler", obj ({ { "sections", 1 }, { "range_db", 3 }, { "speed", 0.4 }, { "gate_db", -50 } }), 1.0 },
                                  { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 4 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
-                                 { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 8 }, { "threshold_db", -12 } }), 1.0 },
-                                 { "reverb", obj ({ { "space", 3 }, { "size", 0.55 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.18 } } },
+                                 { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 8 }, { "threshold_db", -12 } }), 1.0 } } },   // reverb: the Backing Vocals bus
             { "Lead Guitar", { { "deadair", obj ({ { "release", 0.25 } }), 1.0 },
                                { "eq", obj ({ { "highpass_hz", 90 }, { "lowpass_hz", 12000 } }), 1.0 },
                                { "leveler", obj ({ { "sections", 1 }, { "range_db", 5 }, { "speed", 0.3 }, { "gate_db", -45 } }), 1.0 },
@@ -330,7 +347,8 @@ private:
         bool any() const { return fader || pan || mute || ! fx.isEmpty() || ! removed.isEmpty(); }
     };
     static inline const juce::Identifier stageId { "cdStage" }, snapId { "cdAutoSnapshot" }, locksId { "cdAutoLocks" },
-                                         pushId { "cdDynPush" }, clipPushId { "cdClipPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" };
+                                         pushId { "cdDynPush" }, clipPushId { "cdClipPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" },
+                                         cleanedId { "cdCleaned" };
 
     Session& session;
     DawControl& control;
@@ -563,6 +581,8 @@ private:
                 root->setProperty (t["id"].toString(), obj ({ { "volume", t["volume_db"] }, { "pan", t["pan"] }, { "mute", t["mute"] },
                                                               { "fx", fxMap (t["chain"]) } }));
         root->setProperty ("master", obj ({ { "fx", fxMap (s["master"]["chain"]) } }));
+        if (auto* f = s["folders"].getArray())   // the folders' own chains (buses), by the folder's id
+            for (auto& x : *f) root->setProperty (x["id"].toString(), obj ({ { "fx", fxMap (x["chain"]) } }));
         auto* folders = new juce::DynamicObject();
         if (auto* f = s["folders"].getArray())
             for (auto& x : *f) folders->setProperty (x["name"].toString(), juce::String ((double) x["volume_db"], 2) + "|" + (((bool) x["mute"]) ? "1" : "0"));
@@ -649,6 +669,10 @@ private:
                 diffFx (id, was["fx"], t["chain"], who);
             }
         diffFx ("master", snap["master"]["fx"], s["master"]["chain"], "the master");
+        if (auto* f = s["folders"].getArray())
+            for (auto& x : *f)
+                if (auto was = snap[juce::Identifier (x["id"].toString())]; was.isObject())
+                    diffFx (x["id"].toString(), was["fx"], x["chain"], "the " + x["name"].toString() + " folder");
         // a folder's level (or mute) the user moved: its tracks' faders are kept, so the passes don't undo it
         if (auto* f = s["folders"].getArray())
             for (auto& x : *f)
@@ -744,6 +768,40 @@ private:
             }
         if (dis > 0) summary.add ("Muted " + juce::String (dis) + " DI track" + (dis == 1 ? "" : "s") + " (they aren't part of the mix).");
         applyAll (steps); steps.clear();
+
+        if (! refine)
+        {
+            // silence before and after the song: room for the first hit, and for the last chord and echoes to fade away
+            if (session.leadIn() < 0.05)
+            {
+                say ("Adding a lead-in");
+                control.run ("song", obj ({ { "lead_in", 0.5 }, { "reason", "The stems start right at 0:00: half a second of silence before "
+                                                                              "the song, so its first hit isn't cut and nothing starts the instant you press play" } }));
+                summary.add ("Added a 0.5 s lead-in (the stems started right at 0:00).");
+            }
+            if (session.songTail() < 0.05)
+                control.run ("song", obj ({ { "tail", 2.0 }, { "reason", "Two seconds of silence after the song, so its last chord and echoes fade away" } }));
+            if (! (bool) session.edit().state[cleanedId])
+            {
+                say ("Checking the stems are in time with the drums");
+                try
+                {
+                    auto r = control.run ("sync", {});
+                    int moved = 0;
+                    if (auto* ts = r["result"]["tracks"].getArray()) for (auto& t : *ts) if ((double) t["moved_ms"] != 0.0) ++moved;
+                    if (moved > 0) summary.add ("Moved " + juce::String (moved) + " stem" + (moved == 1 ? "" : "s") + " back in time with the drums (each came out a little late or early).");
+                }
+                catch (const std::exception&) {}   // no drums: nothing to line up to
+                say ("Cleaning up bleed and noise between parts");
+                auto r = control.run ("clean-up", {});
+                double secs = 0; int n = 0;
+                if (auto* ts = r["result"]["tracks"].getArray())
+                    for (auto& t : *ts) if ((double) t.getProperty ("silenced_seconds", 0.0) > 0) { ++n; secs += (double) t["silenced_seconds"]; }
+                if (n > 0) summary.add ("Cleaned up " + juce::String (n) + " track" + (n == 1 ? "" : "s") + ": " + juce::String (secs, 0)
+                                        + " s of bleed and noise silenced between parts (breaths lowered, not cut).");
+                session.edit().state.setProperty (cleanedId, true, nullptr);
+            }
+        }
         s = control.run ("session", {});
         auto heard = heardTracks (s);
 
@@ -829,8 +887,38 @@ private:
                                   { "reason", t["name"].toString() + "'s low end dips on each " + kick["name"].toString() + " hit, so the kick punches through" } }));
         }
         if (! steps.isEmpty()) say ("Building the chains");
-        applyAll (steps);
+        applyAll (steps); steps.clear();
         if (added > 0) summary.add ("Built starting chains (" + juce::String (added) + " effects) for what's on each track.");
+
+        // the folders as buses: each family summed through its own chain
+        if (session.folders().isEmpty()) control.run ("folders", obj ({ { "action", "group" } }));
+        s = control.run ("session", {});
+        int busFx = 0;
+        if (auto* fs = s["folders"].getArray())
+            for (auto& f : *fs)
+            {
+                auto it = busBase().find (f["name"].toString());
+                if (it == busBase().end()) continue;
+                const auto fid = f["id"].toString();
+                for (auto& b : it->second)
+                {
+                    if (! fxOf (f, b.kind).isVoid() || removedByUser (fid, b.kind)) continue;
+                    if (juce::String (b.kind) == "reverb" || juce::String (b.kind) == "delay")   // one shared space: the tracks' own go
+                        if (auto* ts = s["tracks"].getArray())
+                            for (auto& t : *ts)
+                                if (t["folder"].toString() == f["name"].toString())
+                                    if (auto e = fxOf (t, b.kind); ! e.isVoid() && ! fxLocked (t["id"].toString(), e))
+                                        steps.add (obj ({ { "command", "remove-effect" }, { "track", t["id"] }, { "effect", e["id"] },
+                                                          { "reason", t["name"].toString() + "'s own " + juce::String (b.kind) + " goes: the "
+                                                                      + f["name"].toString() + " folder has one shared " + juce::String (b.kind) + " for all of them" } }));
+                    steps.add (obj ({ { "command", "add-effect" }, { "folder", f["name"] }, { "type", b.kind }, { "settings", b.settings.clone() }, { "mix", b.mix },
+                                      { "reason", "The " + f["name"].toString() + " folder is a bus: its tracks summed through a "
+                                                  + juce::String (b.kind) + " together, so they sit as one" } }));
+                    ++busFx;
+                }
+            }
+        if (! steps.isEmpty()) { say ("Building the folders' chains"); applyAll (steps); steps.clear(); }
+        if (busFx > 0) summary.add ("Built the folders' own chains (" + juce::String (busFx) + " effects): drum glue, guitar glue, one reverb and echo for the lead vocals, the backing vocals glued and set back.");
         fraction = 0.1;
         tasks.push_back ([this] { passStart (1); });
     }
@@ -908,7 +996,28 @@ private:
         {
             const auto id = t["id"].toString(), name = t["name"].toString();
             const int k = ++i;
-            tasks.push_back ([this, id, name, k, total, n]
+            // a track that hardly plays in the mix's loudest 30 seconds (a verse vocal, an intro part) is measured where it
+            // does play: its own busiest 30 seconds, so it's judged by its own sound and not by a few stray notes
+            juce::Range<double> win = window;
+            {
+                const auto& act = activityOf (t);
+                const int a0 = (int) (window.getStart() / 0.5), a1 = (int) (window.getEnd() / 0.5);
+                int inWin = 0, all = 0;
+                for (int b = 0; b < (int) act.size(); ++b) if (act[(size_t) b]) { ++all; if (b >= a0 && b < a1) ++inWin; }
+                if (all >= 10 && inWin < 0.4 * juce::jmin (all, a1 - a0))
+                {
+                    const int span = juce::jmax (1, a1 - a0);
+                    int best = -1, bestAt = 0, run = 0;
+                    for (int b = 0; b < (int) act.size(); ++b)
+                    {
+                        run += act[(size_t) b] ? 1 : 0;
+                        if (b >= span) run -= act[(size_t) (b - span)] ? 1 : 0;
+                        if (b >= span - 1 && run > best) { best = run; bestAt = b - span + 1; }
+                    }
+                    if (best > inWin) win = { bestAt * 0.5, (bestAt + span) * 0.5 };
+                }
+            }
+            tasks.push_back ([this, id, name, k, total, n, win]
             {
                 fraction = 0.1 + 0.8 * ((n - 1) + 0.9 * k / (double) juce::jmax (1, total)) / maxPasses;
                 say ("Pass " + juce::String (n) + ": listening to " + name + " (" + juce::String (k) + " of " + juce::String (total) + ")");
@@ -916,7 +1025,7 @@ private:
                 {
                     auto f = tmp.getChildFile ("track.wav");
                     SectionLevelsAside aside (session);
-                    if (session.renderTrack (*t, f, 32, window)) trackM[id] = analysis::measureFile (f);
+                    if (session.renderTrack (*t, f, 32, win)) trackM[id] = analysis::measureFile (f);
                 }
             });
         }
@@ -1146,11 +1255,58 @@ private:
                                    + (doubles > 0 ? " (" + juce::String (doubles) + " double" + (doubles == 1 ? "" : "s") + " found)" : juce::String()));
     }
 
+    /** The lead vocal lines and the harmonies, by listening rather than by name: of the vocals called "lead" (not
+        doubles), the one that sings most is a lead line, and so is each that sings at other times (a verse vocal, a
+        chorus vocal: each is the lead in its part). One that mostly sings while a lead line does is a harmony, and so
+        are its doubles: they're balanced like backing vocals, under the lead. */
+    std::set<juce::String> harmonyIds (const juce::var& heard)
+    {
+        std::set<juce::String> out;
+        std::vector<juce::var> mains;
+        for (auto& t : *heard.getArray())
+            if (t["role"].toString() == "Lead Vocal" && ! isDouble (t["name"].toString())) mains.push_back (t);
+        auto count = [this] (const juce::var& t) { int c = 0; for (auto a : activityOf (t)) c += a ? 1 : 0; return c; };
+        std::stable_sort (mains.begin(), mains.end(), [&] (const juce::var& a, const juce::var& b) { return count (a) > count (b); });
+        std::vector<bool> leadLines;
+        for (auto& m : mains)
+        {
+            const auto& act = activityOf (m);
+            int mine = 0, both = 0;
+            for (size_t k = 0; k < act.size(); ++k) if (act[k]) { ++mine; if (k < leadLines.size() && leadLines[k]) ++both; }
+            if (mine > 0 && both > 0.3 * mine) { out.insert (m["id"].toString()); continue; }
+            if (leadLines.size() < act.size()) leadLines.resize (act.size(), false);
+            for (size_t k = 0; k < act.size(); ++k) if (act[k]) leadLines[k] = true;
+        }
+        std::set<juce::String> harmonyBases;
+        for (auto& m : mains) if (out.count (m["id"].toString())) harmonyBases.insert (doubleBase (m["name"].toString()));
+        for (auto& t : *heard.getArray())
+            if (t["role"].toString() == "Lead Vocal" && isDouble (t["name"].toString()) && harmonyBases.count (doubleBase (t["name"].toString())))
+                out.insert (t["id"].toString());
+        return out;
+    }
+
     void plan (int n)
     {
         say ("Pass " + juce::String (n) + ": comparing with the reference");
         auto s = control.run ("session", {});
         auto heard = heardTracks (s);
+        {   // harmonies called "lead" are balanced as the backing vocals they are
+            const auto harm = harmonyIds (heard);
+            if (! harm.empty())
+            {
+                juce::Array<juce::var> list;
+                for (auto& t : *heard.getArray())
+                {
+                    if (! harm.count (t["id"].toString())) { list.add (t); continue; }
+                    auto c = t.clone();
+                    c.getDynamicObject()->setProperty ("role", "Backing Vocal");
+                    c.getDynamicObject()->setProperty ("harmony", true);
+                    list.add (c);
+                }
+                heard = list;
+                if (n == 1) summary.add ("Heard " + juce::String ((int) harm.size()) + " of the \"lead\" vocals as harmonies (they sing under a lead line): balanced like backing vocals.");
+            }
+        }
         juce::Array<juce::var> steps;
         juce::StringArray found;
 

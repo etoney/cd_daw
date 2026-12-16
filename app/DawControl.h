@@ -5,6 +5,7 @@
 #include "Session.h"
 #include "Analysis.h"
 #include "Targets.h"
+#include "Cleanup.h"
 
 namespace cdd
 {
@@ -34,7 +35,7 @@ public:
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
                  "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "export", "targets", "song",
-                 "folders", "set-folder", "sections", "notes", "review", "suggest" };
+                 "folders", "set-folder", "sections", "notes", "review", "suggest", "clean-up", "sync" };
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -131,6 +132,8 @@ public:
         if (command == "gain-stage") { auto g = gainStage (args); return obj ({ { "result", g }, { "session", describe() } }); }
         if (command == "headroom")   { auto h = headroom (args);  return obj ({ { "result", h }, { "session", describe() } }); }
         if (command == "align")      { auto h = align (args);     return obj ({ { "result", h }, { "session", describe() } }); }
+        if (command == "clean-up")   { auto h = cleanUp (args);   return obj ({ { "result", h }, { "session", describe() } }); }
+        if (command == "sync")       { auto h = syncStems (args); return obj ({ { "result", h }, { "session", describe() } }); }
         auto r = recorded (command, args, {});
         return obj ({ { "result", r }, { "session", describe() } });
     }
@@ -211,6 +214,113 @@ public:
         return obj ({ { "aligned", true }, { "track", t.getName() }, { "to", ref.getName() }, { "offset_ms", round3 (lagMs) },
                       { "delayed", delayMs >= 0.01 ? juce::var (early.getName()) : juce::var() }, { "polarity_flipped", flip ? juce::var (flipOn.getName()) : juce::var() },
                       { "correlation_before", round3 (corrNow) }, { "correlation_after", round3 (std::abs (corrBest)) } });
+    }
+
+    /** Clean-up: on the tracks given (default: every heard tom, vocal and bass track), finds where each has nothing of
+        its own and puts a Clean-up effect first in its chain that silences those stretches (short fades) and lowers
+        breaths. action: run (default), off (switch it off), remove. Already-cleaned tracks are read again on run. */
+    juce::var cleanUp (const juce::var& a)
+    {
+        const auto action = a.getProperty ("action", "run").toString();
+        juce::Array<te::AudioTrack*> which;
+        if (auto* arr = a.getProperty ("tracks", {}).getArray()) for (auto& v : *arr) which.add (&track (obj ({ { "track", v } })));
+        else if (a.hasProperty ("track")) which.add (&track (a));
+        else
+        {
+            const bool solo = session.anySolo();
+            for (auto* t : session.tracks()) if (Session::heard (*t, solo) && cleanup::ruleFor (Session::role (*t)) != nullptr) which.add (t);
+        }
+        juce::Array<juce::var> out;
+        for (auto* t : which)
+        {
+            auto* fx = dynamic_cast<CleanupEffect*> (Session::firstOfKind (*t, "cleanup"));
+            if (action == "off" || action == "remove")
+            {
+                if (fx == nullptr) continue;
+                if (action == "off") fx->setOn (false); else Session::removeEffect (*fx);
+                session.addChange (t->getName() + ": clean-up " + action, a.getProperty ("reason", "Asked for").toString(), {});
+                out.add (obj ({ { "track", t->getName() }, { "done", action } }));
+                continue;
+            }
+            if (action != "run") throw CommandError ("clean-up action is run, off or remove");
+            const auto* rule = cleanup::ruleFor (Session::role (*t));
+            if (rule == nullptr)
+            {
+                out.add (obj ({ { "track", t->getName() }, { "skipped", "clean-up is for toms, vocals and bass (overheads, room and cymbals keep their bleed; guitars have Dead Air)" } }));
+                continue;
+            }
+            const double rate = Session::stemRate (*t);
+            if (rate <= 0) continue;
+            auto mono = Session::stemMono (*t, 0.0, session.length().inSeconds(), rate);
+            auto quiet = cleanup::findQuiet (mono, rate, *rule);
+            if (quiet.empty())
+            {
+                if (fx != nullptr) fx->setQuiet ({});
+                out.add (obj ({ { "track", t->getName() }, { "silenced_seconds", 0 }, { "why", "nothing to clean: no stretches of only bleed or noise" } }));
+                continue;
+            }
+            if (fx == nullptr) fx = dynamic_cast<CleanupEffect*> (Session::addEffect (*t, "cleanup", 0));
+            if (fx == nullptr) continue;
+            fx->setQuiet (quiet);
+            fx->setOn (true);
+            const auto [secs, breaths] = fx->totals();
+            const auto what = t->getName() + ": clean-up, " + juce::String (secs, 1) + " s silenced"
+                              + (breaths > 0 ? ", " + juce::String (breaths) + " breaths lowered" : juce::String());
+            session.addChange (what, a.getProperty ("reason", "Silences the stretches where " + t->getName()
+                                                    + " has only bleed or noise (short fades, nothing deleted), so it doesn't muddy the mix").toString(), {});
+            out.add (obj ({ { "track", t->getName() }, { "silenced_seconds", round3 (secs) }, { "breaths_lowered", breaths },
+                            { "stretches", (int) quiet.size() } }));
+        }
+        return obj ({ { "tracks", out } });
+    }
+
+    /** Sync: a whole stem that came out a little late or early (up to max_ms, default 50) moved back in time against
+        the drums (the kick and snare, else the overheads). Only a lag that's the same all through the song counts: a
+        player's feel is left alone. Tracks default to every heard bass, guitar, keys and percussion track. */
+    juce::var syncStems (const juce::var& a)
+    {
+        const bool solo = session.anySolo();
+        juce::Array<te::AudioTrack*> refs;
+        for (auto* t : session.tracks()) if (Session::heard (*t, solo) && (Session::role (*t) == "Kick" || Session::role (*t) == "Snare")) refs.add (t);
+        if (refs.isEmpty()) for (auto* t : session.tracks()) if (Session::heard (*t, solo) && (Session::role (*t) == "Overheads" || Session::role (*t) == "Drums")) refs.add (t);
+        if (refs.isEmpty()) throw CommandError ("sync needs drums to line up to (a kick, snare, overheads or drums track)");
+        const double rate = Session::stemRate (*refs[0]), len = session.length().inSeconds();
+        std::vector<float> ref ((size_t) (len * rate), 0.0f);
+        for (auto* r : refs)
+        {
+            if (std::abs (Session::stemRate (*r) - rate) > 1.0) continue;
+            auto m = Session::stemMono (*r, 0.0, len, rate);
+            for (size_t i = 0; i < ref.size() && i < m.size(); ++i) ref[i] += m[i];
+        }
+        juce::Array<te::AudioTrack*> which;
+        if (auto* arr = a.getProperty ("tracks", {}).getArray()) for (auto& v : *arr) which.add (&track (obj ({ { "track", v } })));
+        else
+            for (auto* t : session.tracks())
+                if (Session::heard (*t, solo) && juce::StringArray { "Bass", "Rhythm Guitar", "Lead Guitar", "Acoustic Guitar", "Keys", "Piano",
+                                                                     "Synth", "Percussion" }.contains (Session::role (*t)))
+                    which.add (t);
+        const int maxMs = juce::jlimit (5, 100, (int) a.getProperty ("max_ms", 50));
+        juce::Array<juce::var> out;
+        for (auto* t : which)
+        {
+            if (std::abs (Session::stemRate (*t) - rate) > 1.0) continue;
+            auto lag = cleanup::stemLag (Session::stemMono (*t, 0.0, len, rate), ref, rate, maxMs);
+            if (lag.ms == 0.0) { out.add (obj ({ { "track", t->getName() }, { "moved_ms", 0 } })); continue; }
+            bool room = true;
+            for (auto* c : t->getClips()) room = room && c->getPosition().getStart().inSeconds() - lag.ms / 1000.0 >= 0.0;
+            if (! room)
+            {
+                out.add (obj ({ { "track", t->getName() }, { "moved_ms", 0 }, { "late_ms", lag.ms },
+                                { "why", "it starts at 0:00, so it can't move earlier: give the song a lead-in first (song lead_in)" } }));
+                continue;
+            }
+            const auto why = t->getName() + " came out " + juce::String (std::abs (lag.ms), 0) + " ms " + (lag.ms > 0 ? "late" : "early")
+                             + " against the drums, the same all through the song: moved back in time";
+            for (auto* c : t->getClips())
+                recorded ("nudge-clip", obj ({ { "clip", c->itemID.toString() }, { "ms", -lag.ms }, { "reason", why } }), {});
+            out.add (obj ({ { "track", t->getName() }, { "moved_ms", -lag.ms }, { "sure", round3 (lag.sure) } }));
+        }
+        return obj ({ { "tracks", out }, { "against", refs[0]->getName() } });
     }
 
     /** The end of a mix: the master level set so the mix's true peak lands at `peak_db` (default -6 dBFS),
@@ -378,6 +488,12 @@ public:
             auto* k = Session::keyOf (fx);
             r.getDynamicObject()->setProperty ("key", k ? juce::var (k->getName()) : juce::var());
         }
+        if (auto* cu = dynamic_cast<CleanupEffect*> (&fx))
+        {
+            const auto [secs, breaths] = cu->totals();
+            r.getDynamicObject()->setProperty ("silenced_seconds", round3 (secs));
+            r.getDynamicObject()->setProperty ("breaths_lowered", breaths);
+        }
         return r;
     }
     static juce::var describeChain (te::AudioTrack& t) { return describeChainOf (Session::chain (t)); }
@@ -434,13 +550,13 @@ private:
     juce::String summary (const juce::String& command, const juce::var& a)
     {
         juce::String who;
-        if (a.hasProperty ("track")) { try { who = track (a).getName(); } catch (...) { who = a["track"].toString(); } }
+        if (a.hasProperty ("track") || a.hasProperty ("folder")) { try { who = ownerName (a); } catch (...) { who = a["track"].toString(); } }
         juce::StringArray bits;
         if (auto* o = a.getDynamicObject())
             for (auto& nv : o->getProperties())
             {
                 const auto k = nv.name.toString();
-                if (k == "command" || k == "track" || k == "reason") continue;
+                if (k == "command" || k == "track" || k == "folder" || k == "reason") continue;
                 if (auto* so = nv.value.getDynamicObject())
                 {
                     for (auto& sv : so->getProperties()) bits.add (sv.name.toString() + " " + juce::JSON::toString (sv.value, true));
@@ -644,7 +760,9 @@ private:
         {
             const auto type = a.getProperty ("type", "").toString();
             const int pos = a.hasProperty ("position") ? (int) a["position"] - 1 : -1;
-            auto* fx = isMaster (a) ? session.addMasterEffect (type, pos) : Session::addEffect (track (a), type, pos);
+            auto* bus = busArg (a);
+            auto* fx = isMaster (a) ? session.addMasterEffect (type, pos) : bus != nullptr ? Session::addBusEffect (*bus, type, pos)
+                                                                        : Session::addEffect (track (a), type, pos);
             if (fx == nullptr)
             {
                 juce::StringArray kinds; for (auto& et : effectTypes()) kinds.add (et.kind);
@@ -663,7 +781,7 @@ private:
         {
             auto& fx = effect (a);
             const juce::String k (fx.kind());
-            const auto who = isMaster (a) ? juce::String ("master") : track (a).getName();
+            const auto who = ownerName (a);
             Session::removeEffect (fx);
             return obj ({ { "removed", k }, { "track", who } });
         }
@@ -769,7 +887,8 @@ private:
         const auto lp = session.loop();
         return obj ({ { "tempo", round3 (session.tempo()) }, { "time_signature", session.timeSig() }, { "key", session.key() },
                       { "set_by", session.tempoKeySource().isEmpty() ? juce::String ("not yet read") : session.tempoKeySource() == "user" ? juce::String ("user") : juce::String ("read from the stems") },
-                      { "loop", obj ({ { "on", session.looping() }, { "start", round3 (lp.first) }, { "end", round3 (lp.second) } }) } });
+                      { "loop", obj ({ { "on", session.looping() }, { "start", round3 (lp.first) }, { "end", round3 (lp.second) } }) },
+                      { "lead_in", round3 (session.leadIn()) }, { "tail", round3 (session.songTail()) } });
     }
     /** The song's tempo, time signature, key and loop: shows them, or sets any that are given. */
     /** Mastering targets: list (presets and custom, which are ticked for export, which is the main one MASTER aims at),
@@ -849,6 +968,23 @@ private:
             session.setKey (tempokey::keyName (t, m)); user = true;
         }
         if (user) session.setTempoKeySource ("user");
+        if (a.hasProperty ("lead_in") || a.hasProperty ("tail")) session.edit().getUndoManager().beginNewTransaction ("Lead-in and tail");
+        if (a.hasProperty ("lead_in"))
+        {
+            const double was = session.leadIn(), want = juce::jlimit (0.0, 30.0, (double) a["lead_in"]);
+            if (std::abs (want - was) >= 0.0005)
+            {
+                session.setLeadIn (want);
+                session.addChange ("Lead-in " + juce::String (was, 2) + " s -> " + juce::String (want, 2) + " s",
+                                   a.getProperty ("reason", "Silence before the song: every stem, section and marker moved together").toString(), {});
+            }
+        }
+        if (a.hasProperty ("tail"))
+        {
+            session.setSongTail ((double) a["tail"]);
+            session.addChange ("Tail " + juce::String (session.songTail(), 2) + " s",
+                               a.getProperty ("reason", "Silence after the song, so its last chord and echoes fade away").toString(), {});
+        }
         if (auto* lo = a.getProperty ("loop", {}).getDynamicObject())
         {
             auto lp = session.loop();
@@ -967,13 +1103,33 @@ private:
 
     /** "master" names the master's chain. */
     static bool isMaster (const juce::var& a) { return a.getProperty ("track", {}).toString().trim().equalsIgnoreCase ("master"); }
-    juce::Array<CDEffect*> chainFor (const juce::var& a) { return isMaster (a) ? session.masterChain() : Session::chain (track (a)); }
+    juce::Array<CDEffect*> chainFor (const juce::var& a)
+    {
+        if (isMaster (a)) return session.masterChain();
+        if (auto* f = busArg (a)) return Session::busChain (*f);
+        return Session::chain (track (a));
+    }
+    /** A folder's chain (its bus): folder = its name, or track = the folder's id (how a change is taken back). */
+    te::FolderTrack* busArg (const juce::var& a)
+    {
+        if (a.hasProperty ("folder") && ! a.hasProperty ("track")) return &folder (a);
+        const auto v = a.getProperty ("track", {}).toString().trim();
+        if (v.startsWithIgnoreCase ("folder:")) return &folder (obj ({ { "folder", v.fromFirstOccurrenceOf (":", false, false).trim() } }));
+        for (auto* f : session.folders()) if (f->itemID.toString() == v) return f;
+        return nullptr;
+    }
+    juce::String ownerName (const juce::var& a)
+    {
+        if (isMaster (a)) return "the master";
+        if (auto* f = busArg (a)) return "the " + f->getName() + " folder";
+        return track (a).getName();
+    }
     static juce::String ownerId (CDEffect& fx) { if (auto* t = fx.getOwnerTrack()) return t->itemID.toString(); return "master"; }
     /** An effect in a track's (or the master's) chain: its number (1 = first), its id, or its type if there's only one of it. */
     CDEffect& effect (const juce::var& a)
     {
         auto c = chainFor (a);
-        struct Owner { juce::String n; juce::String getName() const { return n; } } t { isMaster (a) ? juce::String ("the master") : track (a).getName() };
+        struct Owner { juce::String n; juce::String getName() const { return n; } } t { ownerName (a) };
         const auto v = a.getProperty ("effect", {});
         if (c.isEmpty()) throw CommandError ("'" + t.getName().toStdString() + "' has no effects");
         if (v.isInt() || v.isInt64() || v.isDouble())
@@ -1079,8 +1235,8 @@ private:
         {
             juce::Array<juce::var> names;
             for (auto* t : f->getAllSubTracks (false)) names.add (t->getName());
-            out.add (obj ({ { "name", f->getName() }, { "volume_db", round3 (Session::folderVolumeDb (*f)) }, { "mute", f->isMuted (false) },
-                            { "solo", f->isSolo (false) }, { "tracks", names } }));
+            out.add (obj ({ { "name", f->getName() }, { "id", f->itemID.toString() }, { "volume_db", round3 (Session::folderVolumeDb (*f)) }, { "mute", f->isMuted (false) },
+                            { "solo", f->isSolo (false) }, { "tracks", names }, { "chain", describeChainOf (Session::busChain (*f)) } }));
         }
         return out;
     }

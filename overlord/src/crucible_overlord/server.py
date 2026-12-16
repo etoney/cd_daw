@@ -72,7 +72,13 @@ everything is on the tracks. To mix toward a reference: daw_references (add the
 song), daw_fill_chains (plan; show it and ask; then apply), daw_render compare=true,
 and run daw_fill_chains again to refine. daw_versions keeps takes to compare.
 Crucible also mixes on its own (its MIX, REFINE and MASTER buttons; daw_stage presses
-them): MIX runs every step and pass with no approvals and ends at -6 dBFS (the drums panned from
+them): MIX runs every step and pass with no approvals and ends at -6 dBFS. It starts by giving the song a 0.5 s lead-in if
+the stems start right at 0:00 and a 2 s tail (daw_song), moving any whole stem that came out a little late or early back in
+time with the drums (daw_sync), and cleaning up toms, vocals and bass (daw_cleanup: a Clean-up effect first in the chain
+silences the stretches with only bleed or noise, with short fades, and lowers breaths). It groups the tracks into folders
+and gives each folder its own chain, a bus (folder in daw_edit's effect commands): Dominatrix glue on the drums (half dry:
+parallel) and on the rhythm guitars, one shared reverb and echo on the Lead Vocals folder (the vocal tracks have none of
+their own), and glue, a de-esser and a little more reverb on the Backing Vocals folder. (the drums panned from
 the drummer's seat, doubles found by listening and panned apart; compressors even out the
 loudness range, clippers on the drums and the mix bring the peaks in, so mastering has little to do); the user then
 makes their own changes; REFINE keeps those exactly as they are and fits the rest of the
@@ -183,7 +189,8 @@ def build_server():
         "each hit.\n"
         "de-esser settings: freq_hz, amount_db (most cut), threshold_db (sensitivity), release_ms, listen. "
         "resonance settings: depth_db, sensitivity_db, sharpness (Q), speed_ms, low_hz, high_hz.\n"
-        "track \"master\" in add-effect / set-effect / remove-effect / move-effect works on the master's chain.\n"
+        "track \"master\" in add-effect / set-effect / remove-effect / move-effect works on the master's chain; folder "
+        "(a folder's name, e.g. \"Drums\", instead of track) works on that folder's own chain: its bus, the folder's tracks summed through it.\n"
         "- set-master {volume_db | change_db}: the master level\n"
         "- headroom {peak_db (-6)}: renders the mix and sets the master level so its true peak lands there; the last step of a mix\n"
         "- align {track, to, max_ms (10)}: lines `track` up with `to` (same source, different mics): delay and polarity on a Phase effect\n"
@@ -253,6 +260,38 @@ def build_server():
     @_blocking
     def daw_fill_chains(reference_path: str | None = None, apply: bool = False) -> dict:
         return chainmatch.fill(lambda command, **args: _daw(command, timeout=600.0, **args), reference_path, apply)
+
+    @app.tool(description=(
+        "CDMC Crucible: the song's settings. Shows tempo, time_signature, key, loop, lead_in and tail; sets any given. "
+        "lead_in = seconds of silence before the song: every stem moves together, and the sections, markers, notes and "
+        "effects on part of a track move with them. tail = seconds of silence after the last note, so the last chord and "
+        "echoes fade away; renders and exports include it. Both show in CLAUDE'S CHANGES."))
+    @_blocking
+    def daw_song(tempo: float | None = None, time_signature: str | None = None, key: str | None = None,
+                 lead_in: Annotated[float | None, Field(ge=0, le=30)] = None, tail: Annotated[float | None, Field(ge=0, le=30)] = None,
+                 reason: str | None = None) -> dict:
+        return _daw("song", tempo=tempo, time_signature=time_signature, key=key, lead_in=lead_in, tail=tail, reason=reason)
+
+    @app.tool(description=(
+        "CDMC Crucible: clean-up. action=run (default) reads each track's stems and puts a Clean-up effect first in its chain "
+        "that silences the stretches where it has nothing of its own (bleed from other instruments, hum, headphone spill), "
+        "with short fades, and lowers breaths rather than cutting them. Nothing is deleted; the silenced parts show darker on "
+        "the clips. tracks default to every heard tom, vocal and bass track (overheads, room and cymbals keep their bleed; "
+        "guitars have Dead Air). action=off switches it off on the tracks given, remove takes it out. The Clean-up effect's "
+        "settings: breaths_db (how far breaths are lowered), fade_in_ms, fade_out_ms."))
+    @_blocking
+    def daw_cleanup(action: Literal["run", "off", "remove"] = "run", tracks: list[str] | None = None, reason: str | None = None) -> dict:
+        return _daw("clean-up", timeout=600.0, action=action, tracks=tracks, reason=reason)
+
+    @app.tool(description=(
+        "CDMC Crucible: sync. Checks each stem (default: every heard bass, guitar, keys and percussion track) against the "
+        "drums (kick and snare, else the overheads) and moves a whole stem that came out a little late or early (up to "
+        "max_ms, default 50) back in time. Only a lag that's the same all through the song counts: a player's feel is left "
+        "alone. Each move shows in CLAUDE'S CHANGES and can be taken back. A stem at 0:00 can't move earlier: give the song "
+        "a lead-in first (daw_song)."))
+    @_blocking
+    def daw_sync(tracks: list[str] | None = None, max_ms: Annotated[int, Field(ge=5, le=100)] = 50) -> dict:
+        return _daw("sync", timeout=600.0, tracks=tracks, max_ms=max_ms)
 
     @app.tool(description=(
         "CDMC Crucible's own mix engine, the buttons under its header. action mix: mutes DI tracks, lines up the drums, "

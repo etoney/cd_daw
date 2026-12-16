@@ -383,7 +383,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 24, "24 effect types to choose from (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 25, "25 effect types to choose from (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -2046,7 +2046,8 @@ int main (int argc, char** argv)
             double sum = 0; int n = 0;
             for (int i = 0; i < r.buf.getNumSamples(); ++i)
             {
-                if (std::fmod (i / r.sr, 2.5) > 1.9 || i / r.sr < 0.3) continue;
+                const double t = i / r.sr - s.leadIn();   // MIX put a lead-in before the song
+                if (t < 0.3 || std::fmod (t, 2.5) > 1.9) continue;
                 for (int c = 0; c < r.buf.getNumChannels(); ++c) { const double x = r.buf.getSample (c, i); sum += x * x; ++n; }
             }
             return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-12);
@@ -2057,6 +2058,257 @@ int main (int argc, char** argv)
         check (L - juce::jmax (b1, juce::jmax (b2, b3)) > 5.0, "the lead vocal sits on top: each backing vocal well under it (" + juce::String (L - juce::jmax (b1, juce::jmax (b2, b3)), 1) + " dB)");
         check (L - all > 2.5, "and the backing vocals all together still under the lead (" + juce::String (L - all, 1) + " dB)");
         check (L - D > 6.0, "the lead's double tucked under it (" + juce::String (L - D, 1) + " dB)");
+    }
+
+    if (only.isEmpty() || only == "harmonies")
+    {   // every vocal called "lead": the verse line and the chorus line each sit where a lead does; the harmony under them
+        auto enginePtr = cdd::makeEngine ("DawTestsHarmonies");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto hd = dir.getChildFile ("harmonies"); hd.createDirectory();
+        const double sr = 44100.0, len = 40.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (5);
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = hd.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto voice = [&] (double hz, double amp, double from, double to)
+        {
+            return [=] (double t)
+            {
+                if (t < from || t > to) return 0.0f;
+                const double phrase = std::fmod (t, 2.5) < 2.0 ? 1.0 : 0.0;
+                return (float) (amp * phrase * (std::sin (twoPi * hz * t) + 0.5 * std::sin (twoPi * 2 * hz * t) + 0.25 * std::sin (twoPi * 3 * hz * t)));
+            };
+        };
+        auto kick = write ("Kick.wav", [&] (double t) { const double x = std::fmod (t, 0.5); return (float) (0.8 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x)); });
+        auto snare = write ("Snare.wav", [&] (double t) { const double x = std::fmod (t + 0.25, 0.5); return (float) (0.5 * std::exp (-x / 0.05) * (rnd.nextFloat() * 2 - 1)); });
+        auto bass = write ("Bass.wav", [&] (double t) { return (float) (0.3 * (2 * std::fmod (t * 55, 1.0) - 1)); });
+        // the guitars play harder in the chorus (20-40 s): the mix's loudest 30 seconds are there
+        auto gtr = write ("Rhythm Gtr.wav", [&] (double t) { return (float) ((t < 20 ? 0.12 : 0.3) * std::tanh (4 * std::sin (twoPi * 110 * t))); });
+        auto verse = write ("Lead Vox 1.wav", voice (330, 0.10, 0.0, 20.0));       // the verse line, recorded quiet
+        auto chorus = write ("Lead Vox 2.wav", voice (392, 0.30, 20.0, 40.0));     // the chorus line, recorded hot
+        auto harm = write ("Lead Vox 3.wav", voice (494, 0.30, 20.0, 40.0));       // a harmony on the chorus, recorded hot
+        auto ref = write ("Reference.wav", [&] (double t)
+        {
+            const double x = std::fmod (t, 0.5);
+            return (float) std::tanh (2.0 * (0.6 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x) + 0.2 * (2 * std::fmod (t * 55, 1.0) - 1)
+                                             + 0.15 * std::tanh (4 * std::sin (twoPi * 110 * t)) + 0.3 * voice (330, 0.5, 0.0, 40.0) (t)));
+        });
+        s.addStems ({ kick, snare, bass, gtr, verse, chorus, harm });
+        s.addReference (ref);
+        auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
+        am.runNow ("mix");
+        bool said = false; for (auto& l : am.report()) said = said || l.contains ("as harmonies");
+        check (said, "MIX hears the third \"lead\" vocal as a harmony");
+        auto loud = [&] (const juce::String& name, double from, double to)
+        {
+            auto out = hd.getChildFile (name + " out.wav");
+            s.renderTrack (byName (name), out, 32, {}, false);
+            auto r = readWav (out);
+            double sum = 0; int n = 0;
+            for (int i = 0; i < r.buf.getNumSamples(); ++i)
+            {
+                const double t = i / r.sr - s.leadIn();
+                if (t < from || t > to || std::fmod (t, 2.5) > 1.9 || std::fmod (t, 2.5) < 0.2) continue;
+                for (int c = 0; c < r.buf.getNumChannels(); ++c) { const double x = r.buf.getSample (c, i); sum += x * x; ++n; }
+            }
+            return 10.0 * std::log10 (sum / juce::jmax (1, n) + 1e-12);
+        };
+        const double v = loud ("Lead Vox 1", 2.0, 18.0), c = loud ("Lead Vox 2", 22.0, 38.0), h = loud ("Lead Vox 3", 22.0, 38.0);
+        std::printf ("    verse lead %.1f, chorus lead %.1f, harmony %.1f\n", v, c, h);
+        check (std::abs (v - c) < 3.0, "the verse line and the chorus line each sit where a lead does (" + juce::String (v - c, 1) + " dB apart)");
+        check (c - h > 4.5, "the harmony sits under the chorus line (" + juce::String (c - h, 1) + " dB)");
+    }
+
+    if (only.isEmpty() || only == "cleanup")
+    {   // clean-up, sync, the lead-in and tail, and the folders as buses
+        auto enginePtr = cdd::makeEngine ("DawTestsCleanup");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto cd = dir.getChildFile ("cleanup"); cd.createDirectory();
+        const double sr = 44100.0, len = 12.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (7);
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = cd.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto kickAt = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.8 * std::exp (-x / 0.06) * std::sin (twoPi * 55 * x); };
+        auto snareAt = [&] (double t) { const double x = std::fmod (t + 0.25, 0.5); return 0.5 * std::exp (-x / 0.04) * std::sin (twoPi * 190 * x + 3 * std::sin (twoPi * 33 * x)); };
+        auto kick = write ("Kick.wav", [&] (double t) { return (float) kickAt (t); });
+        auto snare = write ("Snare.wav", [&] (double t) { return (float) snareAt (t); });
+        // a tom: hits at 2 s, 6 s and 10 s, the kit's bleed (30 dB down) everywhere else
+        auto tom = write ("Tom 1.wav", [&] (double t)
+        {
+            double hit = 0;
+            for (double at : { 2.0, 6.0, 10.0 }) if (t >= at) hit += 0.7 * std::exp (-(t - at) / 0.25) * std::sin (twoPi * 98 * (t - at));
+            return (float) (hit + 0.03 * (kickAt (t) + snareAt (t)));
+        });
+        // a bass 20 ms late: notes on every beat, all through the song
+        const double lateBy = 0.020;
+        auto bass = write ("Bass.wav", [&] (double t)
+        {
+            const double u = t - lateBy; if (u < 0) return 0.0f;
+            const double x = std::fmod (u, 0.5);
+            return (float) (0.4 * std::exp (-x / 0.2) * std::tanh (3 * std::sin (twoPi * 55 * u)));
+        });
+        // a vocal: sings 0-3 s, 4.5-7.5 s, 9-12 s; headphone spill between, and a breath before each line
+        auto vox = write ("Lead Vox.wav", [&] (double t)
+        {
+            const bool sings = (t < 3.0) || (t > 4.5 && t < 7.5) || t > 9.0;
+            const bool breath = (t > 4.1 && t < 4.4) || (t > 8.6 && t < 8.9);
+            double v = 0.02 * (kickAt (t) + snareAt (t)) * 0.3;
+            if (sings) v += 0.25 * (std::sin (twoPi * 220 * t) + 0.4 * std::sin (twoPi * 440 * t));
+            if (breath) v += 0.03 * (rnd.nextFloat() * 2 - 1);
+            return (float) v;
+        });
+        auto gtr = write ("Rhythm Gtr.wav", [&] (double t) { return (float) (0.3 * std::tanh (4 * std::sin (twoPi * 110 * t))); });
+        auto ref = write ("Reference.wav", [&] (double t)
+        {
+            return (float) std::tanh (1.5 * (kickAt (t) + 0.6 * snareAt (t) + 0.15 * std::tanh (4 * std::sin (twoPi * 110 * t))
+                                             + 0.2 * std::sin (twoPi * 220 * t)));
+        });
+        s.addStems ({ kick, snare, tom, bass, vox, gtr });
+        s.addReference (ref);
+        auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
+
+        // a section and a marker before anything moves
+        ai.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Verse" }, { "start", 1.0 }, { "end", 5.0 } }));
+        check (std::abs (s.leadIn()) < 1e-6, "the stems start at 0:00 (no lead-in yet)");
+        // lead-in: everything moves together; sync can't move a late stem before 0:00 until then
+        auto r = ai.run ("sync", {});
+        bool toldWhy = false;
+        if (auto* ts = r["result"]["tracks"].getArray()) for (auto& t : *ts) if (t["track"].toString() == "Bass" && t["why"].toString().contains ("lead-in")) toldWhy = true;
+        check (toldWhy, "sync: a stem that starts at 0:00 can't move earlier, and it says to add a lead-in");
+        ai.run ("song", cdd::obj ({ { "lead_in", 1.0 } }));
+        bool allMoved = true;
+        for (auto* t : s.tracks()) for (auto* c : t->getClips()) allMoved = allMoved && std::abs (c->getPosition().getStart().inSeconds() - 1.0) < 1e-4;
+        auto secs = s.sections();
+        check (allMoved && std::abs (s.leadIn() - 1.0) < 1e-4, "a 1 s lead-in: every stem moved together");
+        check (secs.size() == 1 && std::abs ((double) secs[0]["start"] - 2.0) < 1e-4 && std::abs ((double) secs[0]["end"] - 6.0) < 1e-4,
+               "the section moved with the song (2-6 s now)");
+        ai.run ("undo", {});
+        check (std::abs (s.leadIn()) < 1e-4 && std::abs ((double) s.sections()[0]["start"] - 1.0) < 1e-4, "undo takes the lead-in back, sections too");
+        ai.run ("song", cdd::obj ({ { "lead_in", 0.5 }, { "tail", 3.0 } }));
+        auto song = ai.run ("song", {});
+        check (std::abs ((double) song["lead_in"] - 0.5) < 1e-3 && std::abs ((double) song["tail"] - 3.0) < 1e-3, "song shows the lead-in and tail");
+
+        // sync: the late bass moves back 20 ms; the guitar (no onsets to speak of) is left alone
+        r = ai.run ("sync", {});
+        double moved = 0, gtrMoved = 0;
+        if (auto* ts = r["result"]["tracks"].getArray())
+            for (auto& t : *ts) { if (t["track"].toString() == "Bass") moved = t["moved_ms"]; if (t["track"].toString() == "Rhythm Gtr") gtrMoved = t["moved_ms"]; }
+        std::printf ("    sync: bass moved %.1f ms\n", moved);
+        check (std::abs (moved + 20.0) <= 2.0, "sync: the bass came out 20 ms late and moved back (" + juce::String (moved, 1) + " ms)");
+        check (gtrMoved == 0.0, "the guitar, with no clear lag, is left where it is");
+        r = ai.run ("sync", {});
+        double again = 0;
+        if (auto* ts = r["result"]["tracks"].getArray()) for (auto& t : *ts) if (t["track"].toString() == "Bass") again = t["moved_ms"];
+        check (again == 0.0, "run again, it's in time: nothing moves");
+
+        // clean-up: the tom's bleed between hits silenced, its hits kept; the vocal's spill silenced, its breaths lowered
+        r = ai.run ("clean-up", {});
+        auto* tomFx = dynamic_cast<cdd::CleanupEffect*> (cdd::Session::firstOfKind (byName ("Tom 1"), "cleanup"));
+        auto* voxFx = dynamic_cast<cdd::CleanupEffect*> (cdd::Session::firstOfKind (byName ("Lead Vox"), "cleanup"));
+        check (tomFx != nullptr && voxFx != nullptr && cdd::Session::chain (byName ("Tom 1"))[0] == tomFx, "clean-up: first in the tom's and the vocal's chains");
+        check (cdd::Session::firstOfKind (byName ("Kick"), "cleanup") == nullptr && cdd::Session::firstOfKind (byName ("Rhythm Gtr"), "cleanup") == nullptr,
+               "not on the kick or the guitar");
+        if (tomFx != nullptr && voxFx != nullptr)
+        {
+            const double lead = s.leadIn();
+            auto silent = [] (cdd::CleanupEffect& fx, double t) { for (auto& q : fx.quiet()) if (! q.breath && t > q.start + 0.05 && t < q.end - 0.05) return true; return false; };
+            auto breathAt = [] (cdd::CleanupEffect& fx, double t) { for (auto& q : fx.quiet()) if (q.breath && t >= q.start && t <= q.end) return true; return false; };
+            check (silent (*tomFx, lead + 4.0) && silent (*tomFx, lead + 8.5) && ! silent (*tomFx, lead + 2.05) && ! silent (*tomFx, lead + 6.2),
+                   "the tom: bleed between hits silenced, the hits and their ring kept");
+            check (silent (*voxFx, lead + 3.6) && ! silent (*voxFx, lead + 1.0) && ! silent (*voxFx, lead + 5.0), "the vocal: spill between lines silenced, the singing kept");
+            check (breathAt (*voxFx, lead + 4.25) || breathAt (*voxFx, lead + 8.75), "a breath before a line is lowered, not cut");
+            // heard: the tom renders silent between hits
+            auto out = cd.getChildFile ("tom out.wav");
+            s.renderTrack (byName ("Tom 1"), out, 32, {}, false);
+            auto w = readWav (out);
+            auto rms = [&] (double a, double b) { double sum = 0; int n = 0; for (int i = (int) (a * w.sr); i < (int) (b * w.sr) && i < w.buf.getNumSamples(); ++i) { sum += w.buf.getSample (0, i) * w.buf.getSample (0, i); ++n; } return 10 * std::log10 (sum / juce::jmax (1, n) + 1e-20); };
+            std::printf ("    tom: hit %.1f dB, between %.1f dB\n", rms (lead + 2.0, lead + 2.3), rms (lead + 3.5, lead + 5.5));
+            check (rms (lead + 2.0, lead + 2.3) - rms (lead + 3.5, lead + 5.5) > 60.0, "and you hear it: the tom silent between its hits");
+            // the lead-in moves what clean-up found
+            ai.run ("song", cdd::obj ({ { "lead_in", 1.5 } }));
+            check (silent (*tomFx, 1.5 + 4.0) && ! silent (*tomFx, 1.5 + 2.05), "a later lead-in: clean-up's stretches move with the song");
+            ai.run ("song", cdd::obj ({ { "lead_in", 0.5 } }));
+            auto sess = ai.run ("session", {});
+            bool told = false;
+            for (auto& t : *sess["tracks"].getArray()) if (t["name"].toString() == "Tom 1") told = (double) t["chain"][0]["silenced_seconds"] > 2.0;
+            check (told, "the session says how much each clean-up silences");
+        }
+
+        // the tail: a render goes on for it after the last note
+        auto mixOut = cd.getChildFile ("mix.wav");
+        s.renderMix (mixOut, 24);
+        auto m = readWav (mixOut);
+        const double renderLen = m.buf.getNumSamples() / m.sr;
+        check (renderLen >= s.length().inSeconds() + 2.9, "the render goes on for the 3 s tail (" + juce::String (renderLen, 2) + " s, the song ends at " + juce::String (s.length().inSeconds(), 2) + ")");
+
+        // the folders as buses
+        ai.run ("folders", cdd::obj ({ { "action", "group" } }));
+        r = ai.run ("add-effect", cdd::obj ({ { "folder", "Drums" }, { "type", "dominatrix" }, { "mix", 0.5 } }));
+        auto* drums = s.folderNamed ("Drums");
+        check (drums != nullptr && cdd::Session::busChain (*drums).size() == 1, "an effect on the Drums folder: its own chain (a bus)");
+        auto sess = ai.run ("session", {});
+        bool listed = false;
+        for (auto& f : *sess["folders"].getArray()) if (f["name"].toString() == "Drums") listed = f["chain"].size() == 1 && f["chain"][0]["type"].toString() == "dominatrix";
+        check (listed, "the session lists the folder's chain");
+        ai.run ("set-effect", cdd::obj ({ { "folder", "Drums" }, { "effect", "dominatrix" }, { "mix", 0.4 } }));
+        check (drums != nullptr && std::abs (cdd::Session::busChain (*drums)[0]->stored (cdd::Session::busChain (*drums)[0]->indexOf ("mix")) - 0.4f) < 1e-4,
+               "set-effect on a folder's chain");
+        auto changes = ai.run ("changes", {});
+        int lastId = 0; for (auto& c : *changes["changes"].getArray()) lastId = juce::jmax (lastId, (int) c["id"]);
+        ai.run ("reject", cdd::obj ({ { "change", lastId } }));
+        check (drums != nullptr && std::abs (cdd::Session::busChain (*drums)[0]->stored (cdd::Session::busChain (*drums)[0]->indexOf ("mix")) - 0.5f) < 1e-4,
+               "a folder change can be taken back");
+        ai.run ("remove-effect", cdd::obj ({ { "folder", "Drums" }, { "effect", 1 } }));
+        check (drums != nullptr && cdd::Session::busChain (*drums).isEmpty(), "and removed");
+
+        // MIX: builds the buses (the vocals' reverb and echo shared on their folder, not on each track)
+        am.runNow ("mix");
+        auto* lv = s.folderNamed ("Lead Vocals");
+        auto* rg = s.folderNamed ("Rhythm Guitars");
+        drums = s.folderNamed ("Drums");
+        auto hasKind = [] (te::FolderTrack* f, const char* k) { if (f == nullptr) return false; for (auto* fx : cdd::Session::busChain (*f)) if (juce::String (fx->kind()) == k) return true; return false; };
+        check (hasKind (drums, "dominatrix") && hasKind (rg, "dominatrix") && hasKind (lv, "reverb") && hasKind (lv, "delay"),
+               "MIX builds the folders' chains: drum and guitar glue, the lead vocals' reverb and echo");
+        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "reverb") == nullptr, "the lead vocal has no reverb of its own: it shares the folder's");
+        bool saidBus = false, saidClean = false;
+        for (auto& l : am.report()) { saidBus = saidBus || l.contains ("folders' own chains"); saidClean = saidClean || l.contains ("Cleaned up"); }
+        check (saidBus, "the report says the folders got their chains");
+        // a user's change on a bus is kept by REFINE
+        if (drums != nullptr)
+            for (auto* fx : cdd::Session::busChain (*drums))
+                if (juce::String (fx->kind()) == "dominatrix") fx->set (fx->indexOf ("mix"), 0.8f);
+        auto st = am.runNow ("refine");
+        bool kept = false;
+        for (auto& l : am.report()) kept = kept || l.contains ("Drums folder: dominatrix settings");
+        check (kept, "REFINE keeps a change made on a folder's chain");
+        juce::ignoreUnused (st, saidClean);
     }
 
     if (only.isEmpty() || only == "tempokey")

@@ -332,6 +332,13 @@ private:
             g.drawText (std::abs (db) < 0.05f ? juce::String ("0.0 dB") : juce::String (db, 1) + " dB", num, juce::Justification::centredRight);
         };
         if (k == "trim") text ((param ("gain_db") >= 0 ? "+" : "") + juce::String (param ("gain_db"), 1) + " dB");
+        else if (k == "cleanup")
+        {
+            const auto [secs, breaths] = ((CleanupEffect*) fx.get())->totals();
+            text (secs <= 0.0 && breaths == 0 ? juce::String ("NOTHING TO CLEAN")
+                                              : juce::String (secs, 1) + " s SILENCED" + (breaths > 0 ? midDot + juce::String (breaths) + " BREATHS" : juce::String()),
+                  neo::textDim);
+        }
         else if (k == "eq")
         {
             juce::StringArray bits;
@@ -601,7 +608,7 @@ public:
         addBtn.setTooltip ("Add an effect to the end of this track's chain");
         addBtn.onClick = [this]
         {
-            if (track == nullptr && master == nullptr) return;
+            if (track == nullptr && master == nullptr && folder == nullptr) return;
             juce::PopupMenu m;
             int id = 1;
             for (auto& et : effectTypes()) m.addItem (id++, et.display);
@@ -615,6 +622,11 @@ public:
                 {
                     safe->master->edit().getUndoManager().beginNewTransaction ("Add master effect");
                     made = safe->master->addMasterEffect (kind);
+                }
+                else if (safe->folder != nullptr)
+                {
+                    safe->folder->edit.getUndoManager().beginNewTransaction ("Add folder effect");
+                    made = Session::addBusEffect (*safe->folder, kind);
                 }
                 else if (safe->track != nullptr)
                 {
@@ -636,18 +648,26 @@ public:
 
     void showTrack (te::AudioTrack* t)
     {
-        if (t != track.get() || master != nullptr) { track = t; master = nullptr; cardList.clear(); }
+        if (t != track.get() || master != nullptr || folder != nullptr) { track = t; master = nullptr; folder = nullptr; cardList.clear(); }
         role.setVisible (true);
         refresh();
     }
     /** The master's chain: every track summed, before the master level. */
     void showMaster (Session& s)
     {
-        if (master != &s || track != nullptr) { track = nullptr; master = &s; cardList.clear(); }
+        if (master != &s || track != nullptr || folder != nullptr) { track = nullptr; folder = nullptr; master = &s; cardList.clear(); }
+        role.setVisible (false);
+        refresh();
+    }
+    /** A folder's own chain (its bus): its tracks summed, before the folder's level. */
+    void showFolder (te::FolderTrack* f)
+    {
+        if (f != folder.get() || track != nullptr || master != nullptr) { track = nullptr; master = nullptr; folder = f; cardList.clear(); }
         role.setVisible (false);
         refresh();
     }
     bool showingMaster() const { return master != nullptr; }
+    te::FolderTrack* getFolder() { return folder.get(); }
     te::AudioTrack* getTrack() { return track.get(); }
     int numCards() const { return cardList.size(); }
     EffectCard* card (int i) { return cardList[i]; }
@@ -655,19 +675,19 @@ public:
     /** Follows the session: rebuilds the cards if the chain changed, else updates their values. */
     void refresh()
     {
-        if (track == nullptr && master == nullptr) { cardList.clear(); repaint(); return; }
+        if (track == nullptr && master == nullptr && folder == nullptr) { cardList.clear(); repaint(); return; }
         if (track != nullptr)
         {
             const auto r = Session::role (*track);
             if (role.getText() != r) role.setSelectedItemIndex (trackRoles().indexOf (r), juce::dontSendNotification);
         }
-        auto c = master != nullptr ? master->masterChain() : Session::chain (*track);
+        auto c = master != nullptr ? master->masterChain() : folder != nullptr ? Session::busChain (*folder) : Session::chain (*track);
         bool same = c.size() == cardList.size();
         for (int i = 0; same && i < c.size(); ++i) same = cardList[i]->getEffect() == c[i];
         if (! same)
         {
             cardList.clear();
-            const auto col = master != nullptr ? neo::amber : track != nullptr ? track->getColour() : neo::teal;
+            const auto col = master != nullptr ? neo::amber : folder != nullptr ? folder->getColour() : track != nullptr ? track->getColour() : neo::teal;
             for (int i = 0; i < c.size(); ++i)
             {
                 auto* card = cardList.add (new EffectCard (*c[i], i + 1, col));
@@ -698,6 +718,18 @@ public:
             r.removeFromTop (30);
             g.drawText ("CHAIN" + midDot + juce::String (cardList.size()) + " EFFECTS", r.removeFromTop (22), juce::Justification::centredLeft, true);
         }
+        else if (folder != nullptr)
+        {
+            g.drawText ("FOLDER (BUS)", r.removeFromTop (14), juce::Justification::centredLeft);
+            g.setFont (neo::caps (15.0f)); g.setColour (folder->getColour());
+            g.drawText (folder->getName().toUpperCase(), r.removeFromTop (24), juce::Justification::centredLeft, true);
+            g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
+            const int n = folder->getAllSubTracks (false).size();
+            g.drawText (juce::String (n) + (n == 1 ? " TRACK" : " TRACKS") + " SUMMED" + midDot + "LEVEL " + juce::String (Session::folderVolumeDb (*folder), 1) + " DB",
+                        r.removeFromTop (18), juce::Justification::bottomLeft);
+            r.removeFromTop (30);
+            g.drawText ("CHAIN" + midDot + juce::String (cardList.size()) + (cardList.size() == 1 ? " EFFECT" : " EFFECTS"), r.removeFromTop (22), juce::Justification::centredLeft, true);
+        }
         else
         {
             g.drawText ("TRACK", r.removeFromTop (14), juce::Justification::centredLeft);
@@ -708,7 +740,7 @@ public:
             r.removeFromTop (30);
             g.drawText ("CHAIN" + midDot + juce::String (cardList.size()) + (cardList.size() == 1 ? " EFFECT" : " EFFECTS"), r.removeFromTop (22), juce::Justification::centredLeft, true);
         }
-        if ((track != nullptr || master != nullptr) && cardList.isEmpty())
+        if ((track != nullptr || master != nullptr || folder != nullptr) && cardList.isEmpty())
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
             g.drawFittedText ("No effects yet. Add one, or ask Claude to fill the chain to match your reference.",
@@ -752,6 +784,7 @@ private:
     }
 
     te::AudioTrack::Ptr track;
+    te::FolderTrack::Ptr folder;
     Session* master = nullptr;
     juce::ComboBox role;
     juce::TextButton addBtn { "+ ADD EFFECT" };

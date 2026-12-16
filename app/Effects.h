@@ -135,6 +135,8 @@ public:
         if (keyed() && ins != nullptr) ins->add ("Key");
     }
     virtual double tailSeconds() const { return 0.0; }
+    /** The song moved later or earlier on the timeline (a lead-in): effects that keep times of their own move them too. */
+    virtual void shiftTimes (double) {}
     /** Samples the effect's output lags its input (the engine lines every track up for it). */
     virtual int latencySamples() const { return 0; }
     double getLatencySeconds() override { return sampleRate > 0 ? latencySamples() / sampleRate : 0.0; }
@@ -1695,6 +1697,120 @@ private:
     std::atomic<float> reduction { 0.0f };
 };
 
+//==============================================================================
+/** Clean-up: silences the stretches of a track where it has nothing of its own (bleed from other instruments, hum,
+    headphone spill) with short fades, and lowers breaths instead of cutting them. The stretches are found from the
+    whole take before the mix (MIX, or Claude's clean-up command) and kept in the session; nothing is deleted. */
+class CleanupEffect : public CDEffect
+{
+public:
+    explicit CleanupEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "breaths_db", "Breaths", -30, 0, -8, "dB" },
+        { "fade_in_ms", "Fade in", 1, 50, 8, "ms", 10 },
+        { "fade_out_ms", "Fade out", 5, 300, 40, "ms", 60 } }, 1.0f) {}
+    CDD_EFFECT (CleanupEffect, "cdCleanup", "Clean-up", "cleanup")
+
+    struct Quiet { double start, end; bool breath; };
+    static inline const juce::Identifier quietId { "cdQuiet" };
+    std::vector<Quiet> quiet() const
+    {
+        std::vector<Quiet> out;
+        for (auto& part : juce::StringArray::fromTokens (state.getProperty (quietId).toString(), ";", ""))
+        {
+            auto bits = juce::StringArray::fromTokens (part, ",", "");
+            if (bits.size() < 2) continue;
+            const double a = bits[0].getDoubleValue(), b = bits[1].getDoubleValue();
+            if (b > a) out.push_back ({ a, b, bits.size() > 2 && bits[2] == "b" });
+        }
+        return out;
+    }
+    void setQuiet (const std::vector<Quiet>& q)
+    {
+        juce::StringArray parts;
+        for (auto& x : q) parts.add (juce::String (x.start, 3) + "," + juce::String (x.end, 3) + (x.breath ? ",b" : ""));
+        state.setProperty (quietId, parts.joinIntoString (";"), getUndoManager());
+        readQuiet();
+    }
+    /** How much is silenced (seconds) and how many breaths are lowered. */
+    std::pair<double, int> totals() const
+    {
+        double secs = 0; int breaths = 0;
+        for (auto& x : quiet()) { if (x.breath) ++breaths; else secs += x.end - x.start; }
+        return { secs, breaths };
+    }
+    void shiftTimes (double by) override
+    {
+        auto q = quiet();
+        if (q.empty()) return;
+        for (auto& x : q) { x.start = juce::jmax (0.0, x.start + by); x.end = juce::jmax (0.0, x.end + by); }
+        setQuiet (q);
+    }
+    void restorePluginStateFromValueTree (const juce::ValueTree& v) override
+    {
+        if (v.hasProperty (quietId)) state.setProperty (quietId, v[quietId], nullptr);
+        CDEffect::restorePluginStateFromValueTree (v);
+        readQuiet();
+    }
+    void initialise (const te::PluginInitialisationInfo& info) override { CDEffect::initialise (info); readQuiet(); }
+
+    /** The gain at time t (1 = untouched) inside stretch k: 0 silenced, the breath level on a breath, with fades. */
+    float gainIn (int k, double t, float breath, double fin, double fout) const
+    {
+        const double a = qStart[(size_t) k], e = qEnd[(size_t) k];
+        if (t <= a || t >= e) return 1.0f;
+        const float floor = qBreath[(size_t) k] ? breath : 0.0f;
+        const double into = (t - a) / fout, outOf = (e - t) / fin;   // fades down over fout, back up over fin before the end
+        const float w = (float) juce::jlimit (0.0, 1.0, juce::jmin (into, outOf));
+        return 1.0f - w * (1.0f - floor);
+    }
+    void applyToBuffer (const te::PluginRenderContext& fc) override
+    {
+        if (fc.destBuffer == nullptr || fc.bufferNumSamples <= 0) return;
+        auto& b = *fc.destBuffer;
+        const int start = fc.bufferStartSample, n = fc.bufferNumSamples, chans = juce::jmin (2, b.getNumChannels());
+        const double msIn = meanSquare (b, chans, start, n);
+        const int nq = numQuiet.load();
+        if (nq > 0)
+        {
+            const float breath = juce::Decibels::decibelsToGain (p ("breaths_db"));
+            const double fin = juce::jmax (0.001, p ("fade_in_ms") / 1000.0), fout = juce::jmax (0.001, p ("fade_out_ms") / 1000.0);
+            const float mix = p ("mix");
+            const double t0 = fc.editTime.getStart().inSeconds();
+            // the stretches are in time order and don't overlap: walk them alongside the samples
+            int k = (int) (std::lower_bound (qEnd.begin(), qEnd.begin() + nq, t0) - qEnd.begin());
+            for (int i = 0; i < n && k < nq; ++i)
+            {
+                const double t = t0 + i / sampleRate;
+                while (k < nq && qEnd[(size_t) k] <= t) ++k;
+                if (k >= nq) break;
+                if (t <= qStart[(size_t) k]) continue;
+                const float g = 1.0f - mix * (1.0f - gainIn (k, t, breath, fin, fout));
+                for (int c = 0; c < chans; ++c) b.getWritePointer (c, start)[i] *= g;
+            }
+        }
+        const double msOut = meanSquare (b, chans, start, n);
+        const float k = (float) (1.0 - std::exp (-n / (0.3 * sampleRate)));
+        levelIn.store (levelIn.load() + k * ((float) msIn - levelIn.load()));
+        levelOut.store (levelOut.load() + k * ((float) msOut - levelOut.load()));
+    }
+private:
+    void prepare (const juce::dsp::ProcessSpec&) override {}
+    void process (juce::dsp::AudioBlock<float>&) override {}
+    static constexpr int maxQuiet = 4096;
+    std::vector<double> qStart = std::vector<double> (maxQuiet), qEnd = std::vector<double> (maxQuiet);
+    std::vector<char> qBreath = std::vector<char> (maxQuiet);
+    std::atomic<int> numQuiet { 0 };
+    void readQuiet()
+    {
+        auto q = quiet();
+        std::sort (q.begin(), q.end(), [] (const Quiet& a, const Quiet& b) { return a.start < b.start; });
+        numQuiet = 0;
+        const int n = juce::jmin ((int) q.size(), maxQuiet);
+        for (int k = 0; k < n; ++k) { qStart[(size_t) k] = q[(size_t) k].start; qEnd[(size_t) k] = q[(size_t) k].end; qBreath[(size_t) k] = q[(size_t) k].breath; }
+        numQuiet = n;
+    }
+};
+
 struct EffectType { const char* kind; const char* display; const char* xml; };
 inline const std::vector<EffectType>& effectTypes()
 {
@@ -1711,7 +1827,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "phase", "Phase", PhaseEffect::xmlTypeName },
         { "width", "Stereo Width", WidthEffect::xmlTypeName },
         { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (guitar gate)", DeadAirEffect::xmlTypeName },
-        { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName },
+        { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName }, { "cleanup", "Clean-up", CleanupEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
         { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName }, { "dominatrix", "Dominatrix (glue)", DominatrixEffect::xmlTypeName } };
     return t;
@@ -1740,6 +1856,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<RiderEffect>();
     pm.createBuiltInType<DeadAirEffect>();
     pm.createBuiltInType<DenoiseEffect>();
+    pm.createBuiltInType<CleanupEffect>();
     pm.createBuiltInType<ResonanceEffect>();
     pm.createBuiltInType<LimiterEffect>();
     pm.createBuiltInType<ClipperEffect>();

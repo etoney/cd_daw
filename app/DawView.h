@@ -154,6 +154,19 @@ public:
             else
                 thumb->drawChannel (g, area, range, 0, 1.0f);
         }
+        if (at != nullptr)
+            if (auto* cu = dynamic_cast<CleanupEffect*> (Session::firstOfKind (*at, "cleanup")); cu != nullptr && cu->isEnabled())
+            {   // what clean-up silences shows darker (breaths a little)
+                const double cs = clip->getPosition().getStart().inSeconds(), ce = clip->getPosition().getEnd().inSeconds();
+                for (auto& q : cu->quiet())
+                {
+                    if (q.end <= cs || q.start >= ce) continue;
+                    const float x0 = (float) ((juce::jmax (q.start, cs) - cs) * view.pps), x1 = (float) ((juce::jmin (q.end, ce) - cs) * view.pps);
+                    if (x1 - x0 < 0.5f) continue;
+                    g.setColour (neo::bg.withAlpha (q.breath ? 0.35f : 0.62f));
+                    g.fillRect (juce::Rectangle<float> (r.getX() + x0, r.getY(), x1 - x0, r.getHeight()));
+                }
+            }
         if (! heard) g.endTransparencyLayer();
         if (dragging)
         {
@@ -1039,7 +1052,8 @@ public:
         refresh();
     }
     te::FolderTrack& getFolder() { return *folder; }
-    std::function<void()> onChanged, onToggle, onUngroup;
+    std::function<void()> onChanged, onToggle, onUngroup, onSelect;
+    bool picked = false;   // its chain (the bus) is showing
     void refresh()
     {
         mute.setToggleState (folder->isMuted (false), juce::dontSendNotification);
@@ -1055,7 +1069,7 @@ public:
         g.setGradientFill (juce::ColourGradient (col.withAlpha (0.20f).overlaidWith (juce::Colour (0xff1c1c20)), r.getX(), r.getY(),
                                                  juce::Colour (0xff121214), r.getX(), r.getBottom(), false));
         g.fillRoundedRectangle (r, 6.0f);
-        g.setColour (col.withAlpha (0.6f)); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+        g.setColour (col.withAlpha (picked ? 1.0f : 0.6f)); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, picked ? 2.0f : 1.0f);
         // open / closed
         juce::Path tri;
         const auto c = arrowArea.toFloat().getCentre();
@@ -1065,8 +1079,9 @@ public:
         g.setColour (col); g.setFont (neo::caps (12.0f));
         g.drawText (folder->getName().toUpperCase(), nameArea, juce::Justification::centredLeft, true);
         g.setColour (neo::textFaint); g.setFont (neo::caps (8.5f));
-        const int n = folder->getAllSubTracks (false).size();
-        g.drawText (juce::String (n) + (n == 1 ? " TRACK" : " TRACKS"), nameArea.translated (0, 13), juce::Justification::centredLeft, true);
+        const int n = folder->getAllSubTracks (false).size(), fx = Session::busChain (*folder).size();
+        g.drawText (juce::String (n) + (n == 1 ? " TRACK" : " TRACKS") + (fx > 0 ? "  BUS: " + juce::String (fx) + (fx == 1 ? " EFFECT" : " EFFECTS") : juce::String()),
+                    nameArea.translated (0, 13), juce::Justification::centredLeft, true);
     }
     void resized() override
     {
@@ -1087,6 +1102,7 @@ public:
         {
             juce::PopupMenu m;
             m.addItem (1, Session::folderCollapsed (*folder) ? "Open the folder" : "Close the folder");
+            m.addItem (3, "Show the folder's chain (bus)");
             m.addItem (2, "Take the tracks out of their folders");
             juce::Component::SafePointer<FolderHeader> safe (this);
             m.showMenuAsync ({}, [safe] (int r)
@@ -1094,10 +1110,17 @@ public:
                 if (safe == nullptr) return;
                 if (r == 1 && safe->onToggle) safe->onToggle();
                 if (r == 2 && safe->onUngroup) safe->onUngroup();
+                if (r == 3 && safe->onSelect) safe->onSelect();
             });
             return;
         }
-        if (onToggle) onToggle();
+        // the arrow opens and closes it; anywhere else shows its chain (double-click opens and closes it too)
+        if (arrowArea.expanded (6).contains (e.getPosition())) { if (onToggle) onToggle(); return; }
+        if (onSelect) onSelect();
+    }
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! arrowArea.expanded (6).contains (e.getPosition()) && onToggle) onToggle();
     }
 private:
     te::FolderTrack::Ptr folder;
@@ -1155,6 +1178,7 @@ public:
                 relayout();
             };
             fh->onUngroup = [this] { if (onUngroup) onUngroup(); };
+            fh->onSelect = [this, fh] { if (onSelectFolder) onSelectFolder (fh->getFolder()); };
             addChildComponent (fh);
         }
         markSelected (view.selectedTrack);
@@ -1182,6 +1206,8 @@ public:
     Lanes& getLanes() { return lanes; }
     std::function<void()> onTracksChanged, onLayoutChanged, onUngroup;
     std::function<void(te::AudioTrack&)> onSelectTrack;
+    std::function<void(te::FolderTrack&)> onSelectFolder;
+    void markFolder (te::FolderTrack* f) { for (auto* fh : folderHeaders) { fh->picked = &fh->getFolder() == f; fh->repaint(); } }
     void markSelected (te::AudioTrack* t)
     {
         for (auto* h : headers)
@@ -1544,6 +1570,7 @@ public:
         addAndMakeVisible (hbar);
         area.onTracksChanged = [this] { rebuild(); };
         area.onSelectTrack = [this] (te::AudioTrack& t) { selectTrack (&t); };
+        area.onSelectFolder = [this] (te::FolderTrack& f) { selectFolder (&f); };
         addAndMakeVisible (side);
         addAndMakeVisible (refLane);
         chainPanel.setFooter (&spectrum, SpectrumView::height);   // the spectrum stays put under the chain
@@ -1954,13 +1981,25 @@ public:
         view.selectedTrack = t;
         repaint (0, headerH + StageBar::height, TracksArea::headerW, stemsBarH);
         area.markSelected (t);
+        area.markFolder (nullptr);
         chainPanel.showTrack (t);
+        masterBtn.setToggleState (false, juce::dontSendNotification);
+    }
+    /** A folder's own chain (its bus) in the side panel. */
+    void selectFolder (te::FolderTrack* f)
+    {
+        view.selectedTrack = nullptr;
+        area.markSelected (nullptr);
+        area.markFolder (f);
+        side.show (false);
+        chainPanel.showFolder (f);
         masterBtn.setToggleState (false, juce::dontSendNotification);
     }
     void selectMaster()
     {
         view.selectedTrack = nullptr;
         area.markSelected (nullptr);
+        area.markFolder (nullptr);
         side.show (false);
         chainPanel.showMaster (session);
         masterBtn.setToggleState (true, juce::dontSendNotification);
@@ -1974,6 +2013,7 @@ public:
         foldersBtn.setToggleState (! session.folders().isEmpty(), juce::dontSendNotification);
         area.rebuild();
         if (chainPanel.showingMaster()) chainPanel.showMaster (session);
+        else if (chainPanel.getFolder() != nullptr && session.folders().contains (chainPanel.getFolder())) selectFolder (chainPanel.getFolder());
         else
         {
             if (! all.contains (view.selectedTrack)) view.selectedTrack = all.isEmpty() ? nullptr : all[0];
@@ -2138,6 +2178,29 @@ private:
             safe->session.setTempoKeySource ("user");
             safe->repaintAll();
         });
+    }
+    /** Silence before the song (every stem, section and marker moves together) and after it (the last chord and
+        echoes fade away). Exports include both. */
+    void songSettings()
+    {
+        auto* w = new juce::AlertWindow ("Song settings",
+                                         "Lead-in: silence before the song starts. Every stem moves together, and the sections, markers and notes move with them.\n"
+                                         "Tail: silence after the song, so the last chord, reverb and echoes fade away. The mix, masters and stems all include both.",
+                                         juce::MessageBoxIconType::NoIcon, this);
+        w->addTextEditor ("lead", juce::String (session.leadIn(), 2), "Lead-in (seconds)");
+        w->addTextEditor ("tail", juce::String (session.songTail(), 2), "Tail (seconds)");
+        w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<DawView> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+        {
+            if (safe == nullptr || r != 1) return;
+            const double lead = juce::jlimit (0.0, 30.0, w->getTextEditorContents ("lead").getDoubleValue());
+            const double tail = juce::jlimit (0.0, 30.0, w->getTextEditorContents ("tail").getDoubleValue());
+            try { safe->control.run ("song", obj ({ { "lead_in", lead }, { "tail", tail }, { "reason", "Set in Song Settings" } })); }
+            catch (const std::exception&) {}
+            safe->rebuild();
+        }), true);
     }
     void chooseTempo()
     {
@@ -2392,6 +2455,7 @@ private:
                 m.addSeparator();
                 m.addItem (item (106, "Add Stems..."));
                 m.addItem (item (107, "Add a Reference Song..."));
+                m.addItem (item (110, "Song Settings (Lead-in and Tail)...", {}, any));
                 m.addSeparator();
                 m.addItem (item (108, "Export...", cmd + "E", any));
                 m.addItem (item (109, "Show the Exports Folder"));
@@ -2459,6 +2523,7 @@ private:
             case 107: browseReferences(); break;
             case 108: case 504: stageBar.setPage ("master"); break;
             case 109: { auto d = autoMix.exportFolder(); d.createDirectory(); d.revealToUser(); break; }
+            case 110: songSettings(); break;
             case 201: session.undo(); needsRefresh = true; break;
             case 202: session.redo(); needsRefresh = true; break;
             case 203: markerKey (juce::KeyPress ('m', {}, 'm')); break;

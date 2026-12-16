@@ -58,10 +58,12 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
 - Directions per section ("chorus +2 dB", "bridge: more delay on the lead"), by you or Claude.
 - Notes on the timeline: a spot or a range (on one track or the whole mix), "too harsh here"; Claude fixes that part and marks the note done.
 
-### 5. Clean-up and sync
-- Find and silence gaps: stretches below a level (amp hiss, noise between phrases) silenced with short fades; adjustable threshold.
-- Auto sync (both meanings, to be confirmed): line up stems that are slightly out of time by matching shared sound (drum bleed),
-  and find the song's tempo so the grid lines up with it.
+### 5. Clean-up and sync, lead-in and tail, folders as buses (built, in the next build: 45)
+- Clean-up: at the start of MIX (or daw_cleanup), the toms, vocals and bass get a Clean-up effect first in their chain that silences the stretches with only bleed, hum or spill (short fades; breaths lowered, not cut). Overheads, room and cymbals keep their bleed; guitars have Dead Air. Nothing is deleted: the silenced parts show darker on the clip; switch it off or remove it like any effect.
+- Sync: a whole bass, guitar, keys or percussion stem that came out a little late or early (up to 50 ms, the same all through the song) moves back in time with the kick and snare; a player's feel is left alone (daw_sync). Note-by-note tightening of doubles: later.
+- Lead-in and tail: File › Song Settings (daw_song lead_in, tail). The lead-in moves every stem, section, marker, note and part-of-a-track effect together; the tail is silence after the last note. MIX adds a 0.5 s lead-in when the stems start at 0:00, and a 2 s tail. Exports include both.
+- Folders as buses: each folder has its own chain (click the folder; folder in daw_edit's effect commands). MIX groups the tracks and starts the buses: Dominatrix glue on the drums (half mix: parallel) and on the rhythm guitars, one shared reverb and echo on the Lead Vocals folder (the vocal tracks lose their own), glue, a de-esser and more reverb on the Backing Vocals folder. REFINE keeps the user's changes on a bus.
+- Still to come: the song's tempo grid lined up with the stems (the other meaning of "sync").
 
 ### Also planned
 - The flow as pages (built, in the next build): MIX, YOUR TURN, REFINE and MASTER are pages; going to one starts nothing. START (MIX, REFINE, MASTER) on the stage bar runs it; START MIX on a mixed session asks first. After MIX or REFINE: YOUR TURN. STOP ends at once, even in the middle of a render. A folder's level change undoes properly.
@@ -82,7 +84,7 @@ MIX does the measurable work; Claude adds the judgment the rules can't. Works wi
   - Later, only if needed: a note-by-note editor (drag notes, reshape vibrato).
 - Reference suggester: Crucible profiles the song (tempo, key, what's on the tracks, density and tone; you confirm the genre or a band you're aiming for), Claude searches for well-mixed songs that fit and explains each pick. A "Get it on Qobuz" link for each (Qobuz affiliate program through Awin, routed through castledangermusic.com/go/... so links can change without a new build), with a short commission disclosure and other sources when a song isn't on Qobuz. Once loaded, Crucible checks the reference suits the song and the master.
 - A tuner built in.
-- Folders by instrument type (built, in the next build): FOLDERS puts the tracks into Drums, Bass, Guitars, Keys and Synths, Vocals, FX and Other, each a submix with its own level, mute and solo, open or closed; a track whose type changes moves folders. Still to come: each folder's own chain (a bus: glue compression on the drums, one reverb for the vocals).
+- Folders by instrument type (built, in the next build): FOLDERS puts the tracks into Drums, Bass, Guitars, Keys and Synths, Vocals, FX and Other, each a submix with its own level, mute and solo, open or closed; a track whose type changes moves folders. Each folder's own chain (a bus): built, see 5.
 - Several tracks at once (built, in the next build): Shift-click a range of headers, Option/Alt-click to add or drop one; level, pan, mute, solo and track type move together, levels by the same amount from where each is.
 - Crash protection: other companies' plugins run separately from the DAW so a crashing plugin can't take the session down; frequent auto-saves.
 - Genre templates: start from tracks, track types and chains already set up (for example "Metal: 2 rhythm guitars, lead, bass, drums, vocal"). No pop.

@@ -392,14 +392,17 @@ public:
             }
             for (auto* fx : chain (*t)) fx->syncFromState();
         }
-        for (auto* f : folders())   // the folders' levels too (an undone folder move is heard at once)
+        for (auto* f : folders())   // the folders' levels and bus chains too (an undone folder move is heard at once)
+        {
             if (auto* vp = f->getVolumePlugin()) vp->setVolumeDb ((float) folderVolumeDb (*f));
+            for (auto* fx : busChain (*f)) fx->syncFromState();
+        }
         for (auto* fx : masterChain()) fx->syncFromState();
         if (auto vp = editPtr->getMasterVolumePlugin()) vp->setVolumeDb ((float) masterVolumeDb());
     }
 
     //==============================================================================
-    // Folders by instrument family: each a submix with its own level, mute and solo (and, later, its own chain: a bus)
+    // Folders by instrument family: each a submix (a bus) with its own level, mute, solo and chain
     static juce::String familyOf (const juce::String& role)
     {
         if (isDrumRole (role)) return "Drums";
@@ -832,13 +835,20 @@ public:
         return out;
     }
     static juce::Array<CDEffect*> chain (te::AudioTrack& t) { return chainIn (t.pluginList); }
+    /** A folder's own chain: its tracks summed run through it, then the folder's level (a bus). */
+    static juce::Array<CDEffect*> busChain (te::FolderTrack& f) { return chainIn (f.pluginList); }
+    static CDEffect* addBusEffect (te::FolderTrack& f, const juce::String& kind, int position = -1)
+    {
+        return addEffectIn (f.pluginList, f.edit, kind, position, f.getVolumePlugin());
+    }
+    static te::FolderTrack* busOf (CDEffect& fx) { return dynamic_cast<te::FolderTrack*> (fx.getOwnerTrack()); }
     /** The master's chain: every track summed runs through it, then the master level. */
     juce::Array<CDEffect*> masterChain() { return chainIn (editPtr->getMasterPluginList()); }
     static bool onMaster (CDEffect& fx) { return fx.getOwnerTrack() == nullptr; }
     /** The chain an effect is in (its track's or the master's). */
     static juce::Array<CDEffect*> chainOf (CDEffect& fx)
     {
-        if (auto* t = dynamic_cast<te::AudioTrack*> (fx.getOwnerTrack())) return chain (*t);
+        if (auto* t = fx.getOwnerTrack()) return chainIn (t->pluginList);   // a track's or a folder's (bus)
         return chainIn (fx.edit.getMasterPluginList());
     }
     CDEffect* addMasterEffect (const juce::String& kind, int position = -1)
@@ -947,8 +957,75 @@ public:
         for (auto* t : tracks())
             for (auto* fx : chain (*t))
                 if (fx->isEnabled()) tail = juce::jmax (tail, fx->tailSeconds());
+        for (auto* f : folders())
+            for (auto* fx : busChain (*f))
+                if (fx->isEnabled()) tail = juce::jmax (tail, fx->tailSeconds());
         for (auto* fx : masterChain()) if (fx->isEnabled()) tail = juce::jmax (tail, fx->tailSeconds());
         return tail;
+    }
+    /** How long a render goes on after the last clip ends: the effects' ring-out, or the song's tail setting if that's
+        longer (silence after the song, so its last chord and echoes fade away). */
+    double renderTail() { return juce::jmax (tailSeconds(), songTail()); }
+
+    //==============================================================================
+    // Lead-in and tail: silence before and after the song
+    static inline const juce::Identifier tailId { "cdTail" };
+    /** Seconds of silence after the song's last note (at least; effect tails may ring longer). */
+    double songTail() const { return (double) editPtr->state.getProperty (tailId, 0.0); }
+    void setSongTail (double s) { editPtr->state.setProperty (tailId, juce::jlimit (0.0, 30.0, s), &editPtr->getUndoManager()); }
+    /** Where the first clip starts: the silence before the song. */
+    double leadIn()
+    {
+        double first = -1;
+        for (auto* t : tracks())
+            for (auto* c : t->getClips())
+            {
+                const double a = c->getPosition().getStart().inSeconds();
+                first = first < 0 ? a : juce::jmin (first, a);
+            }
+        return juce::jmax (0.0, first);
+    }
+    /** Sets the silence before the song: every clip moves by the same amount (so nothing goes out of sync), and the
+        song's sections, markers, notes, loop and every effect that works on part of a track move with them. */
+    double setLeadIn (double wanted)
+    {
+        if (tracks().isEmpty()) return 0.0;
+        const double by = juce::jlimit (0.0, 30.0, wanted) - leadIn();
+        if (std::abs (by) < 0.0005) return 0.0;
+        shiftSong (by);
+        return by;
+    }
+    void shiftSong (double by)
+    {
+        auto& um = editPtr->getUndoManager();
+        auto move = [by] (double t) { return juce::jmax (0.0, t + by); };
+        for (auto* t : tracks())
+            for (auto* c : t->getClips())
+                c->setStart (te::TimePosition::fromSeconds (move (c->getPosition().getStart().inSeconds())), false, true);
+        for (auto sec : sectionsTree())
+        {
+            sec.setProperty ("start", move ((double) sec["start"]), &um);
+            sec.setProperty ("end", move ((double) sec["end"]), &um);
+        }
+        for (auto m : markersTree()) m.setProperty ("time", move ((double) m["time"]), &um);
+        for (auto n : notesTree())
+        {
+            n.setProperty ("start", move ((double) n["start"]), &um);
+            n.setProperty ("end", move ((double) n["end"]), &um);
+        }
+        auto shiftParts = [&move] (CDEffect& fx)
+        {
+            auto r = fx.sections();
+            if (r.empty()) return;
+            for (auto& x : r) x = { move (x.getStart()), move (x.getEnd()) };
+            fx.setSections (r);
+        };
+        for (auto* t : tracks()) for (auto* fx : chain (*t)) { shiftParts (*fx); fx->shiftTimes (by); }
+        for (auto* f : folders()) for (auto* fx : busChain (*f)) shiftParts (*fx);
+        for (auto* fx : masterChain()) shiftParts (*fx);
+        auto lp = loop();
+        if (lp.second > lp.first) setLoop (move (lp.first), move (lp.second));
+        if (by > 0) editPtr->getTransport().setPosition (te::TimePosition::fromSeconds (move (editPtr->getTransport().getPosition().inSeconds())));
     }
     bool undo() { const bool ok = editPtr->getUndoManager().undo(); syncFromState(); return ok; }
     bool redo() { const bool ok = editPtr->getUndoManager().redo(); syncFromState(); return ok; }
@@ -1097,9 +1174,9 @@ public:
         p.sampleRateForAudio = sampleRate > 0 ? sampleRate : sessionRate();
         p.ditheringEnabled = dither && bitDepth < 32;
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
-        p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };   // reverb and echo tails ring out
+        p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (renderTail()) };   // reverb and echo tails ring out
         if (range.getLength() > 0)   // just part of it (measuring)
-            p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + tailSeconds())) };
+            p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + renderTail())) };
         p.usePlugins = true;
         p.useMasterPlugins = true;
         p.canRenderInMono = false;
@@ -1229,9 +1306,9 @@ public:
         p.bitDepth = bitDepth;
         p.sampleRateForAudio = sessionRate();
         p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
-        p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (tailSeconds()) };
+        p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (renderTail()) };
         if (range.getLength() > 0)   // just part of it (measuring)
-            p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + tailSeconds())) };
+            p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + renderTail())) };
         p.usePlugins = true;
         p.useMasterPlugins = withMaster;   // without: a stem, as the track goes into the master
         p.canRenderInMono = false;
