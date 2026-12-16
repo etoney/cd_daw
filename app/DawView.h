@@ -3161,7 +3161,7 @@ private:
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
     HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
-    juce::TextButton masterBtn { "MASTER FX" }, foldersBtn { "BUS" };
+    juce::TextButton masterBtn { "MASTER BUS" }, foldersBtn { "BUS" };
     ReferencePlayer::Which heldWhich = ReferencePlayer::live;
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;
