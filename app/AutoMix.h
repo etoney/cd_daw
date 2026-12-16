@@ -67,6 +67,7 @@ public:
     /** For DawControl::onStage. */
     juce::var command (const juce::String& cmd, const juce::var& args)
     {
+        if (args.hasProperty ("lazy")) setLazyMode ((bool) args["lazy"]);   // Lazy Mode on or off (MIX then goes on through MASTER)
         if (cmd == "mix-status") return status();
         if (cmd == "export")
         {
@@ -90,6 +91,9 @@ public:
         return start (cmd);
     }
 
+    /** Lazy Mode: START MIX goes on through MASTER by itself (the session remembers it). */
+    bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
+    void setLazyMode (bool on) { session.edit().state.setProperty ("cdLazy", on, nullptr); }
     bool isRunning() const { return inStep || ! tasks.empty(); }   // the step in progress counts: MIX isn't done until it ends
     bool inAStep() const { return inStep; }
     /** In the middle of a render that STOP can cut short. */
@@ -123,7 +127,7 @@ public:
             summary.add ("You stopped MIX at \"" + where + "\", before its passes. START MIX to begin again.");
         doingNow = "Stopped";
         finished();
-        if (! inStep) { RenderControl::keepWindowAlive = false; analysis::breatheHook() = nullptr; }   // else when the step ends
+        if (! inStep) { unfreezeMix(); RenderControl::keepWindowAlive = false; analysis::breatheHook() = nullptr; }   // else when the step ends
         if (onProgress) onProgress();
     }
     const juce::String& kind() const { return runKind; }
@@ -144,7 +148,7 @@ public:
         return obj ({ { "stage", stage() }, { "running", isRunning() }, { "doing", runKind }, { "step", doingNow },
                       { "progress", round3 (fraction) }, { "pass", pass }, { "summary", juce::var (summary) },
                       { "error", error.isEmpty() ? juce::var() : juce::var (error) }, { "kept_as_you_left_them", juce::var (lockedNames) },
-                      { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) },
+                      { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) }, { "lazy_mode", lazyMode() },
                       { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() } });
     }
 
@@ -522,7 +526,7 @@ private:
         }
         inStep = false;
         if (stopping) { stopping = false; RenderControl::stop = false; tasks.clear(); }
-        if (tasks.empty()) { finished(); RenderControl::keepWindowAlive = false; analysis::breatheHook() = nullptr; }
+        if (tasks.empty()) { unfreezeMix(); finished(); RenderControl::keepWindowAlive = false; analysis::breatheHook() = nullptr; }
         if (onProgress) onProgress();
     }
     bool inStep = false, stopping = false;
@@ -1561,11 +1565,26 @@ private:
             }
         }
         session.edit().state.setProperty (stageId, "mixed", nullptr);
-        if (runKind == "refine") session.edit().state.setProperty ("cdReviewRequest", "after_mix", nullptr);   // Claude reviews it next, unasked
+        if (runKind == "refine")
+        {   // a copy of the refined mix (-6 dBFS true peak, no mastering), in the exports folder, so you have it
+            auto dir = exportFolder();
+            dir.createDirectory();
+            auto out = dir.getNonexistentChildFile (songName() + " - Refined Mix", ".wav", false);
+            if (session.renderMix (out, 24)) { exported.add (out.getFullPathName()); summary.add ("A copy of the refined mix: " + out.getFullPathName()); }
+        }
         saveSnapshot();
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
+        if (runKind == "mix" && lazyMode() && ! stopping)
+        {   // Lazy Mode: no stop for the user; straight on to MASTER
+            summary.add ("Lazy Mode: straight on to MASTER, no stop for your changes.");
+            runKind = "master"; fraction = 0; pass = 0; masterFile = juce::File();
+            tasks.push_back ([this] { masterStart(); });
+            say ("Mixed; mastering next (Lazy Mode)");
+            return;
+        }
         say (runKind == "refine" ? "Refined around your changes" : "Mixed: your turn");
     }
+
 
     //==============================================================================
     /** The mastering chain's effect of this kind: the last one (in staged mastering, the final stage's). */
@@ -1645,12 +1664,47 @@ private:
     {
         control.run ("set-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "settings", settings }, { "on", true }, { "reason", why } }));
     }
+    // MASTER renders the mix once (the stems, their chains and the mix's own master effects), then works on that:
+    // each round renders one stand-in track through the mastering chain instead of every stem again.
+    te::AudioTrack* proxy = nullptr;
+    juce::Array<juce::ReferenceCountedObjectPtr<CDEffect>> mixFxOff;   // the mix's master effects, already in the stand-in
+    void freezeMix()
+    {
+        unfreezeMix();
+        std::vector<std::pair<juce::ReferenceCountedObjectPtr<CDEffect>, bool>> mOn;
+        for (auto* fx : session.masterChain())
+            if ((bool) fx->state[masteringId]) { mOn.push_back ({ fx, fx->isEnabled() }); fx->setOnQuietly (false); }
+        auto pre = tmp.getChildFile ("premaster.wav");
+        say ("Mastering: rendering the mix once");
+        rendering = true;
+        const bool ok = session.renderMix (pre, 32);
+        rendering = false;
+        for (auto& [fx, on] : mOn) fx->setOnQuietly (on);
+        if (! ok) throw CommandError ("the mix couldn't be rendered");
+        for (auto* fx : session.masterChain())
+            if (! (bool) fx->state[masteringId] && fx->isEnabled()) { mixFxOff.add (fx); fx->setOnQuietly (false); }
+        proxy = session.addProxyTrack (pre);
+    }
+    void unfreezeMix()
+    {
+        if (proxy != nullptr || ! mixFxOff.isEmpty()) session.removeProxyTracks();
+        proxy = nullptr;
+        for (auto& fx : mixFxOff) fx->setOnQuietly (true);
+        mixFxOff.clear();
+    }
     Measure renderMeasure (const juce::String& what)
     {
         say (what);
         auto f = tmp.getChildFile ("master.wav");
         rendering = true;
-        const bool ok = session.renderMix (f, 32);
+        bool ok;
+        if (proxy != nullptr)
+        {
+            proxy->setMute (false);
+            ok = session.renderTrack (*proxy, f, 32, {}, true);
+            proxy->setMute (true);
+        }
+        else ok = session.renderMix (f, 32);
         rendering = false;
         if (! ok) throw CommandError ("the mix couldn't be rendered");
         auto m = analysis::measureFile (f);
@@ -1694,6 +1748,7 @@ private:
         stagesFrom (1, false);   // listen to the mix as it arrives
         if (auto* eq = stageFx (0, "eq")) eq->setOnQuietly (false);
         fraction = 0.08;
+        freezeMix();
         tasks.push_back ([this] { masterPlan(); });
     }
 
@@ -1899,6 +1954,7 @@ private:
     void masterFinish (const Measure& m)
     {
         fraction = 0.95;
+        unfreezeMix();   // the real thing from here: every stem through the whole chain
         say ("Exporting the master");
         auto dir = session.isProject() ? session.bouncesFolder()
                                        : juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("CDMC Crucible").getChildFile ("Bounces");

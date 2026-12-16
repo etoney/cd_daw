@@ -68,6 +68,12 @@ public:
                               "(each one gentle, a share of the way) to the main target and puts the master in the Bounces folder.");
         addAndMakeVisible (startBtn);
         startBtn.getProperties().set ("primary", true);
+        addAndMakeVisible (lazyBtn);
+        lazyBtn.setClickingTogglesState (true);
+        lazyBtn.getProperties().set ("redOn", true);
+        lazyBtn.setTooltip ("Lazy Mode: START MIX carries straight on through MASTER, with no stop for your changes. "
+                            "Claude reviews the master when it's done, and the master's folder opens.");
+        lazyBtn.onClick = [this] { autoMix.setLazyMode (lazyBtn.getToggleState()); refresh(); };
         startBtn.onClick = [this] { startPage(); };
         reportBtn.setTooltip ("What Crucible did, and why");
         versionsBtn.setTooltip ("Mix versions: save this mix as a version, or switch to another to compare");
@@ -169,7 +175,9 @@ public:
         refineBtn.setBounds (take (112)); arrow3 = take (20);
         masterBtn.setBounds (take (112));
         r.removeFromLeft (12);
-        startBtn.setBounds (r.removeFromLeft (156));
+        startBtn.setBounds (r.removeFromLeft (176));
+        r.removeFromLeft (6);
+        lazyBtn.setBounds (r.removeFromLeft (60));
         r.removeFromLeft (12);
         exportBtn.setBounds (r.removeFromRight (76)); r.removeFromRight (6);
         saveBtn.setBounds (r.removeFromRight (64)); r.removeFromRight (6);
@@ -194,7 +202,11 @@ public:
         {   // START for the page you're on
             const auto what = page == "turn" ? juce::String ("refine") : page;
             const bool again = (what == "mix" && st != "stems") || (what == "master" && st == "mastered");
-            startBtn.setButtonText (running ? juce::String ("WORKING...") : "START " + what.toUpperCase() + (again ? " AGAIN" : ""));
+            const bool lazy = autoMix.lazyMode() && what == "mix";
+            startBtn.setButtonText (running ? juce::String ("WORKING...") : lazy ? juce::String ("START MIX + MASTER")
+                                                                                 : "START " + what.toUpperCase() + (again ? " AGAIN" : ""));
+            lazyBtn.setToggleState (autoMix.lazyMode(), juce::dontSendNotification);
+            lazyBtn.setEnabled (! running);
             startBtn.setEnabled (! running && any && (what == "mix" || st != "stems"));
             startBtn.setTooltip (what == "mix" ? mixBtn.getTooltip() : what == "refine" ? refineBtn.getTooltip() : masterBtn.getTooltip());
         }
@@ -234,7 +246,7 @@ private:
     AutoMix& autoMix;
     FlowTab mixBtn { "MIX", 1 }, turnTab { "YOUR TURN", 2 }, refineBtn { "REFINE", 3 }, masterBtn { "MASTER", 4 };
     juce::TextButton reviewBtn { "REVIEW" }, reportBtn { "REPORT" }, versionsBtn { "VERSIONS" }, saveBtn { "SAVE" }, exportBtn { "EXPORT" };
-    juce::TextButton startBtn { "START MIX" };
+    juce::TextButton startBtn { "START MIX" }, lazyBtn { "LAZY" };
     juce::String page;   // the page you're on
     bool wasRunning = false;
     juce::Rectangle<int> arrow1, arrow2, arrow3, statusArea;
@@ -264,8 +276,9 @@ private:
     {
         const bool running = autoMix.isRunning();
         if (running) doingKind = autoMix.status()["doing"].toString();   // also when Claude started it
-        if (wasRunning && ! running && autoMix.lastError().isEmpty() && (doingKind == "mix" || doingKind == "refine"))
+        if (wasRunning && ! running && autoMix.lastError().isEmpty() && (doingKind == "mix" || doingKind == "refine") && autoMix.kind() != "master")
             setPage ("turn");   // mixed: your turn
+        if (running && autoMix.kind() == "master" && page != "master") setPage ("master");   // Lazy Mode went on to MASTER: its page
         wasRunning = running;
         refresh();
     }

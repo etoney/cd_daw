@@ -1506,7 +1506,9 @@ int main (int argc, char** argv)
         st = ai.run ("refine", cdd::obj ({ { "wait", true } }));
         for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
         check (st["stage"] == "mixed", "REFINE runs to the end");
-        check (st["review_request"] == "after_mix", "and asks Claude to review the mix, unasked");
+        check (st["review_request"].toString().isEmpty(), "REFINE doesn't ask for a review: that waits for the master");
+        check (am.exportedFiles().size() == 1 && am.exportedFiles()[0].contains ("Refined Mix") && juce::File (am.exportedFiles()[0]).existsAsFile(),
+               "REFINE leaves a copy of the refined mix in the exports folder");
         check (std::abs (cdd::Session::volumeDb (v) - voxNow) < 0.05, "REFINE keeps the vocal fader where you put it (" + juce::String (cdd::Session::volumeDb (v), 2) + ")");
         check (cdd::Session::firstOfKind (v, "de-esser") == nullptr, "REFINE doesn't put back an effect you took off");
         check (std::abs (bc->stored (bc->indexOf ("ratio")) - 8.0) < 0.01 && std::abs (bc->stored (bc->indexOf ("threshold_db")) + 30.0) < 0.01,
@@ -1740,6 +1742,34 @@ int main (int argc, char** argv)
         auto ss = c.run ("session", {});
         check (ss["sections"].getArray()->size() == 5 && (bool) (*ss["notes"].getArray())[0]["done"] && (*ss["notes"].getArray())[0]["track"] == "Gtr L"
                && ss["folders"].getArray()->size() == 5, "the session describes sections, notes and folders");
+        {   // markers: where the sections meet; moving one moves both edges, a new one and its removal leave the sections alone
+            juce::StringArray times;
+            for (auto& m : *ss["markers"].getArray()) times.add (juce::String ((double) m["time"], 2));
+            check (times.joinIntoString (" ") == "1.00 2.50 3.50 4.50", "markers sit where the sections meet (" + times.joinIntoString (" ") + ")");
+            const auto mid = (*ss["markers"].getArray())[1]["id"].toString();
+            c.run ("sections", cdd::obj ({ { "action", "move-marker" }, { "marker", mid }, { "time", 2.7 } }));
+            check (std::abs ((double) s.sections()[1]["end"] - 2.7) < 1e-6 && std::abs ((double) s.sections()[2]["start"] - 2.7) < 1e-6,
+                   "moving a marker moves the end of one section and the start of the next");
+            c.run ("sections", cdd::obj ({ { "action", "move-marker" }, { "marker", mid }, { "time", 9.0 } }));
+            check (std::abs ((double) s.markers()[1]["time"] - 3.49) < 1e-6, "a marker can't pass the next one");
+            c.run ("sections", cdd::obj ({ { "action", "move-marker" }, { "marker", mid }, { "time", 2.5 } }));
+            auto added = c.run ("sections", cdd::obj ({ { "action", "add-marker" }, { "time", 5.2 } }));
+            juce::String newId;
+            for (auto& m : *added["markers"].getArray()) if (std::abs ((double) m["time"] - 5.2) < 1e-6) newId = m["id"].toString();
+            c.run ("sections", cdd::obj ({ { "action", "remove-marker" }, { "marker", newId } }));
+            check (newId.isNotEmpty() && s.markers().size() == 4 && s.sections().size() == 5, "a marker dropped and taken away again leaves the sections as they were");
+            // removing a marker between two sections joins them (the first one's name)
+            cdd::Session s2 (engine);
+            s2.addStems ({ files[0] });
+            s2.addSection ("Verse", 0.0, 2.0);
+            s2.addSection ("Chorus", 2.0, 4.0);
+            juce::ValueTree at2;
+            for (auto m : s2.markers()) if (std::abs ((double) m["time"] - 2.0) < 1e-6) at2 = m;
+            s2.removeMarker (at2);
+            check (s2.sections().size() == 1 && s2.sections()[0]["name"].toString() == "Verse" && std::abs ((double) s2.sections()[0]["end"] - 4.0) < 1e-6,
+                   "removing the marker between two sections joins them");
+            check (s2.spanAround (5.0).first == 4.0 && std::abs (s2.spanAround (1.0).first) < 1e-9, "the span a click lands in: between markers, or from the song's start");
+        }
 
         // effects on part of a track: a level change in the choruses, a reverb on one hit
         c.run ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "trim" }, { "settings", cdd::obj ({ { "gain_db", 6.0 } }) }, { "section", "Chorus" } }));
@@ -1849,6 +1879,20 @@ int main (int argc, char** argv)
                 v.keyPressed (juce::KeyPress (juce::KeyPress::rightKey, juce::ModifierKeys::altModifier, 0));
                 check (std::abs (cdd::Session::pan (kick) - juce::jlimit (-1.0, 1.0, p0 + 0.05)) < 0.002, "Option/Alt+Right nudges the pan 5%");
                 cdd::Session::setVolumeDb (kick, l0); cdd::Session::setPan (kick, p0);
+            }
+            {   // section markers from the keyboard: M drops one at the playhead, Right nudges it 10 ms, Shift+Left 1 ms, Delete removes it
+                const int before = s.markers().size();
+                s.transport().setPosition (te::TimePosition::fromSeconds (1.234));
+                v.keyPressed (juce::KeyPress ('m', {}, 'm'));
+                juce::ValueTree mk;
+                for (auto m : s.markers()) if (std::abs ((double) m["time"] - 1.234) < 1e-6) mk = m;
+                check (s.markers().size() == before + 1 && mk.isValid() && v.getView().selectedMarker == mk["id"].toString(), "M drops a marker at the playhead, picked");
+                v.keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+                v.keyPressed (juce::KeyPress (juce::KeyPress::leftKey, juce::ModifierKeys::shiftModifier, 0));
+                check (std::abs ((double) mk["time"] - 1.243) < 1e-6, "Right nudges it 10 ms, Shift+Left back 1 ms (" + juce::String ((double) mk["time"], 4) + ")");
+                if (shots != juce::File()) { v.repaint(); pump (100); snapshot (v, shots.getChildFile ("markers.png")); }
+                v.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                check (s.markers().size() == before && v.getView().selectedMarker.isEmpty(), "Delete takes the picked marker away");
             }
             // STOP on the working window: MIX stops after the step it's on; stopped in its passes, it counts as mixed
             auto& am = v.getAutoMix();
@@ -1963,8 +2007,12 @@ int main (int argc, char** argv)
         auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
         check (cdd::Session::role (byName ("Backing Vox 1")) == "Backing Vocal" && cdd::Session::role (byName ("Harmony Vox")) == "Backing Vocal"
                && cdd::Session::role (byName ("Lead Vox DT1")) == "Lead Vocal", "vocals: the lead, its double and the backing vocals known by name");
+        am.command ("mix-status", cdd::obj ({ { "lazy", true } }));   // Lazy Mode: MIX goes on through MASTER by itself
         auto st = am.runNow ("mix");
-        check (st["stage"] == "mixed", "vocals: MIX runs to the end");
+        check (st["stage"] == "mastered" && juce::File (st["master_file"].toString()).existsAsFile() && (bool) st["lazy_mode"],
+               "Lazy Mode: one START runs MIX and then MASTER, no stop in between (" + st["stage"].toString() + ")");
+        bool saidLazy = false; for (auto& l : am.report()) saidLazy = saidLazy || l.contains ("Lazy Mode");
+        check (saidLazy && s.edit().state.getProperty ("cdReviewRequest").toString() == "after_master", "the report says so, and Claude is asked to review the master");
         // each vocal as it goes into the mix (its chain and fader), while it sings
         auto loud = [&] (const juce::String& name)
         {

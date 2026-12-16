@@ -213,6 +213,7 @@ public:
         sessionFile = f;
         current = {};
         changes.clear();
+        removeProxyTracks();   // left by a MASTER that didn't finish
         relocate();
         afterLoad();
         ProjectList::add (f);
@@ -288,7 +289,33 @@ public:
     }
 
     //==============================================================================
-    juce::Array<te::AudioTrack*> tracks() const { return te::getAudioTracks (*editPtr); }
+    juce::Array<te::AudioTrack*> tracks() const
+    {
+        auto a = te::getAudioTracks (*editPtr);
+        a.removeIf ([] (te::AudioTrack* t) { return (bool) t->state.getProperty ("cdProxy", false); });   // MASTER's stand-in: not a track of yours
+        return a;
+    }
+    /** MASTER's stand-in for the mix: the mix rendered once, on a track of its own (hidden, muted), so each mastering
+        round renders one track instead of every stem. */
+    te::AudioTrack* addProxyTrack (const juce::File& mix)
+    {
+        const te::Edit::UndoTransactionInhibitor noUndo (*editPtr);
+        auto* t = editPtr->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*editPtr), nullptr).get();
+        if (t == nullptr) return nullptr;
+        t->state.setProperty ("cdProxy", true, nullptr);
+        t->setName ("(mastering)");
+        te::AudioFile af (engine, mix);
+        const auto len = te::TimeDuration::fromSeconds (af.getLength());
+        t->insertWaveClip ("mix", mix, { { 0s, te::toPosition (len) }, {} }, false);
+        t->setMute (true);
+        return t;
+    }
+    void removeProxyTracks()
+    {
+        const te::Edit::UndoTransactionInhibitor noUndo (*editPtr);
+        for (auto* t : te::getAudioTracks (*editPtr))
+            if ((bool) t->state.getProperty ("cdProxy", false)) editPtr->deleteTrack (t);
+    }
 
     /** Each file on a new track, starting at `start` (stems: 0:00). Returns the new clips. */
     juce::Array<te::WaveAudioClip*> addStems (const juce::Array<juce::File>& files, te::TimePosition start = 0s)
@@ -506,10 +533,107 @@ public:
         editPtr->state.setProperty ("cdNextItem", n + 1, nullptr);
         return prefix + juce::String (n);
     }
-    /** A section; one that overlaps it is trimmed (sections don't overlap). */
+    //==============================================================================
+    // Markers: dropped with M while the song plays. The spans between them (and the song's start and end) are where
+    // sections go: click one to name it. Moving a marker moves the sections' edges that sit on it.
+    static inline const juce::Identifier markersId { "CDMARKERS" };
+    juce::ValueTree markersTree() { return editPtr->state.getOrCreateChildWithName (markersId, nullptr); }
+    juce::Array<juce::ValueTree> markers()
+    {
+        if (markersTree().getNumChildren() == 0 && sectionsTree().getNumChildren() > 0) markersFromSections();
+        juce::Array<juce::ValueTree> out;
+        for (auto c : markersTree()) out.add (c);
+        std::sort (out.begin(), out.end(), [] (const juce::ValueTree& a, const juce::ValueTree& b) { return (double) a["time"] < (double) b["time"]; });
+        return out;
+    }
+    double songEnd() { return juce::jmax (1.0, length().inSeconds()); }
+    /** A marker at this time (none closer than 20 ms to another, none at the very start or end). */
+    juce::ValueTree addMarker (double t)
+    {
+        t = juce::jlimit (0.0, songEnd(), t);
+        if (t < 0.02 || t > songEnd() - 0.02) return {};
+        for (auto m : markersTree()) if (std::abs ((double) m["time"] - t) < 0.02) return m;
+        juce::ValueTree v ("MARKER");
+        v.setProperty ("id", nextItemId ("m"), nullptr);
+        v.setProperty ("time", t, nullptr);
+        markersTree().appendChild (v, &editPtr->getUndoManager());
+        return v;
+    }
+    /** Moves a marker (it stays between its neighbours); the section edges on it go with it. */
+    void moveMarker (juce::ValueTree m, double t)
+    {
+        if (! m.isValid()) return;
+        auto& um = editPtr->getUndoManager();
+        const double old = m["time"];
+        double lo = 0.0, hi = songEnd();
+        for (auto o : markers())
+        {
+            if (o == m) continue;
+            const double ot = o["time"];
+            if (ot < old) lo = juce::jmax (lo, ot); else hi = juce::jmin (hi, ot);
+        }
+        t = juce::jlimit (lo + 0.01, hi - 0.01, t);
+        for (auto sec : sectionsTree())
+        {
+            if (std::abs ((double) sec["start"] - old) < 0.001) sec.setProperty ("start", t, &um);
+            if (std::abs ((double) sec["end"] - old) < 0.001) sec.setProperty ("end", t, &um);
+        }
+        m.setProperty ("time", t, &um);
+        syncSectionLevels();
+    }
+    /** Removes a marker: the spans on either side become one (the earlier one's section, if any, takes both). */
+    void removeMarker (juce::ValueTree m)
+    {
+        if (! m.isValid()) return;
+        auto& um = editPtr->getUndoManager();
+        const double t = m["time"];
+        auto [a, b] = spanAround (t);   // the span that starts at it: b is the next edge
+        juce::ignoreUnused (a);
+        juce::ValueTree before, after;
+        for (auto sec : sectionsTree())
+        {
+            if (std::abs ((double) sec["end"] - t) < 0.001) before = sec;
+            if (std::abs ((double) sec["start"] - t) < 0.001) after = sec;
+        }
+        if (before.isValid()) { if (after.isValid()) sectionsTree().removeChild (after, &um); before.setProperty ("end", b, &um); }
+        else if (after.isValid()) after.setProperty ("start", spanBefore (t), &um);
+        markersTree().removeChild (m, &um);
+        syncSectionLevels();
+    }
+    /** The span (between markers, or the song's start and end) that holds this time. */
+    std::pair<double, double> spanAround (double t)
+    {
+        double a = 0.0, b = songEnd();
+        for (auto m : markers())
+        {
+            const double mt = m["time"];
+            if (mt <= t + 1e-6) a = mt; else { b = mt; break; }
+        }
+        return { a, b };
+    }
+    double spanBefore (double t)
+    {
+        double a = 0.0;
+        for (auto m : markers()) { const double mt = m["time"]; if (mt < t - 1e-6) a = mt; }
+        return a;
+    }
+    /** An older session with sections and no markers: markers where its sections begin and end. */
+    void markersFromSections()
+    {
+        for (auto sec : sectionsTree()) { addMarker ((double) sec["start"]); addMarker ((double) sec["end"]); }
+    }
+
+    /** A section; one that overlaps it is trimmed (sections don't overlap). Markers go at its edges. */
     juce::ValueTree addSection (const juce::String& name, double start, double end, const juce::String& directions = {})
     {
         if (end < start) std::swap (start, end);
+        if (markersTree().getNumChildren() == 0 && sectionsTree().getNumChildren() > 0) markersFromSections();
+        addMarker (start); addMarker (end);
+        for (int i = markersTree().getNumChildren(); --i >= 0;)   // no marker cuts through the new section
+        {
+            const double t = markersTree().getChild (i)["time"];
+            if (t > start + 0.001 && t < end - 0.001) markersTree().removeChild (i, &editPtr->getUndoManager());
+        }
         auto& um = editPtr->getUndoManager();
         auto tree = sectionsTree();
         for (int i = tree.getNumChildren(); --i >= 0;)

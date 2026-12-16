@@ -25,7 +25,7 @@ INSTRUCTIONS = """\
 CDMC CRUCIBLE (Castle Danger's stem processing tool): when it's open, use the daw_* tools.
 REFERENCE SUGGESTIONS: when daw_session shows suggest_request (the user pressed SUGGEST) or the user asks for
 reference songs, call daw_suggest: match the stems' own genre, whatever it is, and post the songs so they show in Crucible.
-REVIEWING THE MIX: Crucible asks for a review by itself when REFINE and MASTER finish, and the user can
+REVIEWING THE MIX: Crucible asks for a review by itself when MASTER finishes, and the user can
 press REVIEW any time. Whenever daw_stage or daw_session shows a review_request, or the user asks, do the
 review right away without waiting to be asked again: call daw_review: it gives the checklist and the measurements for the stage. Add the judgment
 the numbers can't (the reference may differ for a reason that doesn't apply; what the user said
@@ -250,14 +250,17 @@ def build_server():
         "it stops getting closer, ending at -6 dBFS true peak; nothing waits for approval. refine: after the user's own "
         "changes, keeps whatever they changed exactly as they left it and fits the rest around it. master: the mastering "
         "chain (tone, glue, limiter) to -9 LUFS with the true peak at -1 dBFS, then exports the master to Bounces. "
-        "status: what it's doing, the stage, and the report of what it did and why; after refine and master it shows "
+        "status: what it's doing, the stage, and the report of what it did and why; after master it shows "
         "review_request: review it then (daw_review) without being asked. wait=true returns when it's done "
-        "(minutes on a long song); otherwise it starts and you can poll status."))
+        "(minutes on a long song); otherwise it starts and you can poll status. lazy=true turns on Lazy Mode (the user's LAZY "
+        "button): mix then carries straight on through master with no stop for the user's changes; lazy=false turns it off."))
     @_blocking
-    def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False) -> dict:
+    def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False,
+                  lazy: bool | None = None) -> dict:
+        extra = {} if lazy is None else {"lazy": lazy}
         if action == "status":
-            return _daw("mix-status")
-        return _daw(action, timeout=3600.0 if wait else 30.0, wait=wait)
+            return _daw("mix-status", **extra)
+        return _daw(action, timeout=3600.0 if wait else 30.0, wait=wait, **extra)
 
     @app.tool(description=(
         "CDMC Crucible: mastering targets. Presets (Loud rock -9 LUFS, Spotify, YouTube, Tidal, Amazon -14, Deezer -15, "
@@ -327,13 +330,17 @@ def build_server():
     @app.tool(description="CDMC Crucible: the song's sections (Intro, Verse, Chorus 2...) with the user's directions for each. "
                           "action list, add {name, start, end (seconds), directions, gain_db}, set {section (id or name), name, start, end, "
                           "directions, gain_db}, remove {section}. gain_db makes the whole mix louder or quieter in that section "
-                          "(a trim on the master that works only there; 0 removes it). Sections don't overlap (a new one trims the others).")
+                          "(a trim on the master that works only there; 0 removes it). Sections don't overlap (a new one trims the others). "
+                          "Markers: the user drops them with M while the song plays and names the spans between them; "
+                          "add-marker {time}, move-marker {marker, time} (section edges on it move too), remove-marker {marker} "
+                          "(the spans on either side join).")
     @_blocking
-    def daw_sections(action: Literal["list", "add", "set", "remove"] = "list", name: str | None = None,
-                     start: float | None = None, end: float | None = None, directions: str | None = None,
-                     section: str | None = None, gain_db: float | None = None) -> dict:
+    def daw_sections(action: Literal["list", "add", "set", "remove", "add-marker", "move-marker", "remove-marker"] = "list",
+                     name: str | None = None, start: float | None = None, end: float | None = None, directions: str | None = None,
+                     section: str | None = None, gain_db: float | None = None, marker: str | None = None,
+                     time: float | None = None) -> dict:
         args = {k: v for k, v in {"name": name, "start": start, "end": end, "directions": directions, "section": section,
-                                   "gain_db": gain_db}.items() if v is not None}
+                                   "gain_db": gain_db, "marker": marker, "time": time}.items() if v is not None}
         return _daw("sections", action=action, **args)
 
     @app.tool(description="CDMC Crucible: notes on the timeline (the user's, or yours): what should change there. "

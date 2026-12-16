@@ -29,6 +29,7 @@ struct View
     te::AudioTrack* hlTrack = nullptr;
     double hlStart = 0, hlEnd = 0;
     bool hasHighlight() const { return hlTrack != nullptr && hlEnd - hlStart > 0.01; }
+    juce::String selectedMarker;   // a section marker picked in the ruler: Left/Right nudge it, Delete removes it
     std::function<void()> changed;
     std::function<void (te::AudioTrack*, double, double)> onHighlightMenu;   // right-click on the highlight
 
@@ -768,13 +769,14 @@ public:
     static constexpr int loopH = 11;   // the loop strip along the top
     static constexpr int secH = 17;    // the song's sections and the notes, along the bottom
     int timeBottom() const { return getHeight() - secH; }
-    std::function<void (double, double)> onRangeMenu;          // a range dragged in the sections strip
+    std::function<void (double, double)> onRangeMenu;          // a span between markers clicked in the sections strip
     std::function<void (juce::ValueTree)> onSectionMenu, onNoteMenu;
     Ruler (Session& s, View& v) : session (s), view (v)
     {
         setTooltip ("Click or drag to move the playhead. Drag along the top strip to set the loop (it snaps to beats); "
-                    "click the loop to turn it on or off (L). Drag along the bottom strip to mark a song section or add a note for Claude; "
-                    "click a section or a note's flag for more.");
+                    "click the loop to turn it on or off (L). Song sections, along the bottom strip: press M while it plays to drop a marker; "
+                    "click between two markers to name the section; click a marker to pick it, then Left/Right nudge it (10 ms, Shift 1 ms), "
+                    "drag it, or Delete removes it.");
     }
     void paint (juce::Graphics& g) override
     {
@@ -829,10 +831,11 @@ public:
         {
             auto strip = juce::Rectangle<int> (0, timeBottom() + 1, getWidth(), secH - 2);
             g.setColour (juce::Colour (0xff0b0b0c)); g.fillRect (strip);
-            if (session.sections().isEmpty() && ! dragRange)
+            const auto marks = session.markers();
+            if (session.sections().isEmpty() && marks.isEmpty())
             {   // empty: say what it's for
                 g.setFont (neo::caps (8.0f)); g.setColour (neo::textFaint);
-                g.drawText ("SONG SECTIONS: DRAG HERE TO MARK A VERSE, CHORUS... (OR DRAG ACROSS A TRACK, THEN RIGHT-CLICK)",
+                g.drawText ("SONG SECTIONS: PRESS M WHILE IT PLAYS TO DROP A MARKER, THEN CLICK BETWEEN TWO MARKERS TO NAME THE SECTION",
                             strip.reduced (8, 0), juce::Justification::centredLeft, true);
             }
             for (auto sec : session.sections())
@@ -847,10 +850,29 @@ public:
                 g.drawText (sec["name"].toString().toUpperCase() + (std::abs (gl) > 0.01 ? "  " + juce::String (gl > 0 ? "+" : "") + juce::String (gl, 0) + " DB" : juce::String())
                             + (hasDir ? "  *" : ""), block.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
             }
-            if (dragRange && std::abs (dragB - dragA) > 0.01)
-            {
-                const int x1 = view.x (juce::jmin (dragA, dragB)), x2 = view.x (juce::jmax (dragA, dragB));
-                g.setColour (juce::Colours::white.withAlpha (0.25f)); g.fillRect (x1, strip.getY(), x2 - x1, strip.getHeight());
+            if (hoverSpan.getLength() > 0)
+            {   // the span the mouse is over: click to name it
+                const int x1 = view.x (hoverSpan.getStart()), x2 = view.x (hoverSpan.getEnd());
+                g.setColour (juce::Colours::white.withAlpha (0.08f)); g.fillRect (x1, strip.getY(), x2 - x1, strip.getHeight());
+            }
+            for (auto m : marks)
+            {   // the markers: a red line and a small flag; the picked one bright, with its time
+                const float x = (float) view.x ((double) m["time"]);
+                const bool sel = m["id"].toString() == view.selectedMarker;
+                const auto col = sel ? juce::Colour (0xffff6a6e) : neo::red.withAlpha (0.9f);
+                g.setColour (col);
+                g.fillRect (x - (sel ? 1.0f : 0.5f), (float) loopH + 1, sel ? 2.0f : 1.2f, (float) getHeight() - loopH - 1);
+                juce::Path flag;
+                flag.addTriangle (x - 5.0f, (float) strip.getY(), x + 5.0f, (float) strip.getY(), x, (float) strip.getY() + 7.0f);
+                g.fillPath (flag);
+                if (sel)
+                {
+                    g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain)));
+                    auto lbl = juce::Rectangle<float> (x + 4, (float) loopH + 1, 64, (float) (timeBottom() - loopH - 2));
+                    g.setColour (juce::Colour (0xff0d0d0f)); g.fillRect (lbl.withWidth (62));
+                    g.setColour (juce::Colour (0xffff9a9d));
+                    g.drawText (timeString ((double) m["time"], true), lbl.toNearestInt(), juce::Justification::centredLeft);
+                }
             }
             for (auto n : session.notes())
             {
@@ -870,16 +892,23 @@ public:
     {
         inStrip = e.y > timeBottom();
         if (inStrip)
-        {   // a note's flag or a section: its menu; elsewhere drag a range
+        {   // a marker: pick it (and drag it); a note's flag: its menu; a span: named on the click
             const double t = view.t (e.x);
+            grabbed = {};
+            for (auto m : session.markers())
+                if (std::abs (view.x ((double) m["time"]) - e.x) <= 5)
+                {
+                    grabbed = m;
+                    view.selectedMarker = m["id"].toString();
+                    session.edit().getUndoManager().beginNewTransaction ("Move marker");
+                    if (auto* p = getParentComponent()) p->repaint();
+                    repaint();
+                    return;
+                }
             for (auto n : session.notes())
                 if (std::abs (view.x ((double) n["start"]) - e.x) <= 5) { inStrip = false; if (onNoteMenu) onNoteMenu (n); return; }
-            if (e.mods.isPopupMenu())
-            {
-                for (auto sec : session.sections())
-                    if (t >= (double) sec["start"] && t < (double) sec["end"]) { inStrip = false; if (onSectionMenu) onSectionMenu (sec); return; }
-            }
-            dragRange = true; dragA = dragB = snapBeat (t);
+            view.selectedMarker = {};
+            juce::ignoreUnused (t);
             return;
         }
         inLoop = e.y <= loopH + 1;
@@ -893,7 +922,16 @@ public:
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (inStrip) { if (dragRange) { dragB = snapBeat (view.t (e.x)); repaint(); } return; }
+        if (inStrip)
+        {
+            if (grabbed.isValid() && e.getDistanceFromDragStart() >= 2)
+            {
+                session.moveMarker (grabbed, snapBeat (view.t (e.x)));
+                if (auto* p = getParentComponent()) p->repaint();
+                repaint();
+            }
+            return;
+        }
         if (! inLoop)
         {
             session.transport().setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, view.t (e.x))));
@@ -924,13 +962,15 @@ public:
         if (inStrip)
         {
             inStrip = false;
-            const bool moved = dragRange && std::abs (dragB - dragA) > 0.05;
-            const double a = juce::jmin (dragA, dragB), b = juce::jmax (dragA, dragB);
-            dragRange = false; repaint();
-            if (moved) { if (onRangeMenu) onRangeMenu (a, b); }
-            else
-                for (auto sec : session.sections())   // a click on a section: its menu
-                    if (a >= (double) sec["start"] && a < (double) sec["end"]) { if (onSectionMenu) onSectionMenu (sec); break; }
+            const bool wasMarker = grabbed.isValid();
+            grabbed = {};
+            repaint();
+            if (wasMarker || e.getDistanceFromDragStart() >= 3) return;
+            const double t = view.t (e.x);
+            for (auto sec : session.sections())   // a named span: its menu (name, level, directions...)
+                if (t >= (double) sec["start"] && t < (double) sec["end"]) { if (onSectionMenu) onSectionMenu (sec); return; }
+            const auto span = session.spanAround (t);   // between two markers: name it
+            if (onRangeMenu) onRangeMenu (span.first, span.second);
             return;
         }
         if (inLoop && e.getDistanceFromDragStart() < 3 && grab == whole) session.setLooping (! session.looping());   // click the loop: on or off
@@ -942,8 +982,23 @@ private:
     Session& session;
     View& view;
     enum Grab { newRange, startEdge, endEdge, whole } grab = newRange;
-    bool inLoop = false, inStrip = false, dragRange = false;
-    double dragA = 0, dragB = 0;
+    bool inLoop = false, inStrip = false;
+    juce::ValueTree grabbed;               // the marker being dragged
+    juce::Range<double> hoverSpan;         // the span under the mouse in the sections strip
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        juce::Range<double> h;
+        if (e.y > timeBottom())
+        {
+            bool onMarker = false;
+            for (auto m : session.markers()) onMarker = onMarker || std::abs (view.x ((double) m["time"]) - e.x) <= 5;
+            setMouseCursor (onMarker ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::PointingHandCursor);
+            if (! onMarker) { const auto sp = session.spanAround (view.t (e.x)); h = { sp.first, sp.second }; }
+        }
+        else setMouseCursor (juce::MouseCursor::NormalCursor);
+        if (h != hoverSpan) { hoverSpan = h; repaint(); }
+    }
+    void mouseExit (const juce::MouseEvent&) override { if (! hoverSpan.isEmpty()) { hoverSpan = {}; repaint(); } }
     std::pair<double, double> downLoop;
     double snapBeat (double t) const
     {
@@ -1518,7 +1573,7 @@ public:
         area.onLayoutChanged = [this] { layoutArea(); };
         area.onUngroup = [this] { if (! session.folders().isEmpty()) toggleFolders(); };
         view.onHighlightMenu = [this] (te::AudioTrack* t, double a, double b) { highlightMenu (t, a, b); };
-        ruler.onRangeMenu = [this] (double a, double b) { rangeMenu (a, b, nullptr); };
+        ruler.onRangeMenu = [this] (double a, double b) { spanMenu (a, b); };
         ruler.onSectionMenu = [this] (juce::ValueTree v) { sectionMenu (v); };
         ruler.onNoteMenu = [this] (juce::ValueTree v) { noteMenu (v); };
         addAndMakeVisible (meters);
@@ -1785,6 +1840,7 @@ public:
                 return true;
             }
         }
+        if (! k.getModifiers().isCommandDown() && markerKey (k)) return true;
         if (k == juce::KeyPress::homeKey || k == juce::KeyPress::returnKey) { session.transport().setPosition (0s); repaintAll(); return true; }
         // fine tuning the picked tracks: Up/Down the level (0.5 dB, Shift 0.1), Option/Alt + Left/Right the pan (5%, Shift 1%)
         if (! k.getModifiers().isCommandDown() && nudgeLevelOrPan (k)) return true;
@@ -2212,15 +2268,61 @@ private:
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();
     }
-    /** Shows the files a finished MASTER or export wrote: the folder opens with the file picked (Finder or Explorer),
+    /** Section markers from the keyboard: M drops one at the playhead (while it plays, too). With one picked:
+        Left/Right nudge it 10 ms (Shift: 1 ms, Option/Alt: a beat), Delete/Backspace removes it, Escape lets it go. */
+    bool markerKey (const juce::KeyPress& k)
+    {
+        const auto c = juce::CharacterFunctions::toUpperCase (k.getTextCharacter());
+        if (c == 'M' && ! k.getModifiers().isAnyModifierKeyDown())
+        {
+            session.edit().getUndoManager().beginNewTransaction ("Marker");
+            auto m = session.addMarker (session.transport().getPosition().inSeconds());
+            if (m.isValid()) view.selectedMarker = m["id"].toString();
+            repaintAll();
+            return true;
+        }
+        if (view.selectedMarker.isEmpty()) return false;
+        juce::ValueTree m;
+        for (auto x : session.markers()) if (x["id"].toString() == view.selectedMarker) m = x;
+        if (! m.isValid()) { view.selectedMarker = {}; return false; }
+        const int code = k.getKeyCode();
+        if (code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey)
+        {
+            const double dir = code == juce::KeyPress::leftKey ? -1.0 : 1.0;
+            double step = k.getModifiers().isShiftDown() ? 0.001 : 0.010;
+            if (k.getModifiers().isAltDown()) step = 60.0 / juce::jmax (20.0, session.tempo());
+            session.edit().getUndoManager().beginNewTransaction ("Nudge marker");
+            session.moveMarker (m, (double) m["time"] + dir * step);
+            repaintAll();
+            return true;
+        }
+        if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
+        {
+            session.edit().getUndoManager().beginNewTransaction ("Remove marker");
+            session.removeMarker (m);
+            view.selectedMarker = {};
+            repaintAll();
+            return true;
+        }
+        if (k == juce::KeyPress::escapeKey) { view.selectedMarker = {}; repaintAll(); return true; }
+        return false;
+    }
+    /** Shows the files a finished REFINE, MASTER or export wrote: the folder opens with the file picked (Finder or Explorer),
         so you see where it went. Not after STOP or an error, and not in the tests. */
     void revealWhatWasMade()
     {
         const auto kind = autoMix.kind();
-        if (! revealFiles || (kind != "master" && kind != "export") || autoMix.lastError().isNotEmpty()
+        if (! revealFiles || (kind != "master" && kind != "export" && kind != "refine") || autoMix.lastError().isNotEmpty()
             || autoMix.status()["doing"].toString() == "Stopped") return;
         juce::File made = autoMix.exportedFiles().isEmpty() ? autoMix.masterFileNow() : juce::File (autoMix.exportedFiles()[0]);
         if (made.existsAsFile()) made.revealToUser();
+        if (kind == "master" && made.existsAsFile())
+        {   // Claude can't be woken from here: the request to paste into Claude is ready on the clipboard
+            juce::SystemClipboard::copyTextToClipboard ("In Crucible, review the master.");
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Mastered",
+                "The master is in the folder that just opened: " + made.getFileName() + "\n\nFor Claude's review against your reference, paste "
+                "into Claude (copied for you): \u201cIn Crucible, review the master.\u201d", "OK", this);
+        }
     }
     /** SUGGEST: asks Claude for reference songs in the stems' own genre; they show in CLAUDE'S CHANGES. */
     void askForSuggestions()
@@ -2304,6 +2406,26 @@ private:
             return true;
         }
         return false;
+    }
+    /** A span between markers in the ruler: name it from the list (or loop it, or leave a note). */
+    void spanMenu (double a, double b)
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("NAME THIS SECTION:  " + timeString (a, false) + " - " + timeString (b, false));
+        auto names = sectionNames();
+        for (int i = 0; i < names.size(); ++i) m.addItem (200 + i, names[i]);
+        m.addItem (299, "Another name...");
+        m.addSeparator();
+        m.addItem (2, "Add a note for Claude...");
+        m.addItem (3, "Loop it");
+        juce::Component::SafePointer<DawView> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, a, b] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (safe->handleSectionChoice (r, a, b)) return;
+            if (r == 2) safe->addNoteAt (a, b, nullptr);
+            if (r == 3) { safe->session.setLoop (a, b); safe->session.setLooping (true); safe->repaintAll(); }
+        });
     }
     void rangeMenu (double a, double b, te::AudioTrack* t)
     {

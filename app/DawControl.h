@@ -347,7 +347,7 @@ public:
                       { "length", round3 (session.length().inSeconds()) },
                       { "playhead", round3 (tp.getPosition().inSeconds()) }, { "playing", tp.isPlaying() },
                       { "song", describeSong() },
-                      { "sections", describeSections() }, { "notes", describeNotes() }, { "folders", describeFolders() },
+                      { "sections", describeSections() }, { "markers", describeMarkers() }, { "notes", describeNotes() }, { "folders", describeFolders() },
                       { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() },
                       { "suggest_request", (bool) session.edit().state.getProperty ("cdSuggestRequest", false) },
                       { "sample_rate", session.edit().engine.getDeviceManager().getSampleRate() },
@@ -1057,6 +1057,12 @@ private:
                             { "directions", c["directions"] }, { "gain_db", round3 (Session::sectionGainDb (c)) } }));
         return out;
     }
+    juce::var describeMarkers()
+    {
+        juce::Array<juce::var> out;
+        for (auto m : session.markers()) out.add (obj ({ { "id", m["id"] }, { "time", round3 ((double) m["time"]) } }));
+        return out;
+    }
     juce::var describeNotes()
     {
         juce::Array<juce::var> out;
@@ -1105,9 +1111,21 @@ private:
                 if (a.hasProperty ("gain_db")) c.setProperty ("gainDb", juce::jlimit (-12.0, 12.0, (double) a["gain_db"]), &um);
             }
         }
-        else if (action != "list") throw CommandError ("sections action is list, add, set or remove");
+        else if (action == "add-marker")
+        {
+            um.beginNewTransaction ("Marker");
+            if (! session.addMarker ((double) a.getProperty ("time", -1.0)).isValid()) throw CommandError ("a marker needs a time inside the song, not at its very start or end");
+        }
+        else if (action == "move-marker" || action == "remove-marker")
+        {
+            auto m = session.findItem (session.markersTree(), a.getProperty ("marker", "").toString());
+            if (! m.isValid()) throw CommandError ("no such marker: give its id (sections list shows the markers)");
+            um.beginNewTransaction ("Marker");
+            if (action == "remove-marker") session.removeMarker (m); else session.moveMarker (m, (double) a.getProperty ("time", (double) m["time"]));
+        }
+        else if (action != "list") throw CommandError ("sections action is list, add, set, remove, add-marker, move-marker or remove-marker");
         if (action != "list") session.syncSectionLevels();
-        return obj ({ { "sections", describeSections() } });
+        return obj ({ { "sections", describeSections() }, { "markers", describeMarkers() } });
     }
     /** Notes on the timeline: list, add {text, start, end, track}, done {note}, reopen {note}, remove {note}. */
     juce::var notesCmd (const juce::var& a)
