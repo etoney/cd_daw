@@ -1625,7 +1625,7 @@ public:
         addAndMakeVisible (masterBtn);
         addAndMakeVisible (foldersBtn);
         foldersBtn.setTooltip ("Group the tracks into buses by instrument (drums, bass, guitars, keys and synths, vocals, FX): each sums its "
-                               "tracks through its own chain, with its own level, mute and solo. Click a bus to see its chain; again to take the tracks back out"); click again to take them out. Click a folder to open or close it.");
+                               "tracks through its own chain, with its own level, mute and solo. Click a bus to see its chain. Click BUS again to take the tracks back out.");
         foldersBtn.onClick = [this] { toggleFolders(); };
         area.onLayoutChanged = [this] { layoutArea(); };
         area.onUngroup = [this] { if (! session.folders().isEmpty()) toggleFolders(); };
