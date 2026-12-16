@@ -1880,6 +1880,18 @@ int main (int argc, char** argv)
                 check (std::abs (cdd::Session::pan (kick) - juce::jlimit (-1.0, 1.0, p0 + 0.05)) < 0.002, "Option/Alt+Right nudges the pan 5%");
                 cdd::Session::setVolumeDb (kick, l0); cdd::Session::setPan (kick, p0);
             }
+            {   // the menu bar: Crucible's actions in menus
+                juce::MenuBarModel& mb = v;
+                check (mb.getMenuBarNames().joinIntoString (",") == "File,Edit,Transport,Mix,View,Help" && mb.getMenuForIndex (3, "Mix").getNumItems() >= 8,
+                       "a menu bar: File, Edit, Transport, Mix, View and Help");
+                const double pps0 = v.getView().pps;
+                mb.menuItemSelected (505, 0);
+                check (v.getView().pps > pps0 * 1.4, "View > Zoom In zooms in");
+                mb.menuItemSelected (506, 0);
+                check (! cdd::ClaudeApi::on(), "API Mode is off until a key is entered");
+                check ((int) cdd::ClaudeApi::jsonIn ("Here it is: {\"summary\": \"ok\", \"findings\": [1, 2]} done")["findings"].size() == 2,
+                       "API Mode reads the JSON out of Claude's answer");
+            }
             {   // section markers from the keyboard: M drops one at the playhead, Right nudges it 10 ms, Shift+Left 1 ms, Delete removes it
                 const int before = s.markers().size();
                 s.transport().setPosition (te::TimePosition::fromSeconds (1.234));

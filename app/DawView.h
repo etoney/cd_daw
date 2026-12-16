@@ -5,6 +5,7 @@
 #include "ChainPanel.h"
 #include "ReferencePlayer.h"
 #include "ProjectsScreen.h"
+#include "ClaudeApi.h"
 #include "MeterBar.h"
 #include "DawControl.h"
 #include "StageBar.h"
@@ -1464,6 +1465,7 @@ private:
 };
 
 class DawView : public juce::Component,
+                public juce::MenuBarModel,
                 public juce::FileDragAndDropTarget,
                 private juce::Timer,
                 private juce::ScrollBar::Listener,
@@ -1670,7 +1672,7 @@ public:
             g.setColour (busy && ! activityOk ? neo::bad : aiShown ? neo::teal : neo::textFaint);
             const bool asked = session.edit().state.getProperty ("cdReviewRequest").toString().isNotEmpty();
             const bool askedSongs = (bool) session.edit().state.getProperty ("cdSuggestRequest", false);
-            g.drawText (busy ? activity.toUpperCase() : asked ? "REVIEW ASKED FOR" : askedSongs ? "SONGS ASKED FOR" : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
+            g.drawText (busy ? activity.toUpperCase() : apiBusy ? juce::String ("CLAUDE IS WORKING") : asked ? "REVIEW ASKED FOR" : askedSongs ? "SONGS ASKED FOR" : (aiShown ? "CONNECTED" : "NOT CONNECTED"), in.withTrimmedTop (2), juce::Justification::topLeft, true);
         }
 
         // the stems bar over the track headers
@@ -2255,6 +2257,7 @@ private:
     {
         auto r = control.run ("review", obj ({ { "action", "request" } }));
         const auto stage = r["requested"].toString();
+        if (ClaudeApi::on()) { apiReview (stage); return; }   // API Mode: Crucible asks Claude itself
         const juce::String what = stage == "before_mix" ? "check the setup before MIX (track types, the reference, my directions and notes)"
                                 : stage == "after_master" ? "review the master against the reference"
                                                           : "review the mix against the reference and tell me what stands out";
@@ -2268,6 +2271,240 @@ private:
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();
     }
+    //==============================================================================
+    // API Mode: Crucible asks Claude itself, with the user's own API key, and shows the answer in CLAUDE'S CHANGES.
+    bool apiBusy = false;
+    void apiRun (const juce::String& what, juce::var context, const juce::String& system, bool web, std::function<void (juce::var)> post)
+    {
+        if (apiBusy) return;
+        apiBusy = true;
+        showActivity ("Claude is " + what + "...", true);
+        repaint();
+        juce::Component::SafePointer<DawView> safe (this);
+        const auto user = juce::JSON::toString (context, true);
+        juce::Thread::launch ([safe, user, system, web, post, what]
+        {
+            juce::var answer; juce::String err;
+            try { answer = ClaudeApi::jsonIn (ClaudeApi::ask (system, user, web)); if (! answer.isObject()) err = "Claude's answer couldn't be read"; }
+            catch (const std::exception& e) { err = e.what(); }
+            juce::MessageManager::callAsync ([safe, answer, err, post, what]
+            {
+                if (safe == nullptr) return;
+                safe->apiBusy = false;
+                if (err.isNotEmpty())
+                {
+                    safe->showActivity ("Claude couldn't finish " + what, false);
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Claude (API Mode)", err, "OK", safe.getComponent());
+                }
+                else
+                {
+                    try { post (answer); safe->showActivity ("Claude finished " + what, true); }
+                    catch (const std::exception& e) { safe->showActivity ("Claude's answer couldn't be used", false); juce::ignoreUnused (e); }
+                    safe->side.show (true);
+                    safe->side.refreshChanges();
+                }
+                safe->repaint();
+            });
+        });
+    }
+    void apiReview (const juce::String& stage)
+    {
+        juce::var ctx;
+        try { ctx = control.run ("review", obj ({ { "action", "context" }, { "stage", stage } })); }
+        catch (const std::exception& e) { showActivity (e.what(), false); return; }
+        const juce::String system =
+            "You are Claude, reviewing a song inside CDMC Crucible, Castle Danger Music Company's stem mixing and mastering app. "
+            "You get the session and measurements as JSON: the tracks with their chains and levels, the mix or master measured "
+            "against the user's reference song, and a checklist for this stage. Follow the checklist. Be specific and practical: "
+            "name tracks, dB, frequency bands and sections; say what to change first and why. Plain words a musician uses. "
+            "Reply with only a JSON object, nothing else: {\"summary\": \"two or three sentences\", \"findings\": "
+            "[{\"kind\": \"issue\" or \"good\" or \"suggestion\", \"text\": \"one or two sentences\", \"track\": \"track name or empty\"}]} "
+            "with 3 to 8 findings.";
+        apiRun ("reviewing the " + juce::String (stage == "after_master" ? "master" : "mix"), ctx, system, false, [this, stage] (juce::var a)
+        {
+            control.run ("review", obj ({ { "action", "post" }, { "stage", stage }, { "summary", a["summary"] }, { "findings", a["findings"] } }));
+        });
+    }
+    void apiSuggest()
+    {
+        juce::var ctx;
+        try { ctx = control.run ("suggest", obj ({ { "action", "context" } })); }
+        catch (const std::exception& e) { showActivity (e.what(), false); return; }
+        const juce::String system =
+            "You are Claude, suggesting reference songs inside CDMC Crucible, Castle Danger Music Company's stem mixing app. "
+            "You get the song's profile as JSON with 'how' (the rules to follow). Use web search to check that each song exists "
+            "and its album and year. Reply with only a JSON object, nothing else: {\"genre\": \"the genre and style\", "
+            "\"suggestions\": [{\"artist\": \"\", \"title\": \"\", \"album\": \"\", \"year\": \"\", \"why\": \"one line\"}]} with 3 to 5 songs.";
+        apiRun ("suggesting reference songs", ctx, system, true, [this] (juce::var a)
+        {
+            control.run ("suggest", obj ({ { "action", "post" }, { "genre", a["genre"] }, { "suggestions", a["suggestions"] } }));
+        });
+    }
+    void apiSettings()
+    {
+        auto* w = new juce::AlertWindow ("API Mode",
+            "With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, REVIEW and SUGGEST answer "
+            "right here, no pasting. Use is billed to your API account by Anthropic. The key is kept in Crucible's settings on this "
+            "computer. Leave it blank to turn API Mode off (requests are copied to paste into the Claude app instead).",
+            juce::MessageBoxIconType::NoIcon, this);
+        w->addTextEditor ("key", ClaudeApi::key(), "API key", true);
+        juce::StringArray names; for (auto* n : ClaudeApi::modelNames) names.add (n);
+        w->addComboBox ("model", names, "Model");
+        int sel = 0; for (int i = 0; i < 3; ++i) if (ClaudeApi::model() == ClaudeApi::models[i]) sel = i;
+        if (auto* cb = w->getComboBoxComponent ("model")) cb->setSelectedItemIndex (sel, juce::dontSendNotification);
+        w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<DawView> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+        {
+            if (safe == nullptr || r != 1) return;
+            ClaudeApi::setKey (w->getTextEditorContents ("key"));
+            if (auto* cb = w->getComboBoxComponent ("model")) ClaudeApi::setModel (ClaudeApi::models[juce::jlimit (0, 2, cb->getSelectedItemIndex())]);
+            safe->showActivity (ClaudeApi::on() ? "API Mode on" : "API Mode off", true);
+            safe->repaint();
+        }), true);
+    }
+
+    //==============================================================================
+    // The menu bar: Crucible's actions in one place (the Mac's menu bar, or the top of the window on Windows).
+    juce::StringArray getMenuBarNames() override { return { "File", "Edit", "Transport", "Mix", "View", "Help" }; }
+    juce::PopupMenu getMenuForIndex (int index, const juce::String&) override
+    {
+        auto item = [] (int id, const juce::String& text, const juce::String& keys = {}, bool enabled = true, bool ticked = false)
+        {
+            juce::PopupMenu::Item it (text);
+            it.setID (id).setEnabled (enabled).setTicked (ticked);
+            it.shortcutKeyDescription = keys;
+            return it;
+        };
+        const bool any = ! session.tracks().isEmpty(), running = autoMix.isRunning();
+        const juce::String cmd = juce::SystemStats::getOperatingSystemType() & juce::SystemStats::MacOSX ? juce::String::fromUTF8 ("\xe2\x8c\x98") : juce::String ("Ctrl+");
+        juce::PopupMenu m;
+        switch (index)
+        {
+            case 0:
+                m.addItem (item (101, "New Project...", cmd + "N"));
+                m.addItem (item (102, "Open...", cmd + "O"));
+                m.addItem (item (103, "Projects"));
+                m.addSeparator();
+                m.addItem (item (104, "Save", cmd + "S"));
+                m.addItem (item (105, "Save As..."));
+                m.addSeparator();
+                m.addItem (item (106, "Add Stems..."));
+                m.addItem (item (107, "Add a Reference Song..."));
+                m.addSeparator();
+                m.addItem (item (108, "Export...", cmd + "E", any));
+                m.addItem (item (109, "Show the Exports Folder"));
+                break;
+            case 1:
+                m.addItem (item (201, "Undo", cmd + "Z", session.edit().getUndoManager().canUndo()));
+                m.addItem (item (202, "Redo", juce::String::fromUTF8 ("\xe2\x87\xa7") + cmd + "Z", session.edit().getUndoManager().canRedo()));
+                m.addSeparator();
+                m.addItem (item (203, "Drop a Section Marker", "M", any));
+                m.addItem (item (204, "Remove the Picked Marker", "Delete", view.selectedMarker.isNotEmpty()));
+                break;
+            case 2:
+                m.addItem (item (301, session.transport().isPlaying() ? "Stop" : "Play", "Space", any));
+                m.addItem (item (302, "Back to the Start", "Home"));
+                m.addItem (item (303, "Loop", "L", true, session.looping()));
+                m.addItem (item (304, "Snap to Beats", {}, true, view.snap));
+                m.addSeparator();
+                m.addItem (item (305, "Audio Settings..."));
+                break;
+            case 3:
+                m.addItem (item (401, autoMix.lazyMode() ? "Start Mix + Master" : "Start Mix", {}, any && ! running));
+                m.addItem (item (402, "Start Refine", {}, any && ! running && autoMix.stage() != "stems"));
+                m.addItem (item (403, "Start Master", {}, any && ! running && autoMix.stage() != "stems"));
+                m.addItem (item (404, "Stop", {}, running));
+                m.addSeparator();
+                m.addItem (item (405, "Lazy Mode (Mix Straight Through Master)", {}, ! running, autoMix.lazyMode()));
+                m.addSeparator();
+                m.addItem (item (406, "Ask Claude for a Review", {}, any));
+                m.addItem (item (407, "Suggest Reference Songs", {}, any));
+                m.addItem (item (408, "What Crucible Did (Report)"));
+                m.addItem (item (409, "Mix Versions..."));
+                m.addSeparator();
+                m.addItem (item (410, "API Mode (Your Claude API Key)...", {}, true, ClaudeApi::on()));
+                break;
+            case 4:
+                m.addItem (item (501, "Folders", {}, true, ! session.folders().isEmpty()));
+                m.addItem (item (502, "Chain"));
+                m.addItem (item (503, "Claude's Changes"));
+                m.addItem (item (504, "Mastering Page", cmd + "E", any));
+                m.addSeparator();
+                m.addItem (item (505, "Zoom In", cmd + "Scroll"));
+                m.addItem (item (506, "Zoom Out", cmd + "Scroll"));
+                break;
+            case 5:
+                m.addItem (item (601, "Keyboard Shortcuts"));
+                m.addItem (item (602, "Report a Bug..."));
+                m.addItem (item (603, "Crucible on castledangermusic.com"));
+                m.addSeparator();
+                m.addItem (item (604, "About Crucible"));
+                break;
+            default: break;
+        }
+        return m;
+    }
+    void menuItemSelected (int id, int) override
+    {
+        switch (id)
+        {
+            case 101: newSession(); break;
+            case 102: openSession(); break;
+            case 103: if (onShowProjects) onShowProjects(); break;
+            case 104: saveSession (false); break;
+            case 105: saveSession (true); break;
+            case 106: browseStems(); break;
+            case 107: browseReferences(); break;
+            case 108: case 504: stageBar.setPage ("master"); break;
+            case 109: { auto d = autoMix.exportFolder(); d.createDirectory(); d.revealToUser(); break; }
+            case 201: session.undo(); needsRefresh = true; break;
+            case 202: session.redo(); needsRefresh = true; break;
+            case 203: markerKey (juce::KeyPress ('m', {}, 'm')); break;
+            case 204: markerKey (juce::KeyPress (juce::KeyPress::deleteKey)); break;
+            case 301: togglePlay(); break;
+            case 302: session.transport().setPosition (0s); repaintAll(); break;
+            case 303: toggleLoop(); break;
+            case 304: view.snap = ! view.snap; snapBtn.setToggleState (view.snap, juce::dontSendNotification); break;
+            case 305: showAudioSettings(); break;
+            case 401: stageBar.setPage ("mix"); stageBar.startPage(); break;
+            case 402: stageBar.setPage ("turn"); stageBar.startPage(); break;
+            case 403: stageBar.setPage ("master"); stageBar.startPage(); break;
+            case 404: autoMix.stop(); working.showNow (false); needsRefresh = true; stageBar.refresh(); repaintAll(); break;
+            case 405: autoMix.setLazyMode (! autoMix.lazyMode()); stageBar.refresh(); break;
+            case 406: askForReview(); break;
+            case 407: askForSuggestions(); break;
+            case 408:
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "What Crucible did", autoMix.report().joinIntoString ("\n\n"), "OK", this);
+                break;
+            case 409: showVersions(); break;
+            case 410: apiSettings(); break;
+            case 501: toggleFolders(); break;
+            case 502: side.show (false); break;
+            case 503: side.show (true); break;
+            case 505: setZoom (view.pps * 1.5, area.getLanes().getWidth() / 2); break;
+            case 506: setZoom (view.pps / 1.5, area.getLanes().getWidth() / 2); break;
+            case 601:
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Keyboard shortcuts",
+                    "Space: play / stop\nHome or Return: back to the start\nL: loop on / off\n"
+                    "M: drop a section marker at the playhead\nWith a marker picked: Left / Right nudge it 10 ms (Shift 1 ms, Option/Alt a beat), Delete removes it\n"
+                    "B (hold): hear BEFORE   R (hold): hear the reference\n"
+                    "Up / Down: the picked tracks' level 0.5 dB (Shift 0.1)\nOption/Alt + Left / Right: their pan 5% (Shift 1%)\n"
+                    "Drag across a track: highlight a part   Cmd/Ctrl + drag: move a clip\n"
+                    "Cmd/Ctrl + S save, Z undo, Shift+Z redo, O open, N new project, E mastering page\nCmd/Ctrl + scroll: zoom", "OK", this);
+                break;
+            case 602: juce::URL ("https://castledangermusic.com/feedback/").launchInDefaultBrowser(); break;
+            case 603: juce::URL ("https://castledangermusic.com/project/crucible/").launchInDefaultBrowser(); break;
+            case 604:
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "CDMC Crucible",
+                    juce::String ("Version ") + CD_DAW_VERSION + " (build " + CD_DAW_BUILD + ")\nBy Castle Danger Music Company\ncastledangermusic.com", "OK", this);
+                break;
+            default: break;
+        }
+        menuItemsChanged();
+    }
+
     /** Section markers from the keyboard: M drops one at the playhead (while it plays, too). With one picked:
         Left/Right nudge it 10 ms (Shift: 1 ms, Option/Alt: a beat), Delete/Backspace removes it, Escape lets it go. */
     bool markerKey (const juce::KeyPress& k)
@@ -2316,6 +2553,7 @@ private:
             || autoMix.status()["doing"].toString() == "Stopped") return;
         juce::File made = autoMix.exportedFiles().isEmpty() ? autoMix.masterFileNow() : juce::File (autoMix.exportedFiles()[0]);
         if (made.existsAsFile()) made.revealToUser();
+        if (kind == "master" && made.existsAsFile() && ClaudeApi::on()) { apiReview ("after_master"); return; }   // API Mode: Claude reviews it now
         if (kind == "master" && made.existsAsFile())
         {   // Claude can't be woken from here: the request to paste into Claude is ready on the clipboard
             juce::SystemClipboard::copyTextToClipboard ("In Crucible, review the master.");
@@ -2328,6 +2566,7 @@ private:
     void askForSuggestions()
     {
         control.run ("suggest", obj ({ { "action", "request" } }));
+        if (ClaudeApi::on()) { apiSuggest(); return; }
         const juce::String prompt = "In Crucible, suggest reference songs for this song.";
         juce::SystemClipboard::copyTextToClipboard (prompt);
         side.show (true);

@@ -46,10 +46,23 @@ private:
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new cdd::CrucibleRoot<cdd::DawView> (e, s), false);
+           #if JUCE_MAC
+            juce::MenuBarModel::setMacMainMenu (&root().getDaw());   // the menus in the Mac's menu bar
+           #else
+            setMenuBar (&root().getDaw());                        // the menus along the top of the window
+           #endif
             setResizable (true, false);
             setResizeLimits (980, 520, 10000, 10000);
             centreWithSize (1400, 820);
             setVisible (true);
+        }
+        ~Window() override
+        {
+           #if JUCE_MAC
+            juce::MenuBarModel::setMacMainMenu (nullptr);
+           #else
+            setMenuBar (nullptr);
+           #endif
         }
         cdd::CrucibleRoot<cdd::DawView>& root() { return *dynamic_cast<cdd::CrucibleRoot<cdd::DawView>*> (getContentComponent()); }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
