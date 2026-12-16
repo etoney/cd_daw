@@ -1624,8 +1624,8 @@ public:
         refBtn.onHold = [this] (bool down) { if (down) holdStart (ReferencePlayer::reference, 0); else holdEnd (0); };
         addAndMakeVisible (masterBtn);
         addAndMakeVisible (foldersBtn);
-        foldersBtn.setTooltip ("Put the tracks in folders by instrument (drums, bass, guitars, keys and synths, vocals, FX), each with its own "
-                               "level, mute and solo; click again to take them out. Click a folder to open or close it.");
+        foldersBtn.setTooltip ("Group the tracks into buses by instrument (drums, bass, guitars, keys and synths, vocals, FX): each sums its "
+                               "tracks through its own chain, with its own level, mute and solo. Click a bus to see its chain; again to take the tracks back out"); click again to take them out. Click a folder to open or close it.");
         foldersBtn.onClick = [this] { toggleFolders(); };
         area.onLayoutChanged = [this] { layoutArea(); };
         area.onUngroup = [this] { if (! session.folders().isEmpty()) toggleFolders(); };
@@ -3161,7 +3161,7 @@ private:
     juce::ScrollBar hbar { false };
     juce::Slider zoom;
     HoldButton beforeBtn { "BEFORE" }, refBtn { "REF" };
-    juce::TextButton masterBtn { "MASTER FX" }, foldersBtn { "FOLDERS" };
+    juce::TextButton masterBtn { "MASTER FX" }, foldersBtn { "BUS" };
     ReferencePlayer::Which heldWhich = ReferencePlayer::live;
     int heldKey = 0;
     bool startedByHold = false, beforeDirty = true;
