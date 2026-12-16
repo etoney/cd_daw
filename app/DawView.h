@@ -669,6 +669,32 @@ public:
                 g.drawText (timeString (view.hlStart, false) + " - " + timeString (view.hlEnd, false) + "   RIGHT-CLICK FOR EFFECTS, SECTION, NOTE",
                             band.reduced (6, 4).toNearestInt(), juce::Justification::topLeft, true);
             }
+        // effects on part of a track: where each one works, marked along the bottom of its track
+        for (auto* t : session.tracks())
+            if (auto* r = view.rowOf (t))
+            {
+                if (r->h < 24) continue;
+                int row = 0;   // more than one on a track: stacked upward
+                for (auto* fx : Session::chain (*t))
+                {
+                    if (! fx->isSectionEffect()) continue;
+                    const int lift = 15 * row++;
+                    if (16 + lift > r->h - 4) break;
+                    const bool on = fx->isEnabled();
+                    juce::String label (fx->getName().upToFirstOccurrenceOf ("(", false, false).trim().toUpperCase());
+                    if (juce::String (fx->kind()) == "trim") label = "LEVEL " + juce::String (fx->stored (fx->indexOf ("gain_db")) >= 0 ? "+" : "") + juce::String (fx->stored (fx->indexOf ("gain_db")), 1) + " DB";
+                    for (auto& part : fx->sections())
+                    {
+                        const int x1 = view.x (part.getStart()), x2 = view.x (part.getEnd());
+                        if (x2 < 0 || x1 > getWidth()) continue;
+                        auto band = juce::Rectangle<int> (x1, r->y + r->h - 16 - lift, juce::jmax (4, x2 - x1), 13).toFloat();
+                        g.setColour (neo::amber.withAlpha (on ? 0.22f : 0.08f)); g.fillRoundedRectangle (band, 3.0f);
+                        g.setColour (neo::amber.withAlpha (on ? 0.9f : 0.35f)); g.drawRoundedRectangle (band, 3.0f, 1.0f);
+                        g.setFont (neo::caps (8.0f));
+                        g.drawText (label, band.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
+                    }
+                }
+            }
         // notes for Claude: a yellow line where each starts (on its track, or across all of them)
         for (auto n : session.notes())
         {
@@ -1080,7 +1106,7 @@ public:
         g.drawText (folder->getName().toUpperCase(), nameArea, juce::Justification::centredLeft, true);
         g.setColour (neo::textFaint); g.setFont (neo::caps (8.5f));
         const int n = folder->getAllSubTracks (false).size(), fx = Session::busChain (*folder).size();
-        g.drawText (juce::String (n) + (n == 1 ? " TRACK" : " TRACKS") + (fx > 0 ? "  BUS: " + juce::String (fx) + (fx == 1 ? " EFFECT" : " EFFECTS") : juce::String()),
+        g.drawText (juce::String (n) + (n == 1 ? " TRACK" : " TRACKS") + (fx > 0 ? juce::String (" + BUS") : juce::String()),
                     nameArea.translated (0, 13), juce::Justification::centredLeft, true);
     }
     void resized() override
@@ -2848,8 +2874,7 @@ private:
         const juce::StringArray wet { "reverb", "delay", "chorus", "flanger", "phaser" };
         if (wet.contains (kind)) fx->set (fx->indexOf ("mix"), 0.35f);   // clearly there: it's what was asked for
         if (kind == "trim") fx->set (fx->indexOf ("gain_db"), 3.0f);
-        view.hlTrack = nullptr;
-        selectTrack (&t);
+        selectTrack (&t);   // the highlight stays, so you see where it went (a click elsewhere clears it)
         needsRefresh = true;
         repaintAll();
     }
