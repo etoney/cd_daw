@@ -686,18 +686,22 @@ private:
                 for (auto& p : *arr) paths.add (absolute (p.toString()).getFullPathName());
             else if (a.hasProperty ("path")) paths.add (absolute (a["path"].toString()).getFullPathName());
             auto files = audioFilesIn (paths);
-            if (files.isEmpty()) throw CommandError ("no audio files there (WAV, AIFF, FLAC, MP3, OGG, or a folder of them)");
+            juce::Array<juce::var> lossy;
+            for (int i = files.size(); --i >= 0;) if (! isLosslessFile (files[i])) { lossy.insert (0, files[i].getFileName()); files.remove (i); }
+            if (files.isEmpty()) throw CommandError (lossy.isEmpty() ? "no audio files there (WAV, AIFF, FLAC, CAF, or a folder of them)" : losslessNote);
             auto made = session.addStems (files, te::TimePosition::fromSeconds (seconds (a, "start", 0.0)));
             juce::Array<juce::var> ids;
             for (auto* c : made) ids.add (c->itemID.toString());
-            return obj ({ { "added", made.size() }, { "clips", ids } });
+            auto r = obj ({ { "added", made.size() }, { "clips", ids } });
+            if (! lossy.isEmpty()) { r.getDynamicObject()->setProperty ("skipped_lossy", lossy); r.getDynamicObject()->setProperty ("note", losslessNote); }
+            return r;
         }
         if (command == "add-clip")
         {
             auto& t = track (a);
             auto f = fileArg (a, "path");
             auto* c = session.addClip (t, f, te::TimePosition::fromSeconds (seconds (a, "start", 0.0)));
-            if (c == nullptr) throw CommandError ("couldn't read " + f.getFullPathName().toStdString() + " as audio");
+            if (c == nullptr) throw CommandError (! isLosslessFile (f) ? std::string (losslessNote) : "couldn't read " + f.getFullPathName().toStdString() + " as audio");
             return obj ({ { "clip", c->itemID.toString() } });
         }
         if (command == "move-clip")

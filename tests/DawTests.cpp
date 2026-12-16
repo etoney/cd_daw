@@ -1089,6 +1089,16 @@ int main (int argc, char** argv)
             auto raw = mixOf ("deadair raw.wav");
             auto* fx = s.addEffect (*s.tracks()[0], "dead air");
             check (fx != nullptr && juce::String (fx->kind()) == "deadair", "Dead Air goes on a track by its name");
+            {   // stems are lossless only
+                auto mp3 = gtr2.getSiblingFile ("Lossy Gtr.mp3");
+                gtr2.copyFileTo (mp3);
+                bool refused = false;
+                try { ai.run ("add-stems", cdd::obj ({ { "paths", juce::Array<juce::var> { mp3.getFullPathName() } } })); }
+                catch (const std::exception& e) { refused = juce::String (e.what()).contains ("lossless"); }
+                const int before = s.tracks().size();
+                check (refused && before == 1, "an MP3 stem is refused: lossless stems only");
+                check (s.addStems ({ mp3 }).isEmpty() && s.tracks().size() == before, "(dropped or added, the same)");
+            }
             auto gated = mixOf ("deadair gated.wav");
             const double gapDown = bandDb (gated, 0, 20, 12000, 4.6, 5.8) - bandDb (raw, 0, 20, 12000, 4.6, 5.8);
             const double firstGap = bandDb (gated, 0, 20, 12000, 0.3, 0.9) - bandDb (raw, 0, 20, 12000, 0.3, 0.9);
@@ -1432,6 +1442,7 @@ int main (int argc, char** argv)
         st = ai.run ("refine", cdd::obj ({ { "wait", true } }));
         for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
         check (st["stage"] == "mixed", "REFINE runs to the end");
+        check (st["review_request"] == "after_mix", "and asks Claude to review the mix, unasked");
         check (std::abs (cdd::Session::volumeDb (v) - voxNow) < 0.05, "REFINE keeps the vocal fader where you put it (" + juce::String (cdd::Session::volumeDb (v), 2) + ")");
         check (cdd::Session::firstOfKind (v, "de-esser") == nullptr, "REFINE doesn't put back an effect you took off");
         check (std::abs (bc->stored (bc->indexOf ("ratio")) - 8.0) < 0.01 && std::abs (bc->stored (bc->indexOf ("threshold_db")) + 30.0) < 0.01,
@@ -1446,6 +1457,7 @@ int main (int argc, char** argv)
         st = ai.run ("master", cdd::obj ({ { "wait", true } }));
         for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
         check (st["stage"] == "mastered", "MASTER runs to the end");
+        check (st["review_request"] == "after_master", "and asks Claude to review the master, unasked");
         juce::File master (st["master_file"].toString());
         check (master.existsAsFile(), "MASTER exports the master (" + master.getFileName() + ")");
         auto ms = cdd::analysis::measureFile (master);

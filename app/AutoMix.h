@@ -135,7 +135,8 @@ public:
         return obj ({ { "stage", stage() }, { "running", isRunning() }, { "doing", runKind }, { "step", doingNow },
                       { "progress", round3 (fraction) }, { "pass", pass }, { "summary", juce::var (summary) },
                       { "error", error.isEmpty() ? juce::var() : juce::var (error) }, { "kept_as_you_left_them", juce::var (lockedNames) },
-                      { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) } });
+                      { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) },
+                      { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() } });
     }
 
 private:
@@ -1514,6 +1515,7 @@ private:
             }
         }
         session.edit().state.setProperty (stageId, "mixed", nullptr);
+        if (runKind == "refine") session.edit().state.setProperty ("cdReviewRequest", "after_mix", nullptr);   // Claude reviews it next, unasked
         saveSnapshot();
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
         say (runKind == "refine" ? "Refined around your changes" : "Mixed: your turn");
@@ -1869,6 +1871,7 @@ private:
             summary.add ("The master swings less than the reference (peak-to-loudness " + juce::String (m.plr, 1) + " dB against "
                          + juce::String (refM.plr, 1) + "): it may sound squashed. Check it against REF.");
         session.edit().state.setProperty (stageId, "mastered", nullptr);
+        session.edit().state.setProperty ("cdReviewRequest", "after_master", nullptr);   // Claude reviews the master next, unasked
         saveSnapshot();
         if (thenExport) { thenExport = false; queueExport(); }
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}

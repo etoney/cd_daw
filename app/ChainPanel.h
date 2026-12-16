@@ -379,7 +379,7 @@ private:
 
 namespace cdd
 {
-/** Claude's changes, newest first, each with its reason: keep it or reject it on its own. */
+/** Claude's changes, newest first, each with its reason. Nothing to approve: the user changes anything they like on the tracks. */
 class ChangesPanel : public juce::Component
 {
 public:
@@ -388,11 +388,6 @@ public:
 
     explicit ChangesPanel (Session& s) : session (s)
     {
-        addAndMakeVisible (keepAll); addAndMakeVisible (rejectAll);
-        keepAll.onClick = [this] { if (onDecide) onDecide ("keep", "all"); };
-        rejectAll.onClick = [this] { if (onDecide) onDecide ("reject", "all"); };
-        keepAll.setTooltip ("Keep every change that's still waiting");
-        rejectAll.setTooltip ("Take back every change that's still waiting");
         viewport.setViewedComponent (&list, false);
         viewport.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport);
@@ -411,11 +406,8 @@ public:
         for (int i = session.changes.size(); --i >= 0;)
         {
             auto* row = rows.add (new Row (session.changes.getReference (i)));
-            row->onDecide = [this] (const juce::String& c, int id) { if (onDecide) onDecide (c, juce::String (id)); };
             list.addAndMakeVisible (row);
         }
-        keepAll.setEnabled (session.pendingChanges() > 0);
-        rejectAll.setEnabled (session.pendingChanges() > 0);
         layoutRows();
         repaint();
     }
@@ -425,20 +417,14 @@ public:
         if (rows.isEmpty() && review == nullptr)
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
-            g.drawFittedText ("Nothing yet. When Claude changes the mix, each change shows here with its reason, "
-                              "and you can keep it or take it back on its own.",
+            g.drawFittedText ("Nothing yet. When Claude changes the mix, each change shows here with its reason. "
+                              "Change anything you like on the tracks afterwards.",
                               getLocalBounds().reduced (16, 0).withTrimmedTop (60).withHeight (80), juce::Justification::centredTop, 4);
         }
     }
     void resized() override
     {
-        auto r = getLocalBounds().reduced (12, 6);
-        auto top = r.removeFromTop (26);
-        rejectAll.setBounds (top.removeFromRight (100));
-        top.removeFromRight (6);
-        keepAll.setBounds (top.removeFromRight (90));
-        r.removeFromTop (6);
-        viewport.setBounds (r);
+        viewport.setBounds (getLocalBounds().reduced (12, 6));
         layoutRows();
     }
 
@@ -490,50 +476,32 @@ private:
 
     struct Row : public juce::Component
     {
-        explicit Row (const Change& c) : change (c)
-        {
-            if (c.status == Change::pending)
-            {
-                addAndMakeVisible (keep); addAndMakeVisible (reject);
-                keep.onClick = [this] { if (onDecide) onDecide ("keep", change.id); };
-                reject.onClick = [this] { if (onDecide) onDecide ("reject", change.id); };
-                reject.setEnabled (! c.inverse.isVoid());
-                if (c.inverse.isVoid()) reject.setTooltip ("This one can only be taken back with undo");
-            }
-        }
-        std::function<void(const juce::String&, int)> onDecide;
+        explicit Row (const Change& c) : change (c) {}
         Change change;
-        juce::TextButton keep { "KEEP" }, reject { "REJECT" };
 
         int heightFor (int w) const
         {
             juce::AttributedString a; a.append (change.reason.isEmpty() ? "(no reason given)" : change.reason, neo::font (12.0f));
             juce::TextLayout t; t.createLayout (a, (float) (w - 24));
-            return 26 + juce::jmax (16, (int) std::ceil (t.getHeight())) + (change.status == Change::pending ? 32 : 10);
+            return 26 + juce::jmax (16, (int) std::ceil (t.getHeight())) + 10;
         }
         void paint (juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat().reduced (2.0f);
             neo::drawPanel (g, r, 6.0f);
-            const auto col = change.status == Change::pending ? neo::amber : change.status == Change::kept ? neo::teal : neo::textFaint;
+            const auto col = change.status == Change::rejected ? neo::textFaint : neo::teal;
             g.setColour (col); g.fillRoundedRectangle (r.removeFromLeft (4.0f).reduced (0, 5.0f), 2.0f);
             auto area = getLocalBounds().reduced (12, 6);
             g.setFont (neo::font (12.0f, true));
             g.setColour (change.status == Change::rejected ? neo::textFaint : neo::text);
             g.drawText (change.what, area.removeFromTop (18), juce::Justification::centredLeft, true);
-            g.setFont (neo::caps (9.0f)); g.setColour (col);
-            g.drawText (change.status == Change::pending ? "WAITING" : change.status == Change::kept ? "KEPT" : "REJECTED",
-                        getLocalBounds().reduced (12, 6).removeFromTop (18), juce::Justification::centredRight);
+            if (change.status == Change::rejected)
+            {   // taken back by Claude at the user's request
+                g.setFont (neo::caps (9.0f)); g.setColour (col);
+                g.drawText ("TAKEN BACK", getLocalBounds().reduced (12, 6).removeFromTop (18), juce::Justification::centredRight);
+            }
             g.setFont (neo::font (12.0f)); g.setColour (neo::textDim);
-            auto textArea = area.withTrimmedBottom (change.status == Change::pending ? 30 : 0);
-            g.drawFittedText (change.reason.isEmpty() ? "(no reason given)" : change.reason, textArea, juce::Justification::topLeft, 8, 1.0f);
-        }
-        void resized() override
-        {
-            auto b = getLocalBounds().reduced (12, 6).removeFromBottom (24);
-            reject.setBounds (b.removeFromRight (80));
-            b.removeFromRight (6);
-            keep.setBounds (b.removeFromRight (70));
+            g.drawFittedText (change.reason.isEmpty() ? "(no reason given)" : change.reason, area, juce::Justification::topLeft, 8, 1.0f);
         }
     };
 
@@ -547,7 +515,6 @@ private:
     }
 
     Session& session;
-    juce::TextButton keepAll { "KEEP ALL" }, rejectAll { "REJECT ALL" };
     juce::Viewport viewport;
     juce::Component list;
     juce::OwnedArray<Row> rows;
@@ -584,7 +551,8 @@ public:
     }
     void refreshChanges()
     {
-        const int n = session.pendingChanges();
+        int n = 0;   // every change Claude made that still stands (it stays after the run ends)
+        for (auto& c : session.changes) if (c.status != Change::rejected) ++n;
         changesTab.setButtonText (n > 0 ? "CLAUDE'S CHANGES (" + juce::String (n) + ")" : "CLAUDE'S CHANGES");
         changes.refresh();
     }

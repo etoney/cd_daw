@@ -24,6 +24,10 @@ inline bool isAudioFile (const juce::File& f)
     return f.hasFileExtension ("wav;aif;aiff;flac;mp3;ogg;caf;m4a");
 }
 
+/** Stems must be lossless: MP3, OGG and M4A have thrown detail away before the mix starts (references may be any of them). */
+inline bool isLosslessFile (const juce::File& f) { return f.hasFileExtension ("wav;aif;aiff;flac;caf;w64"); }
+inline const char* losslessNote = "Crucible takes lossless stems only: WAV, AIFF, FLAC or CAF (MP3, OGG and M4A lose detail before the mix starts).";
+
 /** Audio files from a drop: files as given, folders opened (one level), sorted by name. */
 inline juce::Array<juce::File> audioFilesIn (const juce::StringArray& paths)
 {
@@ -287,6 +291,7 @@ public:
         juce::Array<te::WaveAudioClip*> made;
         for (auto& given : files)
         {
+            if (! isLosslessFile (given)) continue;   // lossless stems only
             te::AudioFile check (engine, given);
             if (! check.isValid()) continue;
             auto f = bringIn (given, "Audio");
@@ -304,6 +309,7 @@ public:
     /** One file onto an existing track at a time. */
     te::WaveAudioClip* addClip (te::AudioTrack& track, const juce::File& given, te::TimePosition start)
     {
+        if (! isLosslessFile (given)) return nullptr;   // lossless stems only
         auto f = bringIn (given, "Audio");
         te::AudioFile af (engine, f);
         if (! af.isValid()) return nullptr;

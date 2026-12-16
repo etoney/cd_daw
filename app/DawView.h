@@ -1724,8 +1724,15 @@ public:
     {
         dropping = false;
         auto files = audioFilesIn (paths);
+        juce::StringArray lossy;
+        for (int i = files.size(); --i >= 0;) if (! isLosslessFile (files[i])) { lossy.insert (0, files[i].getFileName()); files.remove (i); }
+        if (! lossy.isEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Lossless stems only",
+                juce::String (losslessNote) + "\n\nLeft out: " + lossy.joinIntoString (", ")
+                + "\n\n(A reference song can be an MP3: add it in the REFERENCE lane.)");
         auto* t = laneTrackAt ({ x, y });
         dropLane = nullptr;
+        if (files.isEmpty()) { repaint(); return; }
         if (t != nullptr && files.size() == 1)   // one file onto a track: there, where it was dropped
         {
             const auto lx = area.getLanes().getLocalPoint (this, juce::Point<int> (x, y)).x;
@@ -2520,7 +2527,7 @@ private:
     }
     void browseStems()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Add stems", lastFolder(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        chooser = std::make_unique<juce::FileChooser> ("Add stems (lossless: WAV, AIFF, FLAC, CAF)", lastFolder(), "*.wav;*.aif;*.aiff;*.flac;*.caf");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                                 | juce::FileBrowserComponent::canSelectMultipleItems,
                               [this] (const juce::FileChooser& fc)

@@ -23,8 +23,9 @@ log = logging.getLogger("crucible_overlord")
 
 INSTRUCTIONS = """\
 CDMC CRUCIBLE (Castle Danger's stem processing tool): when it's open, use the daw_* tools.
-REVIEWING THE MIX: when the user asks for a review, or daw_session shows a review_request (they pressed
-REVIEW), call daw_review: it gives the checklist and the measurements for the stage. Add the judgment
+REVIEWING THE MIX: Crucible asks for a review by itself when REFINE and MASTER finish, and the user can
+press REVIEW any time. Whenever daw_stage or daw_session shows a review_request, or the user asks, do the
+review right away without waiting to be asked again: call daw_review: it gives the checklist and the measurements for the stage. Add the judgment
 the numbers can't (the reference may differ for a reason that doesn't apply; what the user said
 matters most), post the findings so they show in Crucible, then propose changes in plain words and
 make only the ones the user agrees to. Before MIX: fix track types, question a reference that doesn't
@@ -43,7 +44,7 @@ and every clip (id, file, start/end in seconds). daw_add_stems puts files or a
 folder in, one track each at 0:00 (in a project they're copied into its Audio folder;
 daw_projects makes, lists and opens projects). daw_edit makes changes (one undo step per
 call; give every change a "reason", it shows in the DAW's CLAUDE'S CHANGES panel
-where the user keeps or rejects each one): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
+where the user sees each one with its reason): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
 gate, saturation, reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus, flanger, phaser, dynamic EQ, ducker,
 de-esser, resonance suppressor, transient shaper, multiband compressor, phase, stereo
@@ -143,7 +144,8 @@ def build_server():
     def daw_session() -> dict:
         return _daw("session")
 
-    @app.tool(description="CDMC Crucible: add stems. Each audio file (WAV, AIFF, FLAC, MP3, OGG; folders are opened) gets "
+    @app.tool(description="CDMC Crucible: add stems. Each lossless audio file (WAV, AIFF, FLAC, CAF; folders are opened; "
+                          "MP3, OGG and M4A stems are refused, though a reference song may be one) gets "
                           "its own new track, named after the file, starting at `start` seconds (0 = 0:00, the usual for stems).")
     @_blocking
     def daw_add_stems(paths: Annotated[list[str], Field(description="Audio files and/or folders (~ is fine)")],
@@ -234,8 +236,8 @@ def build_server():
         "starting chain for what's on each track (its role), EQ moves on the tracks that carry each band that's off, "
         "compression from the dynamics, and pans for double-tracked rhythm guitars when the reference is wider. "
         "apply=false (default) returns the plan with a reason for every change: show the user and ask. apply=true sends "
-        "it as one step; each change then waits in the DAW's CLAUDE'S CHANGES panel, where the user keeps or rejects it "
-        "on its own. Run it again after a render to refine: moves are partial (about 70%, at most 6 dB a pass)."))
+        "it as one step; each change then shows in the DAW's CLAUDE'S CHANGES panel with its reason (there is nothing to approve; the user adjusts anything they like). "
+        "Run it again after a render to refine: moves are partial (about 70%, at most 6 dB a pass)."))
     @_blocking
     def daw_fill_chains(reference_path: str | None = None, apply: bool = False) -> dict:
         return chainmatch.fill(lambda command, **args: _daw(command, timeout=600.0, **args), reference_path, apply)
@@ -246,7 +248,8 @@ def build_server():
         "it stops getting closer, ending at -6 dBFS true peak; nothing waits for approval. refine: after the user's own "
         "changes, keeps whatever they changed exactly as they left it and fits the rest around it. master: the mastering "
         "chain (tone, glue, limiter) to -9 LUFS with the true peak at -1 dBFS, then exports the master to Bounces. "
-        "status: what it's doing, the stage, and the report of what it did and why. wait=true returns when it's done "
+        "status: what it's doing, the stage, and the report of what it did and why; after refine and master it shows "
+        "review_request: review it then (daw_review) without being asked. wait=true returns when it's done "
         "(minutes on a long song); otherwise it starts and you can poll status."))
     @_blocking
     def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False) -> dict:
@@ -279,7 +282,7 @@ def build_server():
 
     @app.tool(description="CDMC Crucible: Claude's changes, each with its reason and status (pending, kept, rejected). "
                           "action=keep or reject with change = its id or \"all\". Reject takes back just that change. "
-                          "The user does this in the DAW too; only reject when they ask.")
+                          "There are no keep or reject buttons in the DAW: only reject (take back) a change when the user asks you to.")
     @_blocking
     def daw_changes(action: Literal["list", "keep", "reject"] = "list", change: str | int | None = None) -> dict:
         if action == "list":
