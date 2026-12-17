@@ -1064,7 +1064,7 @@ private:
                     // nothing it's heard through has changed since it was last listened to: it would measure the same
                     const auto key = heardThroughKey (*t, win);
                     if (auto it = trackHeard.find (id); it != trackHeard.end() && it->second.first == key) { trackM[id] = it->second.second; ++listensSaved; return; }
-                    if (session.renderTrack (*t, f, 32, win)) { trackM[id] = analysis::measureFile (f); trackHeard[id] = { key, trackM[id] }; }
+                    if (session.renderTrack (*t, f, 32, win, false)) { trackM[id] = analysis::measureFile (f); trackHeard[id] = { key, trackM[id] }; }   // as it arrives at the master
                 }
             });
         }
@@ -1072,8 +1072,8 @@ private:
     }
 
     /** Everything a track is heard through when it's listened to alone: its own clips, chain, level and pan, the
-        tracks its effects listen to (a key), its folder's chain and level, the master's chain and level, and where
-        in the song. The same key: the same sound. */
+        tracks its effects listen to (a key), its folder's chain and level, and where in the song (it's listened to as it arrives at
+        the master, so the master's own changes from pass to pass don't make every track new again). The same key: the same sound. */
     std::map<juce::String, std::pair<juce::int64, Measure>> trackHeard;
     int listensSaved = 0;
     juce::int64 heardThroughKey (te::AudioTrack& t, juce::Range<double> win)
@@ -1087,9 +1087,6 @@ private:
             k << "|bus:" << (int) f->isMuted (false) << (int) f->isSolo (false);
             for (auto* p : f->pluginList.getPlugins()) k << p->state.toXmlString();
         }
-        k << "|master:";
-        for (auto* p : session.edit().getMasterPluginList().getPlugins()) k << p->state.toXmlString();
-        if (auto vp = session.edit().getMasterVolumePlugin()) k << vp->state.toXmlString();
         return k.hashCode64();
     }
 
