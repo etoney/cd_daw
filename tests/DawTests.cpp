@@ -2318,7 +2318,6 @@ int main (int argc, char** argv)
             ai.run ("add-effect", cdd::obj ({ { "track", t->itemID.toString() }, { "type", "pitch" }, { "settings", settings } }));
             auto out = pd.getChildFile (name + " out.wav");
             s.renderTrack (*t, out, 32, {}, false);
-            if (std::getenv ("CDD_KEEP") != nullptr) { juce::File ("/tmp/pitchdbg").createDirectory(); out.copyFileTo (juce::File ("/tmp/pitchdbg").getChildFile (out.getFileName())); f.copyFileTo (juce::File ("/tmp/pitchdbg").getChildFile (f.getFileName())); }
             auto o = centsOf (out);
             outMed = median (o); outSpread = spread (o);
             auto a = readWav (f), b = readWav (out);
@@ -2357,6 +2356,72 @@ int main (int argc, char** argv)
             check (std::abs (median (c)) < 6.0, "pitch: a take moved on the timeline is corrected where it is (" + juce::String (median (c), 1) + " cents)");
             auto* fx = dynamic_cast<cdd::PitchEffect*> (cdd::Session::firstOfKind (*t, "pitch"));
             check (fx != nullptr && fx->summary().contains ("notes moved"), "pitch: the card says what it did (" + (fx ? fx->summary() : juce::String()) + ")");
+        }
+    }
+    if (only.isEmpty() || only == "pitchreal")
+    {   // a real voice through Pitch (tests/audio/speech.wav, or CDD_VOICE): untouched where nothing's corrected, and where it is, no clicks
+        auto enginePtr = cdd::makeEngine ("DawTestsPitchReal");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        const juce::File src = std::getenv ("CDD_VOICE") != nullptr ? juce::File (juce::String (std::getenv ("CDD_VOICE")))
+                                                                     : juce::File (juce::String (__FILE__)).getParentDirectory().getChildFile ("audio/speech.wav");
+        check (src.existsAsFile(), "pitchreal: the voice recording is there (" + src.getFullPathName() + ")");
+        auto pd = dir.getChildFile ("pitchreal"); pd.createDirectory();
+        auto f = pd.getChildFile ("voice" + src.getFileExtension()); src.copyFileTo (f);
+        s.setKey (std::getenv ("CDD_KEY") != nullptr ? std::getenv ("CDD_KEY") : "C");
+        s.addStems ({ f });
+        auto* t = s.tracks()[0];
+        auto in = readWav (f);
+        auto runWith = [&] (const juce::String& name, juce::var settings)
+        {
+            for (auto* fx : cdd::Session::chain (*t)) cdd::Session::removeEffect (*fx);
+            ai.run ("add-effect", cdd::obj ({ { "track", t->itemID.toString() }, { "type", "pitch" }, { "settings", settings } }));
+            auto out = pd.getChildFile (name + ".wav");
+            s.renderTrack (*t, out, 32, {}, false);
+            auto* fx = dynamic_cast<cdd::PitchEffect*> (cdd::Session::firstOfKind (*t, "pitch"));
+            std::printf ("    %s: %s\n", name.toRawUTF8(), fx ? fx->summary().toRawUTF8() : "");
+            return readWav (out);
+        };
+        {   // the track with nothing on it, to compare with
+            auto dry = pd.getChildFile ("dry.wav");
+            s.renderTrack (*t, dry, 32, {}, false);
+            in = readWav (dry);
+        }
+        auto o0 = runWith ("none", cdd::obj ({ { "amount", 0.0 } }));
+        double diff = 0, ref = 0;
+        const int n = juce::jmin (in.buf.getNumSamples(), o0.buf.getNumSamples());
+        for (int i = (int) (0.3 * in.sr); i < n; ++i) { const double a = in.buf.getSample (0, i), b = o0.buf.getSample (0, i); diff += (a - b) * (a - b); ref += a * a; }   // past the very start (the engine's own start-up)
+        const double nullDb = 10.0 * std::log10 (diff / juce::jmax (1e-20, ref) + 1e-20);
+        check (nullDb < -60.0, "pitchreal: with nothing to correct, the voice comes out untouched (" + juce::String (nullDb, 1) + " dB difference)");
+        for (auto* style : { "natural", "hard" })
+        {
+            auto o = runWith (style, cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 15 }, { "style", juce::String (style) == "hard" ? 1 : 0 },
+                                                 { "speed_ms", juce::String (style) == "hard" ? 10 : 60 } }));
+            // clicks: 1 ms of the top end (over 4 kHz, by differencing) jumping 12 dB over the 30 ms around it, in the output and not the input
+            auto clicks = [] (const juce::AudioBuffer<float>& b)
+            {
+                std::vector<double> e;
+                const int hop = 44, len = b.getNumSamples();
+                for (int s0 = 2; s0 + hop < len; s0 += hop)
+                {
+                    double acc = 0; for (int i = s0; i < s0 + hop; ++i) { const double d = b.getSample (0, i) - 2.0 * b.getSample (0, i - 1) + b.getSample (0, i - 2); acc += d * d; }
+                    e.push_back (acc);
+                }
+                std::vector<int> at;
+                for (size_t k = 15; k + 15 < e.size(); ++k)
+                {
+                    std::vector<double> around (e.begin() + (long) k - 15, e.begin() + (long) k + 15);
+                    std::nth_element (around.begin(), around.begin() + 15, around.end());
+                    if (e[k] > 16.0 * around[15] && e[k] > 1e-7) at.push_back ((int) k);
+                }
+                return at;
+            };
+            // a corrected voice has its pulses in new places, so the spikes are counted, not matched one by one
+            const auto ci = clicks (in.buf), co = clicks (o.buf);
+            const int extra = (int) co.size() - (int) ci.size();
+            std::printf ("    %s: %d spikes in the input, %d in the output\n", style, (int) ci.size(), (int) co.size());
+            // Hard on speech is the robotic effect by design: a little more edge is allowed there
+            check (extra <= juce::jmax (3, (int) ci.size() / (juce::String (style) == "hard" ? 10 : 20)), juce::String ("pitchreal: ") + style + ": no clicks added (" + juce::String (extra) + " more spikes)");
         }
     }
     if (only.isEmpty() || only == "synths")

@@ -972,7 +972,7 @@ public:
     }
     /** What it does over time: the sung note and the note it ends up on (MIDI note numbers, 0 = nothing sung), every
         10 ms of the timeline. */
-    struct Curve { std::vector<float> sung, cents; int notes = 0, fixed = 0; double meanCents = 0; };
+    struct Curve { std::vector<float> sung, cents; std::vector<char> active; int notes = 0, fixed = 0; double meanCents = 0; };
     std::shared_ptr<const Curve> curve() const { return std::atomic_load (&shown); }
     /** For the card: the notes it moved (and of how many), and by how much on average. */
     juce::String summary() const
@@ -1076,7 +1076,7 @@ private:
         auto cv = std::make_shared<Curve>();
         double end = 0; for (auto& t : takes) end = juce::jmax (end, t.start + t.length);
         const size_t frames = (size_t) std::ceil (end / hop) + 1;
-        cv->sung.assign (frames, 0.0f); cv->cents.assign (frames, 0.0f);
+        cv->sung.assign (frames, 0.0f); cv->cents.assign (frames, 0.0f); cv->active.assign (frames, 0);
         for (auto& t : takes)
             for (size_t k = 0; k < frames; ++k)
             {
@@ -1090,7 +1090,9 @@ private:
             double best = midi, bd = 1e9;
             for (int n = (int) std::floor (midi) - 6; n <= (int) std::ceil (midi) + 6; ++n)
                 if (st.scale[(size_t) (((n % 12) + 12) % 12)] && std::abs (n - midi) < bd) { bd = std::abs (n - midi); best = n; }
-            return best;
+            // a note well away from every note of the key (a passing note, a blue note, or the key's set wrong) isn't
+            // dragged a semitone to the key: it's tuned to its own nearest note
+            return st.hard || bd <= 0.7 ? best : std::round (midi);   // (Hard snaps to the key, as asked)
         };
         // smoothed sung pitch (45 ms median), for finding notes
         std::vector<float> sm (frames, 0.0f);
@@ -1127,14 +1129,21 @@ private:
                 }
                 std::vector<float> note (sm.begin() + (long) a, sm.begin() + (long) b);
                 std::nth_element (note.begin(), note.begin() + (long) note.size() / 2, note.end());
-                const double med = note[note.size() / 2], d = (nearest (med) - med) * 100.0;
+                const double med = note[note.size() / 2];
+                // Natural moves only held notes: long enough (120 ms) and steady (half its frames within 30 cents of the
+                // middle, vibrato included). Slides, scoops and spoken or rapid passages are left as they are.
+                std::vector<float> dev; for (auto v : note) dev.push_back (std::abs (v - (float) med));
+                std::nth_element (dev.begin(), dev.begin() + (long) dev.size() / 2, dev.end());
+                const bool held = b - a >= 12 && dev[dev.size() / 2] < 0.3f;
+                const double d = (nearest (med) - med) * 100.0;
+                const bool moves = std::abs (d) >= st.tolerance && (st.hard || held);
                 if (b - a >= 5)
                 {
                     ++cv->notes;
-                    if (std::abs (d) >= st.tolerance) { ++cv->fixed; sumMoved += std::abs (d) * st.amount; }
+                    if (moves && st.amount > 0) { ++cv->fixed; sumMoved += std::abs (d) * st.amount; }
                 }
                 if (! st.hard)
-                    for (size_t j = a; j < b; ++j) want[j] = (float) (std::abs (d) < st.tolerance ? 0.0 : d);
+                    for (size_t j = a; j < b; ++j) want[j] = (float) (moves ? d : 0.0);
                 a = b;
             }
             k = e;
@@ -1146,6 +1155,7 @@ private:
         {
             c = want[k] + (c - want[k]) * coef;
             cv->cents[k] = (float) (c * st.amount);
+            cv->active[k] = (st.amount > 0 && want[k] != 0.0f) || std::abs (cv->cents[k]) >= 0.5f;   // correcting here
         }
         cv->meanCents = cv->fixed > 0 ? sumMoved / cv->fixed : 0.0;
         return cv;
@@ -1196,83 +1206,135 @@ private:
     std::shared_ptr<const Curve> shown;
     juce::String lastSettings;
     int lat = 0;
-    // the shifter (PSOLA): input, output and window-sum rings, and where it is
-    static constexpr int ringSize = 1 << 15, ringMask = ringSize - 1;
-    std::vector<float> inL, inR, inM, accL, accR, wsum;
-    juce::int64 k = 0, outMark = 0;
-    double markAt = 0;   // the next output pitch mark, between samples too (so the new pitch isn't rounded to whole samples)
+    // The shifter (PSOLA). The voice's pitch periods ("epochs": the same point of the wave each cycle) are followed as
+    // the sound comes in; each output pitch mark takes a two-period slice centred on the nearest epoch. Where nothing
+    // is corrected the marks sit exactly on the epochs, so the voice comes out untouched (no switching, no clicks);
+    // where a note is corrected the marks are spaced at the new pitch.
+    static constexpr int ringSize = 1 << 15, ringMask = ringSize - 1, epochRing = 1 << 12, epochMask = epochRing - 1;
+    std::vector<float> inL, inR, lp, accL, accR, wsum;
+    std::vector<juce::int64> epochs;
+    juce::int64 k = 0, epochCount = 0, nearest = 0, outMark = 0;
+    double markAt = 0, lpState = 0, lpCoef = 0, polarity = 0;
     double timeAt0 = 0;   // the timeline time of input sample 0 (since the last jump)
-    double expectTime = -1;
-    float blend = 0;
-    int tMax = 0;
+    double expectTime = 0;
+    bool running = false;   // since the last reset: the next block's time is known
+    int tMax = 0, dflt = 0;
 
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
         tMax = (int) std::ceil (s.sampleRate / 60.0);
+        dflt = (int) std::lround (s.sampleRate * 0.005);
         lat = (int) std::ceil (2.6 * tMax);
-        for (auto* v : { &inL, &inR, &inM, &accL, &accR, &wsum }) v->assign ((size_t) ringSize, 0.0f);
+        lpCoef = std::exp (-2.0 * juce::MathConstants<double>::pi * 600.0 / s.sampleRate);   // epochs are found on a smoothed copy
+        for (auto* v : { &inL, &inR, &lp, &accL, &accR, &wsum }) v->assign ((size_t) ringSize, 0.0f);
+        epochs.assign ((size_t) epochRing, 0);
         // read the take first: a render waits for it; playback starts at once and corrects from when it's read
         startReading (offlineRenders().load() > 0 || ! juce::MessageManager::existsAndIsCurrentThread());
         resetState();
     }
     void resetState() override
     {
-        for (auto* v : { &inL, &inR, &inM, &accL, &accR, &wsum }) std::fill (v->begin(), v->end(), 0.0f);
-        k = 0; outMark = 0; markAt = 0; expectTime = -1; blend = 0;
+        for (auto* v : { &inL, &inR, &lp, &accL, &accR, &wsum }) std::fill (v->begin(), v->end(), 0.0f);
+        k = 0; epochCount = 0; nearest = 0; outMark = 0; markAt = 0; lpState = 0; running = false;
+        addEpoch (0);
     }
+    void addEpoch (juce::int64 at) { epochs[(size_t) (epochCount & epochMask)] = at; ++epochCount; }
+    juce::int64 epoch (juce::int64 i) const { return epochs[(size_t) (i & epochMask)]; }
     double timeOf (juce::int64 idx) const { return timeAt0 + (double) idx / sampleRate; }
     static float at (const std::vector<float>& v, double t) { const auto i = (long) std::lround (t / hop); return i >= 0 && i < (long) v.size() ? v[(size_t) i] : 0.0f; }
+    /** The pitch period (samples) at an input sample, and whether anything's sung there. */
+    int periodAt (const Curve* cv, juce::int64 idx, bool& voiced) const
+    {
+        const float sung = cv != nullptr ? at (cv->sung, timeOf (idx)) : 0.0f;
+        voiced = sung > 0;
+        return voiced ? juce::jlimit (8, tMax, (int) std::lround (sampleRate / (440.0 * std::pow (2.0, (sung - 69.0) / 12.0)))) : dflt;
+    }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         for (int i = 0; i < 6; ++i)
             if (get (i) != heardValues[(size_t) i]) { triggerAsyncUpdate(); break; }   // a setting changed while playing: worked out off the audio thread
-        auto cv = std::atomic_load (&shown);
+        auto cvp = std::atomic_load (&shown);
+        const Curve* cv = cvp.get();
         const int n = (int) blk.getNumSamples();
-        if (std::abs (blockTime - expectTime) > 0.002)
-        {   // a jump (start, a new position, a loop): start fresh here
-            resetState();
-            timeAt0 = blockTime;
-        }
+        const double gap = blockTime - expectTime;
+        if (! running || std::abs (gap) > 0.05) { if (traceOn().load()) trace ("pitch: jump " + juce::String (gap, 6) + " at " + juce::String (blockTime, 4)); resetState(); timeAt0 = blockTime; }   // a jump (start, a new position, a loop)
+        else if (std::abs (gap) > 1.0e-6) { if (traceOn().load()) trace ("pitch: hair " + juce::String (gap, 7) + " at " + juce::String (blockTime, 4) + " n " + juce::String (n)); timeAt0 += gap; }   // a hair off: keep going, keep the times right
         expectTime = blockTime + n / sampleRate;
+        running = true;
         auto* L = blk.getChannelPointer (0);
         auto* R = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
-        const int dflt = (int) std::lround (sampleRate * 0.005);
         for (int i = 0; i < n; ++i, ++k)
         {
             const auto w = (size_t) (k & ringMask);
-            inL[w] = L[i]; inR[w] = R != nullptr ? R[i] : L[i]; inM[w] = 0.5f * (inL[w] + inR[w]);
+            inL[w] = L[i]; inR[w] = R != nullptr ? R[i] : L[i];
+            lpState = (1.0 - lpCoef) * 0.5 * (inL[w] + inR[w]) + lpCoef * lpState;
+            lp[w] = (float) lpState;
+            // follow the epochs: the next is about one period after the last, at the same point of the wave
+            for (;;)
+            {
+                const auto last = epoch (epochCount - 1);
+                bool voiced = false;
+                const int T = periodAt (cv, last, voiced);
+                const juce::int64 centre = last + T, reach = voiced ? T / 4 : 0;
+                if (centre + reach + T / 2 >= k) break;   // the cycle after it has to be in
+                juce::int64 best = centre;
+                if (voiced)
+                {   // where the wave looks most like it did one cycle back (the same point of the cycle, every cycle)
+                    double top = -1.0e30;
+                    const int half = juce::jmax (4, T / 2);
+                    for (juce::int64 j = centre - reach; j <= centre + reach; ++j)
+                    {
+                        double acc = 0;
+                        for (int m = -half; m < half; m += 2)
+                            acc += (double) lp[(size_t) ((last + m) & ringMask)] * lp[(size_t) ((j + m) & ringMask)];
+                        if (acc > top) { top = acc; best = j; }
+                    }
+                }
+                addEpoch (best);
+            }
             const juce::int64 e = k - lat;   // the sample that goes out now
             // grains: one per output pitch mark, placed before they're heard
-            while (cv != nullptr && outMark <= e + tMax && outMark + tMax + tMax / 2 < k)
+            while (outMark <= e + tMax)
             {
-                const double tc = timeOf (outMark);
-                const float sung = at (cv->sung, tc), cents = at (cv->cents, tc);
-                const double Tx = sung > 0 ? juce::jlimit (8.0, (double) tMax, sampleRate / (440.0 * std::pow (2.0, (sung - 69.0) / 12.0))) : (double) dflt;
-                const int T = (int) std::lround (Tx);
-                const double r = std::pow (2.0, cents / 1200.0);
-                // the grain's centre: the highest point of the wave near here (the same side every time, so the grains
-                // line up period to period)
-                juce::int64 c = outMark; float best = -1.0e9f;
-                for (juce::int64 j = outMark - T / 2; j <= outMark + T / 2; ++j) { const float v = inM[(size_t) (j & ringMask)]; if (v > best) { best = v; c = j; } }
+                // the input epoch nearest this mark
+                if (nearest < epochCount - epochRing + 8) nearest = epochCount - epochRing + 8;
+                while (nearest + 1 < epochCount && std::abs (epoch (nearest + 1) - outMark) <= std::abs (epoch (nearest) - outMark)) ++nearest;
+                if (nearest + 1 >= epochCount) break;   // the epoch after this one isn't known yet: a few samples more (there's time)
+                const juce::int64 c = epoch (nearest);
+                const juce::int64 prev = nearest > 0 ? epoch (nearest - 1) : c - dflt, next = epoch (nearest + 1);
+                const int T = juce::jlimit (8, tMax, (int) juce::jmax (c - prev, next - c));   // the slice covers both neighbours
+                const float cents = cv != nullptr ? at (cv->cents, timeOf (c)) : 0.0f;
+                const bool active = cv != nullptr && [&] { const auto fi = (long) std::lround (timeOf (c) / hop); return fi >= 0 && fi < (long) cv->active.size() && cv->active[(size_t) fi]; }();
                 for (int j = -T; j <= T; ++j)
                 {
                     const float h = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) j / (float) T);
                     const auto src = (size_t) ((c + j) & ringMask), dst = (size_t) ((outMark + j) & ringMask);
                     accL[dst] += h * inL[src]; accR[dst] += h * inR[src]; wsum[dst] += h;
                 }
-                markAt += juce::jmax (4.0, Tx / r);
-                outMark = (juce::int64) std::lround (markAt);
+                if (! active)
+                {   // nothing to correct: the marks go back onto the epochs (gently, after a correction: no jump, no click),
+                    // and once they're on them the voice comes out exactly as it went in
+                    const double off = (markAt - (double) c) * 0.8;
+                    markAt = (double) next + (std::abs (off) < 0.5 ? 0.0 : off);
+                    outMark = juce::jmax (outMark + 1, (juce::int64) std::lround (markAt));
+                }
+                else
+                {
+                    const double r = std::pow (2.0, cents / 1200.0);
+                    const float sung = at (cv->sung, timeOf (c));   // the sung period, between samples (epochs land on whole samples)
+                    const double Tx = sung > 0 ? juce::jlimit (8.0, (double) tMax, sampleRate / (440.0 * std::pow (2.0, (sung - 69.0) / 12.0))) : (double) (next - c);
+                    markAt += juce::jmax (4.0, Tx / r);
+                    outMark = juce::jmax (outMark + 1, (juce::int64) std::lround (markAt));
+                }
             }
             if (e < 0) { L[i] = 0; if (R != nullptr) R[i] = 0; continue; }
             const auto o = (size_t) (e & ringMask);
-            const float ws = wsum[o];
-            const float yl = ws > 0.3f ? accL[o] / ws : inL[o], yr = ws > 0.3f ? accR[o] / ws : inR[o];
+            // the slices' windows add up to about one; where they add up to less (between slices spaced wider than they
+            // are long) the sound isn't blown up to make up for it, which would turn the joins into clicks
+            const float ws = wsum[o], norm = 1.0f / juce::jmax (0.75f, ws);
+            L[i] = ws > 1.0e-3f ? accL[o] * norm : inL[o];
+            if (R != nullptr) R[i] = ws > 1.0e-3f ? accR[o] * norm : inR[o];
             accL[o] = accR[o] = wsum[o] = 0.0f;
-            // only where it corrects does the shifted sound take over (smoothly, 10 ms); elsewhere the voice is untouched
-            const float target = cv != nullptr && std::abs (at (cv->cents, timeOf (e))) > 0.5f ? 1.0f : 0.0f;
-            blend += (target - blend) * (float) (1.0 - std::exp (-1.0 / (0.01 * sampleRate)));
-            L[i] = blend * yl + (1.0f - blend) * inL[o];
-            if (R != nullptr) R[i] = blend * yr + (1.0f - blend) * inR[o];
         }
     }
 };

@@ -2,7 +2,15 @@
 
 What changed in each release of CDMC Crucible. castledangermusic.com reads this file: when a new installer goes up on the Crucible page, the section for its version appears in the Change log box there, usually within the hour.
 
-- One `## VERSION - YYYY-MM-DD` heading per release, newest first. VERSION must match the installer's file name (CDMC_Crucible-v0.1.0-b51-macOS.zip, so write `## 0.1.0 build 53 - 2026-12-17
+- One `## VERSION - YYYY-MM-DD` heading per release, newest first. VERSION must match the installer's file name (CDMC_Crucible-v0.1.0-b51-macOS.zip, so write `## 0.1.0 build 51 - 2026-12-16`).
+- Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
+- No build, CI or code chores, and nothing that isn't public yet.
+
+## 0.1.0 build 54 - 2026-12-17
+- Pitch no longer clicks, pops or sounds robotic. Where nothing needs fixing the voice passes through untouched, and switching in and out of correction is seamless.
+- Pitch's Natural style only moves notes you hold, so slides, scoops and vibrato are left alone, and a note far from the key goes to the nearest note instead of being pulled a long way.
+
+## 0.1.0 build 53 - 2026-12-17
 - New Pitch effect: pitch correction for vocals. Natural keeps vibrato and slides, Hard snaps to the note; Speed, Amount, Tolerance, and the song's key or one you pick. The card shows the sung line and the corrected one.
 - Auto-save every minute while there are unsaved changes. If Crucible stops, the next start offers your work back. Quitting with unsaved changes now asks first.
 - MIX spreads synths and keys across the stereo field, keeping the main synth, low synths and wide pads in the middle.
@@ -16,10 +24,6 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Toms and other parts with only a few hits are balanced properly.
 - "Chorus 2" means that chorus; "Chorus" means every chorus.
 - Faster renders and stem exports.
-
-## 0.1.0 build 51 - 2026-12-16`).
-- Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
-- No build, CI or code chores, and nothing that isn't public yet.
 
 ## 0.1.0 build 51 - 2026-12-16
 - Flatliner and Dead Air are now built in, joining Cutthroat, Dominatrix and Afterlife.
