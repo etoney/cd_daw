@@ -53,7 +53,9 @@ public:
             if (d.mid > d.min && d.mid < d.max) range.setSkewForCentre (d.mid);
             auto unit = juce::String (d.unit);
             auto p = addParam (d.id, d.name, range,
-                               [unit] (float v) { return unit == "%" ? juce::String (juce::roundToInt (v * 100)) + "%"
+                               [unit] (float v) { if (unit == "key") { static const char* k[] { "Song", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+                                                                        return juce::String (k[juce::jlimit (0, 12, juce::roundToInt (v))]); }
+                                                  return unit == "%" ? juce::String (juce::roundToInt (v * 100)) + "%"
                                                                      : juce::String (v, std::abs (v) < 10 ? 2 : 1) + (unit.isEmpty() ? "" : " " + unit); },
                                [] (const juce::String& s) { return s.getFloatValue(); });
             p->attachToCurrentValue (*cv);
@@ -208,6 +210,7 @@ public:
                 for (int c = 0; c < chans; ++c) juce::FloatVectorOperations::multiply (b.getWritePointer (c, start + pos), gate, len);
             }
             keyData = (keyed() && b.getNumChannels() > 2 && getSidechainSourceID().isValid()) ? b.getReadPointer (2, start + pos) : nullptr;
+            blockTime = fc.editTime.getStart().inSeconds() + pos / sampleRate;   // where on the timeline this block starts
             juce::dsp::AudioBlock<float> block (b.getArrayOfWritePointers(), (size_t) chans, (size_t) (start + pos), (size_t) len);
             const double msIn = meanSquare (b, chans, start + pos, len);
             process (block);
@@ -282,6 +285,7 @@ protected:
         numSections = n;
     }
     const float* keyData = nullptr;   // the key track's sound for this block (keyed effects; null: no key)
+    double blockTime = 0;             // the timeline time (seconds) of the block being processed
     double sampleRate = 44100.0;
     int maxBlock = 512;
 
@@ -879,6 +883,396 @@ private:
             if (cut) sd = sCut2.processSample (sCut1.processSample (sd));
             sd = sHigh.processSample (sMid.processSample (sd)) * sg;
             l[i] = m + sd; r[i] = m - sd;
+        }
+    }
+};
+
+/** Pitch: pitch correction for a vocal (phase one). It reads the whole take first (like Dead Air), finds the sung
+    note at every moment, and pulls each note toward the nearest note of the song's key. Natural keeps vibrato, slides
+    and scoops (each note moves as a whole); Hard snaps every moment to the note (the robotic effect). Speed is how fast
+    it moves between corrections, Amount how much of the gap it closes, Tolerance how close a note may be and be left
+    alone. The voice keeps its character: the shift is pitch-synchronous (PSOLA), so the formants don't move. */
+class PitchEffect : public CDEffect, private juce::AsyncUpdater
+{
+public:
+    explicit PitchEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "style", "Style", 0, 1, 0, "Natural|Hard" },
+        { "speed_ms", "Speed", 0, 400, 60, "ms", 80 },
+        { "amount", "Amount", 0, 1, 0.8f, "%" },
+        { "tolerance_cents", "Tolerance", 0, 50, 15, "cents" },
+        { "key", "Key", 0, 12, 0, "key" },
+        { "scale", "Scale", 0, 3, 0, "Song|Major|Minor|All" } }, 1.0f) {}
+    CDD_EFFECT (PitchEffect, "cdPitch", "Pitch", "pitch")
+    ~PitchEffect() override { cancelPendingUpdate(); }
+    int latencySamples() const override { return lat; }
+
+    static constexpr double hop = 0.01;   // the pitch is read every 10 ms
+    /** The sung pitch of a mono signal every 10 ms (Hz; 0 where nothing is sung). YIN, on a 12 kHz copy. */
+    static std::vector<float> detect (const std::vector<float>& x, double rate)
+    {
+        const int D = juce::jmax (1, (int) std::lround (rate / 12000.0));
+        const double r = rate / D;
+        std::vector<float> y;
+        {   // low-passed, then every D-th sample
+            const int taps = 31; std::vector<float> h ((size_t) taps);
+            const double fc = 0.45 / D;
+            double sum = 0;
+            for (int k = 0; k < taps; ++k)
+            {
+                const double m = k - (taps - 1) / 2.0, w = 0.54 - 0.46 * std::cos (2 * juce::MathConstants<double>::pi * k / (taps - 1));
+                h[(size_t) k] = (float) (w * (m == 0 ? 2 * fc : std::sin (2 * juce::MathConstants<double>::pi * fc * m) / (juce::MathConstants<double>::pi * m)));
+                sum += h[(size_t) k];
+            }
+            for (auto& v : h) v = (float) (v / sum);
+            y.resize (x.size() / (size_t) D);
+            for (size_t j = 0; j < y.size(); ++j)
+            {
+                const long c = (long) (j * (size_t) D);
+                double acc = 0;
+                for (int k = 0; k < taps; ++k) { const long i = c + k - taps / 2; if (i >= 0 && i < (long) x.size()) acc += h[(size_t) k] * x[(size_t) i]; }
+                y[j] = (float) acc;
+            }
+        }
+        const int W = (int) std::lround (0.04 * r), minTau = (int) (r / 1000.0), maxTau = (int) (r / 60.0);
+        const int step = juce::jmax (1, (int) std::lround (hop * r));
+        const size_t frames = x.size() / (size_t) juce::jmax (1, (int) std::lround (hop * rate));
+        std::vector<float> f0 (frames, 0.0f);
+        std::vector<double> d ((size_t) maxTau + 2);
+        for (size_t f = 0; f < frames; ++f)
+        {
+            const long s0 = (long) f * step - W / 2;
+            if (s0 < 0 || s0 + W + maxTau >= (long) y.size()) continue;
+            double e = 0; for (int i = 0; i < W; ++i) e += (double) y[(size_t) (s0 + i)] * y[(size_t) (s0 + i)];
+            if (e / W < 1.0e-6) continue;   // under -60 dBFS: nothing sung
+            d[0] = 1; double run = 0; int tau = -1;
+            for (int t = 1; t <= maxTau; ++t)
+            {
+                double acc = 0;
+                for (int i = 0; i < W; ++i) { const double v = (double) y[(size_t) (s0 + i)] - y[(size_t) (s0 + i + t)]; acc += v * v; }
+                run += acc;
+                d[(size_t) t] = run > 0 ? acc * t / run : 1.0;
+                if (tau < 0 && t >= minTau && t > 2 && d[(size_t) t - 1] < 0.15 && d[(size_t) t - 1] <= d[(size_t) t]) tau = t - 1;
+            }
+            if (tau < 0) continue;   // no clear pitch: breath, consonant, noise
+            const double a = d[(size_t) tau - 1], b = d[(size_t) tau], c = d[(size_t) tau + 1], den = a - 2 * b + c;
+            const double t = tau + (std::abs (den) > 1e-12 ? juce::jlimit (-0.5, 0.5, 0.5 * (a - c) / den) : 0.0);
+            f0[f] = (float) (r / t);
+        }
+        // a lone frame an octave off (a common slip) is smoothed out with its neighbours
+        std::vector<float> out = f0;
+        for (size_t f = 2; f + 2 < f0.size(); ++f)
+        {
+            if (f0[f] <= 0) continue;
+            std::vector<float> w; for (size_t k = f - 2; k <= f + 2; ++k) if (f0[k] > 0) w.push_back (f0[k]);
+            std::nth_element (w.begin(), w.begin() + (long) w.size() / 2, w.end());
+            const float med = w[w.size() / 2];
+            if (std::abs (std::log2 (f0[f] / med)) > 0.5) out[f] = med;
+        }
+        return out;
+    }
+    /** What it does over time: the sung note and the note it ends up on (MIDI note numbers, 0 = nothing sung), every
+        10 ms of the timeline. */
+    struct Curve { std::vector<float> sung, cents; int notes = 0, fixed = 0; double meanCents = 0; };
+    std::shared_ptr<const Curve> curve() const { return std::atomic_load (&shown); }
+    /** For the card: the notes it moved (and of how many), and by how much on average. */
+    juce::String summary() const
+    {
+        auto c = curve();
+        if (c == nullptr) return "reading the take";
+        if (c->notes == 0) return "nothing sung";
+        return juce::String (c->fixed) + " of " + juce::String (c->notes) + " notes moved, " + juce::String (c->meanCents, 0) + " cents on average";
+    }
+    /** The pitch classes in the key it pulls toward (0 = C). */
+    std::array<bool, 12> scaleNotes() const
+    {
+        std::array<bool, 12> on {};
+        int root = (int) std::lround (stored (indexOf ("key"))) - 1, sc = (int) std::lround (stored (indexOf ("scale")));
+        bool minor = false;
+        if (root < 0 || sc == 0)
+        {   // the song's key (the KEY box)
+            int t = 0; bool m = false;
+            if (parse (edit.state.getProperty ("cdKey").toString(), t, m)) { if (root < 0) root = t; if (sc == 0) minor = m; }
+            else { for (auto& v : on) v = true; return on; }   // no key yet: every note
+        }
+        if (sc == 3) { for (auto& v : on) v = true; return on; }
+        if (sc == 2) minor = true; else if (sc == 1) minor = false;
+        static const int major[] { 0, 2, 4, 5, 7, 9, 11 }, minorSteps[] { 0, 2, 3, 5, 7, 8, 10 };
+        for (int k = 0; k < 7; ++k) on[(size_t) ((root + (minor ? minorSteps[k] : major[k])) % 12)] = true;
+        return on;
+    }
+
+private:
+    static bool parse (juce::String s, int& tonic, bool& minor)
+    {
+        s = s.trim().replace (" minor", "m").replace ("min", "m").replace (" major", "").replace ("maj", "");
+        minor = s.length() > 1 && s.endsWithIgnoreCase ("m");
+        if (minor) s = s.dropLastCharacters (1);
+        static const char* sharp[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        static const char* flat[] { "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B" };
+        for (int i = 0; i < 12; ++i) if (s.equalsIgnoreCase (sharp[i]) || s.equalsIgnoreCase (flat[i])) { tonic = i; return true; }
+        return false;
+    }
+    // the sung pitch of each take (read once per file, then kept)
+    static std::map<juce::String, std::vector<float>>& cache() { static std::map<juce::String, std::vector<float>> c; return c; }
+    static juce::CriticalSection& cacheLock() { static juce::CriticalSection l; return l; }
+    static std::vector<float> pitchOfFile (const juce::File& f, double& rate)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+        if (rd == nullptr || rd->sampleRate <= 0) return {};
+        rate = rd->sampleRate;
+        const auto key = f.getFullPathName() + "|" + juce::String (f.getSize()) + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+        {
+            const juce::ScopedLock sl (cacheLock());
+            if (auto it = cache().find (key); it != cache().end()) return it->second;
+        }
+        const int n = (int) rd->lengthInSamples;
+        juce::AudioBuffer<float> b ((int) juce::jmax (1u, rd->numChannels), n);
+        rd->read (&b, 0, n, 0, true, true);
+        std::vector<float> mono ((size_t) n);
+        for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < b.getNumChannels(); ++c) v += b.getSample (c, i); mono[(size_t) i] = v / b.getNumChannels(); }
+        auto f0 = detect (mono, rate);
+        const juce::ScopedLock sl (cacheLock());
+        cache()[key] = f0;
+        return f0;
+    }
+    struct Take { double start, offset, length; std::vector<float> f0; juce::File file; };
+    /** Where the takes sit on the timeline (read on the message thread; their pitch is read after). */
+    std::vector<Take> takeList()
+    {
+        std::vector<Take> out;
+        if (auto* t = dynamic_cast<te::AudioTrack*> (getOwnerTrack()))
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::AudioClipBase*> (c))
+                    if (auto f = w->getAudioFile().getFile(); f.existsAsFile())
+                    {
+                        const auto pos = c->getPosition();
+                        out.push_back ({ pos.getStart().inSeconds(), pos.getOffset().inSeconds(), pos.getLength().inSeconds(), {}, f });
+                    }
+        return out;
+    }
+    static std::vector<Take> readPitch (std::vector<Take> list)
+    {
+        for (auto& t : list) { double rate = 0; t.f0 = pitchOfFile (t.file, rate); }
+        return list;
+    }
+    static bool allRead (const std::vector<Take>& list)
+    {
+        const juce::ScopedTryLock sl (cacheLock());
+        if (! sl.isLocked()) return false;
+        for (auto& t : list)
+            if (cache().find (t.file.getFullPathName() + "|" + juce::String (t.file.getSize()) + "|" + juce::String (t.file.getLastModificationTime().toMilliseconds())) == cache().end())
+                return false;
+        return true;
+    }
+    struct Settings { bool hard; double speedMs, amount, tolerance; std::array<bool, 12> scale; };
+    Settings settingsNow() const
+    {
+        return { stored (indexOf ("style")) >= 0.5f, stored (indexOf ("speed_ms")), stored (indexOf ("amount")), stored (indexOf ("tolerance_cents")), scaleNotes() };
+    }
+    /** The correction (cents, every 10 ms of the timeline) from the takes' pitch and the settings. */
+    static std::shared_ptr<Curve> build (const std::vector<Take>& takes, const Settings& st)
+    {
+        auto cv = std::make_shared<Curve>();
+        double end = 0; for (auto& t : takes) end = juce::jmax (end, t.start + t.length);
+        const size_t frames = (size_t) std::ceil (end / hop) + 1;
+        cv->sung.assign (frames, 0.0f); cv->cents.assign (frames, 0.0f);
+        for (auto& t : takes)
+            for (size_t k = 0; k < frames; ++k)
+            {
+                const double tl = k * hop;
+                if (tl < t.start || tl >= t.start + t.length) continue;
+                const auto fi = (size_t) std::lround ((tl - t.start + t.offset) / hop);
+                if (fi < t.f0.size() && t.f0[fi] > 0) cv->sung[k] = (float) (69.0 + 12.0 * std::log2 (t.f0[fi] / 440.0));
+            }
+        auto nearest = [&st] (double midi)
+        {
+            double best = midi, bd = 1e9;
+            for (int n = (int) std::floor (midi) - 6; n <= (int) std::ceil (midi) + 6; ++n)
+                if (st.scale[(size_t) (((n % 12) + 12) % 12)] && std::abs (n - midi) < bd) { bd = std::abs (n - midi); best = n; }
+            return best;
+        };
+        // smoothed sung pitch (45 ms median), for finding notes
+        std::vector<float> sm (frames, 0.0f);
+        for (size_t k = 0; k < frames; ++k)
+        {
+            if (cv->sung[k] <= 0) continue;
+            std::vector<float> w; for (size_t j = k >= 2 ? k - 2 : 0; j <= k + 2 && j < frames; ++j) if (cv->sung[j] > 0) w.push_back (cv->sung[j]);
+            std::nth_element (w.begin(), w.begin() + (long) w.size() / 2, w.end());
+            sm[k] = w[w.size() / 2];
+        }
+        std::vector<float> want (frames, 0.0f);   // the move it aims for, before Speed and Amount (cents)
+        double sumMoved = 0;
+        for (size_t k = 0; k < frames;)
+        {
+            if (sm[k] <= 0) { ++k; continue; }
+            size_t e = k; while (e < frames && sm[e] > 0) ++e;   // a sung phrase
+            if (st.hard)
+                for (size_t j = k; j < e; ++j)
+                {
+                    const double d = (nearest (sm[j]) - cv->sung[j]) * 100.0;
+                    want[j] = (float) (std::abs (d) < st.tolerance ? 0.0 : d);
+                }
+            // notes: a new one where the smoothed pitch settles more than 60 cents from the current note for 60 ms
+            size_t a = k;
+            while (a < e)
+            {
+                size_t b = a + 1;
+                double centre = sm[a];
+                for (; b < e; ++b)
+                {
+                    size_t away = 0; while (b + away < e && std::abs (sm[b + away] - centre) > 0.6) ++away;
+                    if (away >= 6) break;
+                    centre += (sm[b] - centre) / (double) (b - a + 1);
+                }
+                std::vector<float> note (sm.begin() + (long) a, sm.begin() + (long) b);
+                std::nth_element (note.begin(), note.begin() + (long) note.size() / 2, note.end());
+                const double med = note[note.size() / 2], d = (nearest (med) - med) * 100.0;
+                if (b - a >= 5)
+                {
+                    ++cv->notes;
+                    if (std::abs (d) >= st.tolerance) { ++cv->fixed; sumMoved += std::abs (d) * st.amount; }
+                }
+                if (! st.hard)
+                    for (size_t j = a; j < b; ++j) want[j] = (float) (std::abs (d) < st.tolerance ? 0.0 : d);
+                a = b;
+            }
+            k = e;
+        }
+        // Speed: how fast the move follows (both ways); Amount: how much of the gap it closes
+        const double coef = st.speedMs <= 0.5 ? 0.0 : std::exp (-hop * 1000.0 / st.speedMs);
+        double c = 0;
+        for (size_t k = 0; k < frames; ++k)
+        {
+            c = want[k] + (c - want[k]) * coef;
+            cv->cents[k] = (float) (c * st.amount);
+        }
+        cv->meanCents = cv->fixed > 0 ? sumMoved / cv->fixed : 0.0;
+        return cv;
+    }
+    void refresh()
+    {
+        lastSettings = settingsKey();
+        for (int i = 0; i < 6; ++i) heardValues[(size_t) i] = get (i);
+        auto cv = build (takes, settingsNow());
+        std::atomic_store (&shown, std::shared_ptr<const Curve> (cv));
+    }
+    juce::String settingsKey() const
+    {
+        juce::String k; for (int i = 0; i < 6; ++i) k << stored (i) << ",";
+        return k + edit.state.getProperty ("cdKey").toString();
+    }
+    void handleAsyncUpdate() override { checkSettings(); }
+    std::atomic<bool> reading { false };
+    void startReading (bool now)
+    {
+        auto list = takeList();
+        if (now || allRead (list)) { takes = readPitch (std::move (list)); refresh(); return; }
+        if (reading.exchange (true)) return;
+        te::Plugin::Ptr self (this);
+        juce::Thread::launch ([self, list]
+        {
+            auto read = readPitch (list);
+            juce::MessageManager::callAsync ([self, read]
+            {
+                if (auto* me = dynamic_cast<PitchEffect*> (self.get())) { me->takes = read; me->reading = false; me->refresh(); }
+            });
+        });
+    }
+public:
+    /** The card wants to show it before the song has played: the take is read now (in the background). */
+    void ensureRead() { if (curve() == nullptr || takes.empty()) startReading (false); }
+    bool isReading() const { return reading.load(); }
+    /** The settings (or the song's key) changed: the correction is worked out again. Message thread. */
+    void checkSettings()
+    {
+        if (settingsKey() != lastSettings) refresh();
+        else for (int i = 0; i < 6; ++i) heardValues[(size_t) i] = get (i);
+    }
+private:
+    std::array<float, 6> heardValues {};   // the settings the curve was made with (compared on the audio thread, no strings)
+
+    std::vector<Take> takes;
+    std::shared_ptr<const Curve> shown;
+    juce::String lastSettings;
+    int lat = 0;
+    // the shifter (PSOLA): input, output and window-sum rings, and where it is
+    static constexpr int ringSize = 1 << 15, ringMask = ringSize - 1;
+    std::vector<float> inL, inR, inM, accL, accR, wsum;
+    juce::int64 k = 0, outMark = 0;
+    double markAt = 0;   // the next output pitch mark, between samples too (so the new pitch isn't rounded to whole samples)
+    double timeAt0 = 0;   // the timeline time of input sample 0 (since the last jump)
+    double expectTime = -1;
+    float blend = 0;
+    int tMax = 0;
+
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        tMax = (int) std::ceil (s.sampleRate / 60.0);
+        lat = (int) std::ceil (2.6 * tMax);
+        for (auto* v : { &inL, &inR, &inM, &accL, &accR, &wsum }) v->assign ((size_t) ringSize, 0.0f);
+        // read the take first: a render waits for it; playback starts at once and corrects from when it's read
+        startReading (offlineRenders().load() > 0 || ! juce::MessageManager::existsAndIsCurrentThread());
+        resetState();
+    }
+    void resetState() override
+    {
+        for (auto* v : { &inL, &inR, &inM, &accL, &accR, &wsum }) std::fill (v->begin(), v->end(), 0.0f);
+        k = 0; outMark = 0; markAt = 0; expectTime = -1; blend = 0;
+    }
+    double timeOf (juce::int64 idx) const { return timeAt0 + (double) idx / sampleRate; }
+    static float at (const std::vector<float>& v, double t) { const auto i = (long) std::lround (t / hop); return i >= 0 && i < (long) v.size() ? v[(size_t) i] : 0.0f; }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        for (int i = 0; i < 6; ++i)
+            if (get (i) != heardValues[(size_t) i]) { triggerAsyncUpdate(); break; }   // a setting changed while playing: worked out off the audio thread
+        auto cv = std::atomic_load (&shown);
+        const int n = (int) blk.getNumSamples();
+        if (std::abs (blockTime - expectTime) > 0.002)
+        {   // a jump (start, a new position, a loop): start fresh here
+            resetState();
+            timeAt0 = blockTime;
+        }
+        expectTime = blockTime + n / sampleRate;
+        auto* L = blk.getChannelPointer (0);
+        auto* R = blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr;
+        const int dflt = (int) std::lround (sampleRate * 0.005);
+        for (int i = 0; i < n; ++i, ++k)
+        {
+            const auto w = (size_t) (k & ringMask);
+            inL[w] = L[i]; inR[w] = R != nullptr ? R[i] : L[i]; inM[w] = 0.5f * (inL[w] + inR[w]);
+            const juce::int64 e = k - lat;   // the sample that goes out now
+            // grains: one per output pitch mark, placed before they're heard
+            while (cv != nullptr && outMark <= e + tMax && outMark + tMax + tMax / 2 < k)
+            {
+                const double tc = timeOf (outMark);
+                const float sung = at (cv->sung, tc), cents = at (cv->cents, tc);
+                const double Tx = sung > 0 ? juce::jlimit (8.0, (double) tMax, sampleRate / (440.0 * std::pow (2.0, (sung - 69.0) / 12.0))) : (double) dflt;
+                const int T = (int) std::lround (Tx);
+                const double r = std::pow (2.0, cents / 1200.0);
+                // the grain's centre: the highest point of the wave near here (the same side every time, so the grains
+                // line up period to period)
+                juce::int64 c = outMark; float best = -1.0e9f;
+                for (juce::int64 j = outMark - T / 2; j <= outMark + T / 2; ++j) { const float v = inM[(size_t) (j & ringMask)]; if (v > best) { best = v; c = j; } }
+                for (int j = -T; j <= T; ++j)
+                {
+                    const float h = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) j / (float) T);
+                    const auto src = (size_t) ((c + j) & ringMask), dst = (size_t) ((outMark + j) & ringMask);
+                    accL[dst] += h * inL[src]; accR[dst] += h * inR[src]; wsum[dst] += h;
+                }
+                markAt += juce::jmax (4.0, Tx / r);
+                outMark = (juce::int64) std::lround (markAt);
+            }
+            if (e < 0) { L[i] = 0; if (R != nullptr) R[i] = 0; continue; }
+            const auto o = (size_t) (e & ringMask);
+            const float ws = wsum[o];
+            const float yl = ws > 0.3f ? accL[o] / ws : inL[o], yr = ws > 0.3f ? accR[o] / ws : inR[o];
+            accL[o] = accR[o] = wsum[o] = 0.0f;
+            // only where it corrects does the shifted sound take over (smoothly, 10 ms); elsewhere the voice is untouched
+            const float target = cv != nullptr && std::abs (at (cv->cents, timeOf (e))) > 0.5f ? 1.0f : 0.0f;
+            blend += (target - blend) * (float) (1.0 - std::exp (-1.0 / (0.01 * sampleRate)));
+            L[i] = blend * yl + (1.0f - blend) * inL[o];
+            if (R != nullptr) R[i] = blend * yr + (1.0f - blend) * inR[o];
         }
     }
 };
@@ -1926,7 +2320,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "transient", "Transient Shaper", TransientEffect::xmlTypeName },
         { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
         { "phase", "Phase", PhaseEffect::xmlTypeName },
-        { "width", "Stereo Width", WidthEffect::xmlTypeName }, { "ms-eq", "Mid/Side EQ", MidSideEqEffect::xmlTypeName },
+        { "width", "Stereo Width", WidthEffect::xmlTypeName }, { "ms-eq", "Mid/Side EQ", MidSideEqEffect::xmlTypeName }, { "pitch", "Pitch", PitchEffect::xmlTypeName },
         { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (guitar gate)", DeadAirEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName }, { "cleanup", "Clean-up", CleanupEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
@@ -1955,6 +2349,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<PhaseEffect>();
     pm.createBuiltInType<WidthEffect>();
     pm.createBuiltInType<MidSideEqEffect>();
+    pm.createBuiltInType<PitchEffect>();
     pm.createBuiltInType<RiderEffect>();
     pm.createBuiltInType<DeadAirEffect>();
     pm.createBuiltInType<DenoiseEffect>();

@@ -526,6 +526,11 @@ public:
             auto* k = Session::keyOf (fx);
             r.getDynamicObject()->setProperty ("key", k ? juce::var (k->getName()) : juce::var());
         }
+        if (auto* pf = dynamic_cast<PitchEffect*> (&fx))
+        {
+            pf->checkSettings();
+            r.getDynamicObject()->setProperty ("did", pf->summary());
+        }
         if (auto* cu = dynamic_cast<CleanupEffect*> (&fx))
         {
             const auto [secs, breaths] = cu->totals();
@@ -806,6 +811,7 @@ private:
                 juce::StringArray kinds; for (auto& et : effectTypes()) kinds.add (et.kind);
                 throw CommandError ("no effect type '" + type.toStdString() + "'. Types: " + kinds.joinIntoString (", ").toStdString());
             }
+            Session::clearRemoved (*fx);   // added back: no longer "removed on purpose"
             applyEffectSettings (*fx, a);
             return describeEffect (*fx, Session::chainOf (*fx).indexOf (fx) + 1);
         }
@@ -820,7 +826,8 @@ private:
             auto& fx = effect (a);
             const juce::String k (fx.kind());
             const auto who = ownerName (a);
-            Session::removeEffect (fx);
+            if ((bool) a.getProperty ("by_crucible", false)) Session::removeEffect (fx);   // Crucible's own housekeeping
+            else Session::removeOnPurpose (fx);                                            // you (or Claude, with your OK): REFINE leaves it out
             return obj ({ { "removed", k }, { "track", who } });
         }
         if (command == "move-effect")

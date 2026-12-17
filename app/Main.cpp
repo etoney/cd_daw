@@ -21,9 +21,12 @@ public:
         link->getControl().onStage = [&v] (const juce::String& c, const juce::var& a) { return v.getAutoMix().command (c, a); };
         link->getControl().busyWith = [&v] { return v.getAutoMix().isRunning() ? v.getAutoMix().kind() : juce::String(); };
         link->onCommand = [&v] (const juce::String& c, bool ok) { if (c != "session") v.showActivity (c, ok); };
+        const auto crashed = cdd::Recovery::pending();   // the last run didn't quit: its auto-save, if it's newer
+        cdd::Recovery::markRunning();
         auto f = juce::File::getCurrentWorkingDirectory().getChildFile (args.unquoted().trim());
         const bool opened = args.isNotEmpty() && cdd::isSessionFile (f) && session->open (f);
         root.showProjects (! opened);   // it opens to the Projects screen
+        if (crashed.any()) offerRecovery (crashed);
     }
     void anotherInstanceStarted (const juce::String& args) override
     {
@@ -43,14 +46,54 @@ public:
                                             "Open (lose the changes)", "Cancel", nullptr,
                                             juce::ModalCallbackFunction::create ([open] (int ok) { if (ok == 1) open(); }));
     }
+    /** Crucible stopped without quitting last time: offer its auto-save back. */
+    void offerRecovery (const cdd::Recovery::Pending& p)
+    {
+        const auto name = p.session != juce::File() ? p.session.getFileNameWithoutExtension() : juce::String ("an untitled session");
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::WarningIcon, "Crucible didn't close properly",
+            "It stopped while you were working on " + name + ". An auto-save from " + p.when.formatted ("%H:%M") + " has changes that "
+            "weren't saved.\n\nRestore it? Your saved file is kept as \"" + name + " before recovery\" in the Autosave folder.",
+            "Restore", p.session.existsAsFile() ? "Open the last save" : "Not now", "Not now", nullptr,
+            juce::ModalCallbackFunction::create ([this, p] (int r)
+            {
+                if (window == nullptr) return;
+                if (r == 1 && session->restoreAutosave (p.autosave, p.session)) window->root().showProjects (false);
+                else if (r == 2 && p.session.existsAsFile() && session->open (p.session)) window->root().showProjects (false);
+            }));
+    }
     void shutdown() override
     {
+        cdd::Recovery::markClean();   // a clean quit: nothing to offer back next time
         link = nullptr;
         window = nullptr;
         session = nullptr;
         engine = nullptr;
     }
-    void systemRequestedQuit() override { quit(); }
+    /** Quitting with changes that aren't saved: ask first (and never while Crucible is working). */
+    void systemRequestedQuit() override
+    {
+        if (window == nullptr || session == nullptr) { quit(); return; }
+        auto& v = window->root().getDaw();
+        if (v.getAutoMix().isRunning())
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Crucible is working",
+                                                    "Press STOP (or wait for it to finish), then quit.", "OK");
+            return;
+        }
+        if (session->tracks().isEmpty() || (! session->edit().hasChangedSinceSaved() && session->file() != juce::File())) { quit(); return; }
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Save before quitting?",
+            "This session has changes that aren't saved.", session->file() != juce::File() ? "Save" : "Save As...", "Don't Save", "Cancel", nullptr,
+            juce::ModalCallbackFunction::create ([this] (int r)
+            {
+                if (r == 0) return;   // cancel
+                if (r == 1)
+                {
+                    if (session->file() != juce::File()) { if (! session->save()) return; }
+                    else { session->autosave(); window->root().getDaw().saveFromQuit(); return; }   // untitled: it becomes a project first
+                }
+                quit();
+            }));
+    }
 
 private:
     struct Window : public juce::DocumentWindow

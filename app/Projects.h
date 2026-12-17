@@ -132,6 +132,9 @@ public:
         return {};
     }
 
+    /** Crucible's own folder for this user (next to the projects list). */
+    static juce::File appFolder() { return listFile().getParentDirectory(); }
+
 private:
     static juce::XmlElement load()
     {
@@ -142,6 +145,40 @@ private:
     {
         listFile().getParentDirectory().createDirectory();
         x.writeTo (listFile());
+    }
+};
+
+/** Crash protection. While Crucible runs, a note says so (and which session it last auto-saved, and where); a clean
+    quit clears it. Found at the next start: the last run ended without quitting (a crash, a power cut), and if its
+    auto-save is newer than the session's file, Crucible offers it back. */
+struct Recovery
+{
+    struct Pending { juce::File session, autosave; juce::Time when; bool any() const { return autosave.existsAsFile(); } };
+    static juce::File noteFile() { return ProjectList::appFolder().getChildFile ("recovery.xml"); }
+    /** Called at start: what the last run left behind, if it didn't quit cleanly (read before markRunning). */
+    static Pending pending()
+    {
+        Pending p;
+        auto x = juce::XmlDocument::parse (noteFile());
+        if (x == nullptr || ! x->getBoolAttribute ("running")) return p;
+        juce::File a (x->getStringAttribute ("autosave")), s (x->getStringAttribute ("session"));
+        if (! a.existsAsFile()) return p;
+        if (s.existsAsFile() && s.getLastModificationTime() >= a.getLastModificationTime()) return p;   // saved after it: nothing lost
+        p.autosave = a; p.session = s; p.when = a.getLastModificationTime();
+        return p;
+    }
+    static void markRunning() { write (true, {}, {}); }
+    static void noteAutosave (const juce::File& session, const juce::File& autosave) { write (true, session, autosave); }
+    static void markClean() { write (false, {}, {}); }
+private:
+    static void write (bool running, const juce::File& session, const juce::File& autosave)
+    {
+        juce::XmlElement x ("CRUCIBLERECOVERY");
+        x.setAttribute ("running", running);
+        x.setAttribute ("session", session.getFullPathName());
+        x.setAttribute ("autosave", autosave.getFullPathName());
+        noteFile().getParentDirectory().createDirectory();
+        x.writeTo (noteFile());
     }
 };
 } // namespace cdd

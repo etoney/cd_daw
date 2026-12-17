@@ -130,7 +130,7 @@
 
 <main>
 <section class="cover" aria-label="Cover">
-  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span>v0.1.0 &nbsp;·&nbsp; BUILD 52</span></div>
+  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span>v0.1.0 &nbsp;·&nbsp; BUILD 53</span></div>
   <div class="cover-mid">
     <img class="cover-c" src="img/c.png" alt="The Crucible C">
     <h1 class="cover-title">CRUCIBLE</h1>
@@ -143,7 +143,7 @@
 </section>
 <header class="hero">
   <p style="margin-top:0">Crucible takes your stems and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
-  <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v0.1.0 build 52. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
+  <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v0.1.0 build 53. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
 </header>
 
 <section id="keys">
@@ -272,7 +272,7 @@
   <div class="grid2">
     <div class="card"><h3 style="margin-top:0">1 · MIX</h3><p>Mutes DI tracks, adds the lead-in and tail, moves any stem that came out a little late or early back in time with the drums, cleans up the bleed between parts, lines up the drum mics, sets every stem's level (gain staging), builds each track's chain for its type and each bus's chain, then works in passes (balance, tone, dynamics, pans) toward the reference until it stops getting closer. It ends with the mix's true peak at −6 dBFS, room for mastering. No approvals: it just runs.</p></div>
     <div class="card"><h3 style="margin-top:0">2 · Your turn</h3><p>Change anything: levels, pans, effects, sections, notes. Listen against REF and BEFORE. Ask Claude to review it if you like.</p></div>
-    <div class="card"><h3 style="margin-top:0">3 · REFINE</h3><p>Keeps every change you made exactly as you left it and fits the rest of the mix around them. When it's done, a copy of the refined mix (no mastering, true peak −6 dBFS) goes in the exports folder and the folder opens.</p></div>
+    <div class="card"><h3 style="margin-top:0">3 · REFINE</h3><p>Keeps every change you made exactly as you left it and fits the rest of the mix around them. An effect you (or Claude, with your OK) took out stays out; one that went missing any other way is put back, and the report says so. When it's done, a copy of the refined mix (no mastering, true peak −6 dBFS) goes in the exports folder and the folder opens.</p></div>
     <div class="card"><h3 style="margin-top:0">4 · MASTER</h3><p>Opens the mastering page and climbs to your main target in 2 to 4 gentle stages. When it's done the master is exported, its folder opens, and Claude is asked to review it.</p></div>
   </div>
   <h3>How MIX balances the song</h3>
@@ -283,6 +283,7 @@
     <li><b>The vocals like the kit:</b> the lead on top; its doubles about 7 dB under it; each backing or harmony vocal at least 6 dB under the lead, and all of them together at least 3 dB under.</li>
     <li><b>Lead lines and harmonies by ear, not by name:</b> a verse vocal and a chorus vocal each sit where a lead does. A vocal typed "Lead" that mostly sings under another lead line is heard as a harmony and tucked under like a backing vocal, its doubles with it.</li>
     <li><b>Doubles panned apart</b> (two takes of the same part), the low end centred, drums from the drummer's seat.</li>
+    <li><b>Synths and keys spread:</b> two takes of the same part go to opposite sides (about 65%); separate parts alternate left and right, about 30% and a little wider each pair. The one that plays most and loudest stays in the middle (it may be the lead line), and so does a synth that's mostly low end or one that's already stereo-wide. Anything you've panned yourself is left alone.</li>
   </ul>
   <h3>Clean-up and sync</h3>
   <ul>
@@ -338,6 +339,7 @@
     <tr><td><b>Dead Air</b> (guitar gate)</td><td>Untouched while the guitar plays; shuts the amp's hum, hiss and buzz between notes; clamps fast on palm mutes and lets ringing notes fade. It reads the whole take first and learns the noise from its quietest stretch. RELEASE: natural to tight. HEAR REMOVED plays only what it takes out.</td></tr>
     <tr><td>Gate, Noise Removal</td><td>A plain gate; hiss and hum removal.</td></tr>
     <tr><td><b>Clean-up</b></td><td>Silences the stretches of bleed and noise between parts (short fades), lowers breaths. BREATHS: how far breaths go down. FADE IN and FADE OUT. MIX puts it on toms, vocals and bass.</td></tr>
+    <tr><td><b>Pitch</b></td><td>Pitch correction for a vocal. It reads the whole take first, finds the sung note at every moment and pulls each note toward the nearest note of the key. STYLE: Natural moves each note as a whole, so vibrato, slides and scoops stay; Hard snaps every moment to the note (the robotic effect). SPEED: how fast it moves between corrections. AMOUNT: how much of the gap it closes. TOLERANCE: notes this close are left alone. KEY and SCALE: the song's (the KEY box) unless you pick another; All corrects to any note. The voice keeps its character. The card shows the sung line (grey) and the corrected one (red) over the notes of the key, around the playhead, and its line says how many notes it moved. Add it yourself for now; MIX doesn't add it yet.</td></tr>
     <tr><td>De-esser, Resonance Suppressor</td><td>Tames harsh S sounds; tames ringing frequencies.</td></tr>
     <tr><td>Transient Shaper</td><td>More or less attack (snap) and sustain.</td></tr>
     <tr><td>Ducker</td><td>Dips the bass on each kick hit (keyed to the kick track).</td></tr>
@@ -407,6 +409,9 @@
     <li><span class="pill">SAVE</span> (or <kbd>Cmd</kbd> <kbd>S</kbd>) saves the project. The bottom strip says <i>unsaved changes</i> until you do.</li>
     <li>Mix › <b>Mix Versions</b> saves the mix as a version, so you can switch between versions to compare them.</li>
     <li><b>Undo and redo</b> cover your changes and Claude's, bus levels included.</li>
+    <li><b>Auto-save:</b> every minute while there are unsaved changes, Crucible keeps a copy in the project's <i>Autosave</i> folder (your own file is only written when you save). Saving clears it.</li>
+    <li><b>If Crucible stops</b> (a crash, a power cut), the next start offers the auto-save back. RESTORE opens it; your last saved file is kept as <i>&lt;name&gt; before recovery</i> in the Autosave folder, so nothing is lost either way.</li>
+    <li><b>Quitting with unsaved changes</b> asks first: Save, Don't Save or Cancel.</li>
   </ul>
 </section>
 

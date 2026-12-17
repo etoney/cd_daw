@@ -232,10 +232,68 @@ public:
         if (xml == nullptr || ! xml->writeTo (target)) return false;
         editPtr->resetChangedStatus();   // saved: "unsaved changes" goes away until the next change
         sessionFile = target;
+        autosaveFile().deleteFile();     // saved: the auto-save copy is older than the file now
+        lastAutosaveHash = 0;
         ProjectList::add (target);
         return true;
     }
     bool save() { return sessionFile != juce::File() && saveAs (sessionFile); }
+
+    //==============================================================================
+    // Auto-save: a copy of the session as it is now, every minute while there are unsaved changes, kept apart from
+    // your own file (a project's Autosave folder; an untitled session's in Crucible's own folder). Your file is only
+    // ever written when you save. After a crash, the next start offers the copy back.
+    juce::File autosaveFile() const
+    {
+        if (isProject()) return projectFolder().getChildFile ("Autosave").getChildFile (sessionFile.getFileName());
+        if (sessionFile != juce::File()) return ProjectList::appFolder().getChildFile ("Autosave").getChildFile (sessionFile.getFileNameWithoutExtension() + sessionExtension);
+        return ProjectList::appFolder().getChildFile ("Autosave").getChildFile ("Untitled" + projectExtension);
+    }
+    /** Writes the auto-save copy (your file and "unsaved changes" are untouched). Returns true when written. */
+    bool autosave()
+    {
+        if (tracks().isEmpty()) return false;
+        auto xml = editPtr->state.createXml();   // as stored now: no flush, so nothing about the session changes
+        if (xml == nullptr) return false;
+        const auto text = xml->toString();
+        const auto h = text.hashCode64();
+        if (h == lastAutosaveHash && autosaveFile().existsAsFile()) return false;   // nothing new since the last copy
+        auto f = autosaveFile();
+        if (! f.getParentDirectory().createDirectory()) return false;
+        auto tmp = f.getSiblingFile (f.getFileName() + ".writing");
+        if (! tmp.replaceWithText (text) || ! tmp.moveFileTo (f)) { tmp.deleteFile(); return false; }
+        lastAutosaveHash = h;
+        Recovery::noteAutosave (sessionFile, f);
+        return true;
+    }
+    /** Back to a crashed session's auto-save. With a file: the file is kept as "<name> before recovery" in the
+        Autosave folder, the copy takes its place and is opened. Untitled: the copy is opened as a new, unsaved session. */
+    bool restoreAutosave (const juce::File& autosave, const juce::File& session)
+    {
+        if (! autosave.existsAsFile()) return false;
+        if (session != juce::File())
+        {
+            if (session.existsAsFile())
+            {
+                auto keep = autosave.getParentDirectory().getChildFile (session.getFileNameWithoutExtension() + " before recovery" + session.getFileExtension());
+                keep.deleteFile();
+                session.copyFileTo (keep);
+            }
+            if (! session.getParentDirectory().createDirectory() || ! autosave.copyFileTo (session)) return false;
+            return open (session);
+        }
+        auto loaded = te::loadEditFromFile (engine, autosave);
+        if (loaded == nullptr) return false;
+        stopAndRelease();
+        editPtr = std::move (loaded);
+        sessionFile = juce::File();
+        current = {};
+        changes.clear();
+        removeProxyTracks();
+        for (auto* fx : masterChain()) if (fx->isAside()) fx->setAside (false);
+        afterLoad();
+        return true;
+    }
 
     //==============================================================================
     // Projects: a folder that holds everything. <Name>/<Name>.crucible, Audio/ (the stems, copied in),
@@ -979,6 +1037,43 @@ public:
         return dynamic_cast<CDEffect*> (plugin.get());
     }
     static void removeEffect (CDEffect& fx) { fx.deleteFromParent(); }
+    /** Who an effect belongs to, for remembering removals: a track's id, "folder:<name>" for a bus (its id changes when
+        the folders are made again), or "master". */
+    static juce::String ownerKeyOf (CDEffect& fx)
+    {
+        if (auto* f = busOf (fx)) return "folder:" + f->getName();
+        if (auto* t = fx.getOwnerTrack()) return t->itemID.toString();
+        return "master";
+    }
+    /** Removed on purpose (by you, or by Claude with your OK): remembered, so REFINE doesn't put it back. Anything that
+        goes missing any other way (a bug, a crash) isn't remembered, and REFINE puts it back. Undone with the removal. */
+    static inline const juce::Identifier removedId { "CDREMOVED" };
+    static void removeOnPurpose (CDEffect& fx)
+    {
+        auto& e = fx.edit;
+        auto* um = &e.getUndoManager();
+        auto list = e.state.getOrCreateChildWithName (removedId, nullptr);
+        const auto owner = ownerKeyOf (fx);
+        const juce::String kind (fx.kind());
+        if (! list.getChildWithProperty ("key", owner + "|" + kind).isValid())
+        {
+            juce::ValueTree r ("REMOVED");
+            r.setProperty ("key", owner + "|" + kind, nullptr);
+            list.appendChild (r, um);
+        }
+        fx.deleteFromParent();
+    }
+    bool removedOnPurpose (const juce::String& ownerKey, const juce::String& kind) const
+    {
+        return editPtr->state.getChildWithName (removedId).getChildWithProperty ("key", ownerKey + "|" + kind).isValid();
+    }
+    /** Added back (by anyone): no longer remembered as removed. */
+    static void clearRemoved (CDEffect& fx)
+    {
+        auto list = fx.edit.state.getChildWithName (removedId);
+        auto r = list.getChildWithProperty ("key", ownerKeyOf (fx) + "|" + juce::String (fx.kind()));
+        if (r.isValid()) list.removeChild (r, &fx.edit.getUndoManager());
+    }
     /** What a keyed effect listens to (nullptr: nothing / itself). One undo step. */
     static void setKey (CDEffect& fx, te::AudioTrack* key)
     {
@@ -1458,5 +1553,6 @@ private:
     juce::File sessionFile;
     juce::String current;
     int lastChangeId = 0;
+    juce::int64 lastAutosaveHash = 0;
 };
 } // namespace cdd

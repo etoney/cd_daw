@@ -2132,6 +2132,7 @@ private:
         if (beforeDirty) { beforeDirty = false; refPlayer.sessionChanged (session); }   // remade only if the clips changed
         working.showNow (autoMix.isRunning());   // also when Claude started it
         if (++undoTick % 10 == 0) updateUndo();
+        autosaveTick();
         refPlayer.follow (session.transport().isPlaying(), session.transport().getPosition().inSeconds());
         if (heldWhich == ReferencePlayer::before && refPlayer.hearing() == ReferencePlayer::live && refPlayer.beforeReady())
             refPlayer.hold (ReferencePlayer::before);   // it was still being made when you pressed
@@ -2987,6 +2988,17 @@ private:
         return session.file() == juce::File() ? juce::String ("UNTITLED") : session.file().getFileNameWithoutExtension().toUpperCase();
     }
 
+    /** Every minute while there are unsaved changes (and nothing is working): a copy, in case Crucible stops. */
+    juce::uint32 lastAutosaveMs = juce::Time::getMillisecondCounter();
+    void autosaveTick()
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - lastAutosaveMs < 60000) return;
+        lastAutosaveMs = now;
+        if (autoMix.isRunning() || session.tracks().isEmpty()) return;
+        if (! session.edit().hasChangedSinceSaved() && session.file() != juce::File()) return;
+        session.autosave();
+    }
     void togglePlay()
     {
         startedByHold = false;   // play/stop now belongs to you
@@ -3090,6 +3102,13 @@ private:
             repaint();
         });
     }
+public:
+    /** Quitting an untitled session with "Save As...": it becomes a project, then Crucible quits. */
+    void saveFromQuit()
+    {
+        NewProjectFlow::run (this, session, true, chooser, [] (bool ok) { if (ok) juce::JUCEApplication::getInstance()->quit(); });
+    }
+private:
     void saveSession (bool forceChoose)
     {
         if (workingNote()) return;

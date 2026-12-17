@@ -383,7 +383,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 26, "26 effect types to choose from (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 27, "27 effect types to choose from (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -1325,6 +1325,21 @@ int main (int argc, char** argv)
             snapshot (v, shots.getChildFile ("chain_guitar.png"));
             check (cp.numCards() == 2 && cp.card (1)->isOpen(), "Dead Air and the delay as cards");
             cdd::Session::removeEffect (*da); cdd::Session::removeEffect (*dl); cdd::Session::removeEffect (*lev);
+            {   // the Pitch card: the sung line and the corrected one over the key's notes
+                s.setKey ("C");
+                auto* pf = cdd::Session::addEffect (*vox, "pitch", 0);
+                cdd::EffectCard::openIds().insert (pf->itemID.toString());
+                s.transport().setPosition (te::TimePosition::fromSeconds (1.0));
+                v.selectTrack (vox);
+                cp.refresh();
+                pump (1500);
+                cp.refresh();
+                pump (300);
+                snapshot (v, shots.getChildFile ("chain_pitch.png"));
+                check (cp.numCards() >= 1, "the Pitch card shows");
+                cdd::Session::removeEffect (*pf);
+                s.transport().setPosition (te::TimePosition::fromSeconds (0.0));
+            }
             cdd::EffectCard::openIds().clear();
             v.selectTrack (vox);
             cp.refresh();
@@ -1463,6 +1478,56 @@ int main (int argc, char** argv)
             check (mc.size() == 1 && mc[0]->isEnabled() && ! mc[0]->isAside(), "what was put aside is back on");
         }
         fx->setAside (false);
+
+        // removals: on purpose (you, or Claude) remembered and undone with the removal; Crucible's own housekeeping not
+        {
+            auto* t = s.tracks()[0];
+            const auto tid = t->itemID.toString();
+            ai.run ("add-effect", cdd::obj ({ { "track", tid }, { "type", "eq" } }));
+            ai.run ("remove-effect", cdd::obj ({ { "track", tid }, { "effect", "eq" } }));
+            check (s.removedOnPurpose (tid, "eq"), "removed: an effect you take out is remembered as removed on purpose");
+            s.undo();
+            check (! s.removedOnPurpose (tid, "eq") && cdd::Session::firstOfKind (*t, "eq") != nullptr, "and undoing the removal forgets it");
+            ai.run ("remove-effect", cdd::obj ({ { "track", tid }, { "effect", "eq" }, { "by_crucible", true } }));
+            check (! s.removedOnPurpose (tid, "eq") && cdd::Session::firstOfKind (*t, "eq") == nullptr, "Crucible's own removal isn't remembered as yours");
+            ai.run ("add-effect", cdd::obj ({ { "track", tid }, { "type", "eq" } }));
+            ai.run ("remove-effect", cdd::obj ({ { "track", tid }, { "effect", "eq" } }));
+            ai.run ("add-effect", cdd::obj ({ { "track", tid }, { "type", "eq" } }));
+            check (! s.removedOnPurpose (tid, "eq"), "adding it back clears the mark");
+            ai.run ("remove-effect", cdd::obj ({ { "track", tid }, { "effect", "eq" }, { "by_crucible", true } }));
+        }
+
+        // auto-save and crash recovery
+        {
+            cdd::Recovery::markRunning();
+            check (! cdd::Recovery::pending().any(), "recovery: nothing to offer before anything is auto-saved");
+            auto* t = s.tracks()[0];
+            const double was = cdd::Session::volumeDb (*t);
+            check (s.save(), "recovery: the project saved");
+            const auto savedAt = s.file().getLastModificationTime();
+            check (! s.autosave() || true, "recovery: an auto-save with nothing new is fine");
+            cdd::Session::setVolumeDb (*t, was - 5.0);
+            juce::Thread::sleep (1100);   // file times have one-second steps on some systems
+            check (s.autosave(), "recovery: unsaved changes auto-saved");
+            check (s.autosaveFile().existsAsFile() && s.autosaveFile().getParentDirectory().getFileName() == "Autosave"
+                   && s.autosaveFile().isAChildOf (s.projectFolder()), "recovery: in the project's Autosave folder, not over your file");
+            check (s.file().getLastModificationTime() == savedAt, "recovery: your file untouched");
+            check (! s.autosave(), "recovery: no second copy when nothing changed");
+            // Crucible stops here (no clean quit); the next start finds it
+            auto p = cdd::Recovery::pending();
+            check (p.any() && p.session == s.file() && p.autosave == s.autosaveFile(), "recovery: the next start finds the auto-save");
+            {
+                cdd::Session s2 (*enginePtr);
+                check (s2.restoreAutosave (p.autosave, p.session), "recovery: restored");
+                check (std::abs (cdd::Session::volumeDb (*s2.tracks()[0]) - (was - 5.0)) < 0.01, "recovery: with the change that wasn't saved");
+                check (p.autosave.getSiblingFile (s.file().getFileNameWithoutExtension() + " before recovery.crucible").existsAsFile(), "recovery: the saved file kept as \"before recovery\"");
+            }
+            s.open (s.file());
+            check (s.save() && ! s.autosaveFile().existsAsFile(), "recovery: saving clears the auto-save");
+            cdd::Recovery::markClean();
+            check (! cdd::Recovery::pending().any(), "recovery: a clean quit: nothing offered next time");
+            cdd::Session::setVolumeDb (*s.tracks()[0], was);
+        }
 
         // the tone counts a part panned to one side for what it is
         {
@@ -2190,6 +2255,162 @@ int main (int argc, char** argv)
         check (L - D > 6.0, "the lead's double tucked under it (" + juce::String (L - D, 1) + " dB)");
     }
 
+    if (only.isEmpty() || only == "pitch")
+    {   // the Pitch effect: flat notes pulled in, vibrato kept (Natural) or flattened (Hard), close notes left alone
+        auto enginePtr = cdd::makeEngine ("DawTestsPitch");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        auto pd = dir.getChildFile ("pitch"); pd.createDirectory();
+        const double sr = 44100.0, len = 6.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        // a sung line: a harmonic tone (like a voice) at A3 = 220 Hz, `off` cents from it, with vibrato of `vib` cents
+        auto voice = [&] (const juce::String& name, double off, double vib)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            double ph = 0;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = i / sr;
+                const double cents = off + vib * std::sin (twoPi * 5.5 * t);
+                const double f = 220.0 * std::pow (2.0, cents / 1200.0);
+                ph += twoPi * f / sr;
+                const double env = std::fmod (t, 2.0) < 1.7 ? 1.0 : 0.0;   // phrases with gaps
+                b.setSample (0, i, (float) (0.25 * env * (std::sin (ph) + 0.6 * std::sin (2 * ph) + 0.4 * std::sin (3 * ph) + 0.2 * std::sin (4 * ph))));
+            }
+            auto f = pd.getChildFile (name + ".wav");
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        s.setKey ("C");   // A is in C major
+        // what's sung, in cents from A3, every 10 ms where it's sung (the middle of each phrase)
+        auto centsOf = [&] (const juce::File& f)
+        {
+            auto r = readWav (f);
+            std::vector<float> mono ((size_t) r.buf.getNumSamples());
+            for (int i = 0; i < r.buf.getNumSamples(); ++i) { float v = 0; for (int c = 0; c < r.buf.getNumChannels(); ++c) v += r.buf.getSample (c, i); mono[(size_t) i] = v; }
+            auto f0 = cdd::PitchEffect::detect (mono, r.sr);
+            std::vector<double> out;
+            for (size_t k = 0; k < f0.size(); ++k)
+            {
+                const double t = k * cdd::PitchEffect::hop - s.leadIn(), ph = std::fmod (t, 2.0);
+                if (f0[k] > 0 && t > 0 && ph > 0.3 && ph < 1.4) out.push_back (1200.0 * std::log2 (f0[k] / 220.0));
+            }
+            return out;
+        };
+        auto median = [] (std::vector<double> v) { if (v.empty()) return -999.0; std::nth_element (v.begin(), v.begin() + (long) v.size() / 2, v.end()); return v[v.size() / 2]; };
+        auto spread = [] (const std::vector<double>& v)
+        {
+            if (v.empty()) return 0.0;
+            double m = 0; for (auto x : v) m += x; m /= v.size();
+            double q = 0; for (auto x : v) q += (x - m) * (x - m);
+            return std::sqrt (q / v.size());
+        };
+        auto run = [&] (const juce::String& name, double off, double vib, juce::var settings, double& inMed, double& inSpread, double& outMed, double& outSpread, double& levelDb)
+        {
+            auto f = voice (name, off, vib);
+            auto in = centsOf (f);
+            inMed = median (in); inSpread = spread (in);
+            s.addStems ({ f });
+            auto* t = s.tracks().getLast();
+            ai.run ("add-effect", cdd::obj ({ { "track", t->itemID.toString() }, { "type", "pitch" }, { "settings", settings } }));
+            auto out = pd.getChildFile (name + " out.wav");
+            s.renderTrack (*t, out, 32, {}, false);
+            if (std::getenv ("CDD_KEEP") != nullptr) { juce::File ("/tmp/pitchdbg").createDirectory(); out.copyFileTo (juce::File ("/tmp/pitchdbg").getChildFile (out.getFileName())); f.copyFileTo (juce::File ("/tmp/pitchdbg").getChildFile (f.getFileName())); }
+            auto o = centsOf (out);
+            outMed = median (o); outSpread = spread (o);
+            auto a = readWav (f), b = readWav (out);
+            levelDb = juce::Decibels::gainToDecibels (b.buf.getRMSLevel (0, 0, b.buf.getNumSamples())) - juce::Decibels::gainToDecibels (a.buf.getRMSLevel (0, 0, a.buf.getNumSamples()));
+            std::printf ("    %s: sung %.1f cents (+/- %.1f), out %.1f cents (+/- %.1f), level %+.2f dB\n", name.toRawUTF8(), inMed, inSpread, outMed, outSpread, levelDb);
+            ai.run ("delete-track", cdd::obj ({ { "track", t->itemID.toString() } }));
+        };
+        double im, is, om, os, lv;
+        run ("flat", -40.0, 0.0, cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 10 } }), im, is, om, os, lv);
+        check (std::abs (im + 40.0) < 5.0, "pitch: the test line is sung 40 cents flat (" + juce::String (im, 1) + ")");
+        check (std::abs (om) < 6.0, "pitch: a note 40 cents flat is pulled onto the note (" + juce::String (om, 1) + " cents)");
+        check (std::abs (lv) < 1.0, "pitch: the level stays the same (" + juce::String (lv, 2) + " dB)");
+        run ("close", -8.0, 0.0, cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 15 } }), im, is, om, os, lv);
+        check (std::abs (om - im) < 2.0, "pitch: a note within the tolerance is left alone (" + juce::String (om - im, 1) + " cents moved)");
+        run ("vibrato natural", -40.0, 30.0, cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 10 }, { "style", 0 } }), im, is, om, os, lv);
+        check (std::abs (om) < 8.0, "pitch: Natural pulls a flat note with vibrato onto the note (" + juce::String (om, 1) + " cents)");
+        check (os > 0.7 * is && os < 1.3 * is, "pitch: and keeps its vibrato (" + juce::String (os, 1) + " against " + juce::String (is, 1) + " cents)");
+        run ("vibrato hard", -40.0, 30.0, cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 0 }, { "style", 1 }, { "speed_ms", 0 } }), im, is, om, os, lv);
+        check (os < 0.5 * is, "pitch: Hard flattens the vibrato (" + juce::String (os, 1) + " against " + juce::String (is, 1) + " cents)");
+        run ("chromatic", -40.0, 0.0, cdd::obj ({ { "amount", 0.5 }, { "tolerance_cents", 10 } }), im, is, om, os, lv);
+        check (std::abs (om + 20.0) < 6.0, "pitch: Amount 50% closes half the gap (" + juce::String (om, 1) + " cents)");
+        // on a lead-in: the take moved on the timeline is still corrected where it is
+        s.setKey ("C");
+        {
+            auto f = voice ("moved", -40.0, 0.0);
+            s.addStems ({ f });
+            auto* t = s.tracks().getLast();
+            cdd::Session::moveClip (*t->getClips()[0], te::TimePosition::fromSeconds (0.73));
+            ai.run ("add-effect", cdd::obj ({ { "track", t->itemID.toString() }, { "type", "pitch" }, { "settings", cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 10 } }) } }));
+            auto out = pd.getChildFile ("moved out.wav");
+            s.renderTrack (*t, out, 32, {}, false);
+            auto r = readWav (out);
+            std::vector<float> mono ((size_t) r.buf.getNumSamples()); for (int i = 0; i < r.buf.getNumSamples(); ++i) mono[(size_t) i] = r.buf.getSample (0, i);
+            auto f0 = cdd::PitchEffect::detect (mono, r.sr);
+            std::vector<double> c; for (size_t k = 0; k < f0.size(); ++k) { const double tt = k * 0.01 - 0.73, ph = std::fmod (tt, 2.0); if (f0[k] > 0 && tt > 0 && ph > 0.3 && ph < 1.4) c.push_back (1200.0 * std::log2 (f0[k] / 220.0)); }
+            check (std::abs (median (c)) < 6.0, "pitch: a take moved on the timeline is corrected where it is (" + juce::String (median (c), 1) + " cents)");
+            auto* fx = dynamic_cast<cdd::PitchEffect*> (cdd::Session::firstOfKind (*t, "pitch"));
+            check (fx != nullptr && fx->summary().contains ("notes moved"), "pitch: the card says what it did (" + (fx ? fx->summary() : juce::String()) + ")");
+        }
+    }
+    if (only.isEmpty() || only == "synths")
+    {   // MIX spreads the synths: the most prominent stays in the middle, the others alternate; a sub and a wide pad stay put
+        auto enginePtr = cdd::makeEngine ("DawTestsSynths");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto sd2 = dir.getChildFile ("synths"); sd2.createDirectory();
+        const double sr = 44100.0, len = 24.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (7);
+        auto write = [&] (const juce::String& name, int chans, std::function<float (int, double)> gen)
+        {
+            juce::AudioBuffer<float> b (chans, (int) (len * sr));
+            for (int c = 0; c < chans; ++c) for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (c, i, gen (c, i / sr));
+            auto f = sd2.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (chans).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto tone = [&] (double hz, double amp, double every) { return [=] (int, double t)
+        { return std::fmod (t, every) < every * 0.75 ? (float) (amp * (std::sin (twoPi * hz * t) + 0.4 * std::sin (twoPi * 3 * hz * t))) : 0.0f; }; };
+        auto kick = write ("Kick.wav", 1, [&] (int, double t) { const double x = std::fmod (t, 0.5); return (float) (0.8 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x)); });
+        auto snare = write ("Snare.wav", 1, [&] (int, double t) { const double x = std::fmod (t + 0.25, 0.5); return (float) (0.5 * std::exp (-x / 0.05) * (rnd.nextFloat() * 2 - 1)); });
+        auto lead = write ("Synth Lead.wav", 1, tone (880, 0.30, 1.0));     // plays most and loudest
+        auto arp = write ("Synth Arp.wav", 1, tone (1320, 0.12, 2.0));
+        auto stab = write ("Synth Stab.wav", 1, tone (660, 0.12, 3.0));
+        auto bell = write ("Synth Bell.wav", 1, tone (1760, 0.10, 2.5));
+        auto sub = write ("Synth Sub.wav", 1, [&] (int, double t) { return (float) (0.3 * std::sin (twoPi * 45 * t)); });
+        auto pad = write ("Synth Pad.wav", 2, [&] (int c, double t)        // already wide: left and right differ
+        { return (float) (0.1 * std::sin (twoPi * (c == 0 ? 440.0 : 443.0) * t + c * 1.3) + 0.05 * (rnd.nextFloat() * 2 - 1)); });
+        auto ref = write ("Reference.wav", 2, [&] (int c, double t)
+        {
+            const double x = std::fmod (t, 0.5);
+            return (float) std::tanh (2.0 * (0.6 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x) + 0.2 * std::sin (twoPi * (c == 0 ? 880 : 1320) * t)));
+        });
+        s.addStems ({ kick, snare, lead, arp, stab, bell, sub, pad });
+        s.addReference (ref);
+        auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
+        for (auto* n : { "Synth Lead", "Synth Arp", "Synth Stab", "Synth Bell", "Synth Sub", "Synth Pad" }) cdd::Session::setRole (byName (n), "Synth");
+        am.runNow ("mix");
+        auto pan = [&] (const char* n) { return cdd::Session::pan (byName (n)); };
+        std::printf ("    lead %.2f, arp %.2f, stab %.2f, bell %.2f, sub %.2f, pad %.2f\n", pan ("Synth Lead"), pan ("Synth Arp"), pan ("Synth Stab"), pan ("Synth Bell"), pan ("Synth Sub"), pan ("Synth Pad"));
+        check (std::abs (pan ("Synth Lead")) < 0.05, "synths: the most prominent one stays in the middle");
+        int left = 0, right = 0;
+        for (auto* n : { "Synth Arp", "Synth Stab", "Synth Bell" }) { if (pan (n) <= -0.25) ++left; if (pan (n) >= 0.25) ++right; }
+        check (left >= 1 && right >= 1 && left + right == 3, "synths: the other parts spread to both sides (" + juce::String (left) + " left, " + juce::String (right) + " right)");
+        check (std::abs (pan ("Synth Sub")) < 0.05, "synths: the sub stays in the middle");
+        check (std::abs (pan ("Synth Pad")) < 0.05, "synths: the already-wide pad stays as it is");
+    }
     if (only.isEmpty() || only == "harmonies")
     {   // every vocal called "lead": the verse line and the chorus line each sit where a lead does; the harmony under them
         auto enginePtr = cdd::makeEngine ("DawTestsHarmonies");

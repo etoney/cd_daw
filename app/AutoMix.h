@@ -375,6 +375,7 @@ private:
     {
         if (id == "master") return "the master";
         for (auto* t : session.tracks()) if (t->itemID.toString() == id) return t->getName();
+        for (auto* f : session.folders()) if (f->itemID.toString() == id) return "the " + f->getName() + " bus";
         return id;
     }
     te::AudioTrack* trackById (const juce::String& id) const
@@ -483,10 +484,18 @@ private:
         return it != locks.end() && fx.isObject() && it->second.fx.contains (fx["id"].toString());
     }
     bool removedByUser (const juce::String& trackId, const juce::String& kind) const
-    {
+    {   // a removal counts only if it was made on purpose (an older session's lock without that record doesn't)
         auto it = locks.find (trackId);
-        return it != locks.end() && it->second.removed.contains (kind);
+        return it != locks.end() && it->second.removed.contains (kind) && session.removedOnPurpose (ownerKeyFor (trackId), kind);
     }
+    /** The key a removal is remembered under: a track's id, "folder:<name>" for a bus, or "master". */
+    juce::String ownerKeyFor (const juce::String& id) const
+    {
+        if (id == "master") return id;
+        for (auto* f : session.folders()) if (f->itemID.toString() == id) return "folder:" + f->getName();
+        return id;
+    }
+    juce::StringArray goneBack;   // effects that went missing without being removed on purpose: put back
     bool faderLocked (const juce::String& id) const { auto it = locks.find (id); return it != locks.end() && it->second.fader; }
     bool panLocked (const juce::String& id) const   { auto it = locks.find (id); return it != locks.end() && it->second.pan; }
     bool muteLocked (const juce::String& id) const  { auto it = locks.find (id); return it != locks.end() && it->second.mute; }
@@ -669,6 +678,9 @@ private:
                     if (! seen.contains (nv.name.toString()) && ! mastering.contains (nv.name.toString()))
                     {
                         const auto kind = nv.value.toString().upToFirstOccurrenceOf ("|", false, false);
+                        // only a removal made on purpose (by you, or Claude with your OK) is kept; anything that went
+                        // missing another way (a bug, a crash) is put back by the passes
+                        if (! session.removedOnPurpose (ownerKeyFor (id), kind)) { goneBack.addIfNotAlreadyThere (who + ": " + kind); continue; }
                         if (! l.removed.contains (kind)) { l.removed.add (kind); found.add (who + ": removed " + kind); }
                     }
         };
@@ -758,8 +770,11 @@ private:
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
         if (refine)
         {
+            goneBack.clear();
             auto found = findUserChanges (s);
             saveLocks();
+            if (! goneBack.isEmpty())
+                summary.add ("Put back (they went missing, but weren't removed by you or Claude): " + goneBack.joinIntoString ("; ") + ".");
             if (found.isEmpty()) summary.add ("You hadn't changed anything since the last pass: the whole mix was fitted again.");
             else summary.add ("Kept as you left them: " + found.joinIntoString ("; ") + ". Everything else was fitted around them.");
         }
@@ -924,7 +939,7 @@ private:
                             for (auto& t : *ts)
                                 if (t["folder"].toString() == f["name"].toString())
                                     if (auto e = fxOf (t, b.kind); ! e.isVoid() && ! fxLocked (t["id"].toString(), e))
-                                        steps.add (obj ({ { "command", "remove-effect" }, { "track", t["id"] }, { "effect", e["id"] },
+                                        steps.add (obj ({ { "command", "remove-effect" }, { "track", t["id"] }, { "effect", e["id"] }, { "by_crucible", true },
                                                           { "reason", t["name"].toString() + "'s own " + juce::String (b.kind) + " goes: the "
                                                                       + f["name"].toString() + " folder has one shared " + juce::String (b.kind) + " for all of them" } }));
                     steps.add (obj ({ { "command", "add-effect" }, { "folder", f["name"] }, { "type", b.kind }, { "settings", b.settings.clone() }, { "mix", b.mix },
@@ -1200,7 +1215,7 @@ private:
         };
         auto lower = [] (const juce::var& t) { return " " + t["name"].toString().toLowerCase().replaceCharacters ("_-.()[]", "       ") + " "; };
         auto has = [&] (const juce::var& t, std::initializer_list<const char*> words) { auto n = lower (t); for (auto* w : words) if (n.contains (w)) return true; return false; };
-        juce::Array<juce::var> toms, ohs, rooms, family[3];   // family: rhythm/acoustic guitars, lead guitars, backing vocals
+        juce::Array<juce::var> toms, ohs, rooms, family[4];   // family: rhythm/acoustic guitars, lead guitars, backing vocals, synths and keys
         // double tracks named as such (Vox, Vox DT1, Vox DT2): the original stays in the middle, the doubles go either side
         juce::StringArray handled;
         {
@@ -1251,6 +1266,15 @@ private:
             else if (role == "Rhythm Guitar" || role == "Acoustic Guitar") family[0].add (t);
             else if (role == "Lead Guitar") family[1].add (t);
             else if (role == "Backing Vocal") family[2].add (t);
+            else if (juce::StringArray { "Synth", "Keys", "Piano", "Strings" }.contains (role))
+            {   // a synth or keys part that's already wide (a stereo pad), or that's mostly low end (a sub, a synth bass),
+                // stays in the middle; the rest are spread
+                auto tm = trackM.find (t["id"].toString());
+                const bool wide = tm != trackM.end() && tm->second.ok && tm->second.sideToMidDb > -15.0;
+                const bool low = tm != trackM.end() && tm->second.ok
+                                 && 10.0 * std::log10 (std::pow (10.0, tm->second.share[0] / 10.0) + std::pow (10.0, tm->second.share[1] / 10.0)) > -3.0;
+                if (! wide && ! low) family[3].add (t);
+            }
         }
         // toms: high on the left to floor on the right, as the drummer sits
         if (! toms.isEmpty())
@@ -1270,10 +1294,10 @@ private:
                 pan ((*pair)[1], amt, "the overheads (or room mics) spread wide, right second (drummer's view)");
             }
         // guitars and backing vocals: listen for doubles
-        const double amounts[3][3] { { 0.9, 0.7, 0.5 }, { 0.5, 0.3, 0.2 }, { 0.5, 0.3, 0.2 } };   // the first guitar double hard left and right (90%: a little of each in the other side)
-        const char* what[3] { "guitar", "lead guitar", "backing vocal" };
+        const double amounts[4][3] { { 0.9, 0.7, 0.5 }, { 0.5, 0.3, 0.2 }, { 0.5, 0.3, 0.2 }, { 0.65, 0.5, 0.35 } };   // the first guitar double hard left and right (90%: a little of each in the other side); synth doubles less, so they don't fight the guitars
+        const char* what[4] { "guitar", "lead guitar", "backing vocal", "synth or keys part" };
         int doubles = 0;
-        for (int f = 0; f < 3; ++f)
+        for (int f = 0; f < 4; ++f)
         {
             auto& ts = family[f];
             if (ts.size() < 2) continue;
@@ -1314,7 +1338,31 @@ private:
             int left = 0;
             juce::Array<int> rest;
             for (int i = 0; i < ts.size(); ++i) if (group[(size_t) i] == i && ! used[(size_t) i]) rest.add (i);
-            if (rest.size() >= 2)
+            if (f == 3 && rest.size() >= 2)
+            {   // synths and keys: the one that plays most and loudest stays in the middle (it may be the lead line); the
+                // others alternate left and right, a little wider each pair
+                auto prominence = [&] (int g)
+                {
+                    const auto& t = ts[g];
+                    int on = 0; for (auto a : activityOf (t)) on += a ? 1 : 0;
+                    auto tm = trackM.find (t["id"].toString());
+                    const double loud = tm != trackM.end() && tm->second.ok ? (tm->second.activeLufs > -99 ? tm->second.activeLufs : tm->second.lufs) : -100.0;
+                    return loud + 10.0 * std::log10 (1.0 + on);
+                };
+                int lead = rest[0];
+                for (int g : rest) if (prominence (g) > prominence (lead)) lead = g;
+                static const double spread[] { 0.3, 0.3, 0.45, 0.45, 0.5, 0.5 };
+                int i = 0;
+                for (int g : rest)
+                {
+                    if (g == lead) continue;
+                    const double v = (i % 2 == 0 ? -1.0 : 1.0) * spread[juce::jmin (i, 5)];
+                    ++i;
+                    for (int m : members (g)) pan (ts[m], v, "one of several synth or keys parts: spread to one side so they don't pile up in the centre (the most prominent, "
+                                                             + ts[lead]["name"].toString() + ", stays in the middle)");
+                }
+            }
+            else if (rest.size() >= 2)
                 for (int g : rest)
                 {
                     const double v = (left++ % 2 == 0 ? -1.0 : 1.0) * (f == 2 ? 0.3 : 0.35);
@@ -1998,7 +2046,7 @@ private:
         // an older, single-stage master (or its glue compressor): the stages replace it
         for (auto* fx : session.masterChain())
             if ((bool) fx->state[masteringId] && ! fx->state.hasProperty (masterStageId) && juce::String (fx->kind()) != "trim")
-                control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() },
+                control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "by_crucible", true },
                                                      { "reason", "The single-stage mastering chain makes way for mastering in stages" } }));
         if (! trim->state.hasProperty (masterStageId)) trim->state.setProperty (masterStageId, 0, nullptr);
         trim->setOnQuietly (true);
@@ -2022,7 +2070,7 @@ private:
         // stages left over from a longer plan go
         for (auto* fx : session.masterChain())
             if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) > numStages)
-                control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "reason", "Fewer stages this time" } }));
+                control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "by_crucible", true }, { "reason", "Fewer stages this time" } }));
         summary.add ("Mastering in " + juce::String (numStages) + " stages: the mix arrives at " + juce::String (m.lufs, 1) + " LUFS (true peak "
                      + juce::String (m.truePeakDb, 1) + " dBFS) and has " + juce::String (need, 1) + " dB to climb to " + juce::String (masterLufs, 0)
                      + " LUFS; each stage takes a share, none working hard.");

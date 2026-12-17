@@ -60,7 +60,7 @@ public:
         removeBtn.onClick = [this]
         {
             auto f = fx;
-            juce::MessageManager::callAsync ([f] { f->edit.getUndoManager().beginNewTransaction ("Remove effect"); Session::removeEffect (*f); });
+            juce::MessageManager::callAsync ([f] { f->edit.getUndoManager().beginNewTransaction ("Remove effect"); Session::removeOnPurpose (*f); });   // you took it out: REFINE leaves it out
         };
         if (f.keyed())
         {   // what it listens to
@@ -105,11 +105,14 @@ public:
             s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
             s.setScrollWheelEnabled (false);   // scrolling the chain never turns a knob
-            s.setRange (d.min, d.max, 0.0);
+            s.setRange (d.min, d.max, unit == "key" ? 1.0 : 0.0);   // the key: whole notes
             if (d.mid > d.min && d.mid < d.max) s.setSkewFactorFromMidPoint (d.mid);
             const bool fraction = d.max <= 1.5f;
             s.textFromValueFunction = [unit, fraction] (double v)
             {
+                if (unit == "key") { static const char* k[] { "SONG'S", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+                                     return juce::String (k[juce::jlimit (0, 12, juce::roundToInt (v))]); }
+                if (unit == "cents") return juce::String (juce::roundToInt (v)) + " cents";
                 if (unit == "%") return juce::String (juce::roundToInt (fraction ? v * 100 : v)) + "%";
                 if (unit == "Hz" && v >= 1000) return juce::String (v / 1000.0, v >= 10000 ? 1 : 2) + " kHz";
                 return juce::String (v, std::abs (v) < 10 ? 1 : 0) + (unit.isEmpty() ? "" : " " + unit);
@@ -296,7 +299,7 @@ private:
     bool isRider() const { return kind() == "leveler"; }
     bool hasPicture() const
     {
-        static const juce::StringArray kinds { "eq", "ms-eq", "leveler", "deadair", "delay", "reverb", "compressor", "limiter", "clipper", "dominatrix",
+        static const juce::StringArray kinds { "eq", "ms-eq", "pitch", "leveler", "deadair", "delay", "reverb", "compressor", "limiter", "clipper", "dominatrix",
                                                "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "transient", "resonance", "denoise" };
         return kinds.contains (kind());
     }
@@ -349,6 +352,7 @@ private:
             if (moved > 0) bits.add (juce::String (moved) + (moved == 1 ? " band" : " bands"));
             text (bits.isEmpty() ? juce::String ("flat") : bits.joinIntoString (midDot), neo::textDim);
         }
+        else if (k == "pitch") text (((PitchEffect*) fx.get())->summary(), neo::textDim);
         else if (k == "leveler")
         {
             const float f = ((RiderEffect*) fx.get())->rideDb();
@@ -382,6 +386,61 @@ private:
             if (rightText.isNotEmpty()) { g.setColour (rc); g.drawText (rightText, plot.withHeight (11).toNearestInt(), juce::Justification::centredRight); }
         };
         auto xOfHz = [&] (double f) { return plot.getX() + (float) (std::log (f / 20.0) / std::log (1000.0)) * plot.getWidth(); };
+        if (k == "pitch")
+        {   // the sung pitch (grey) and where it ends up (red), over the notes of the key, around the playhead
+            auto* pf = (PitchEffect*) fx.get();
+            pf->ensureRead();
+            pf->checkSettings();
+            auto cv = pf->curve();
+            const double now = fx->edit.getTransport().getPosition().inSeconds(), span = 4.0, from = now - span * 0.25;
+            const int f0 = (int) std::floor (from / PitchEffect::hop), f1 = (int) std::ceil ((from + span) / PitchEffect::hop);
+            float lo = 1000, hi = -1000;
+            if (cv != nullptr)
+                for (int f = juce::jmax (0, f0); f < juce::jmin ((int) cv->sung.size(), f1); ++f)
+                    if (cv->sung[(size_t) f] > 0) { lo = juce::jmin (lo, cv->sung[(size_t) f]); hi = juce::jmax (hi, cv->sung[(size_t) f]); }
+            const bool nothing = hi < lo;
+            if (nothing) { lo = 55; hi = 67; }
+            const float mid = 0.5f * (lo + hi), half = juce::jmax (3.0f, 0.5f * (hi - lo) + 1.0f);
+            auto yOf = [&] (double midi) { return plot.getCentreY() - (float) ((midi - mid) / half) * plot.getHeight() * 0.5f; };
+            auto xOf = [&] (double t) { return plot.getX() + (float) ((t - from) / span) * plot.getWidth(); };
+            const auto scale = pf->scaleNotes();
+            static const char* names[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+            g.setFont (neo::caps (7.0f));
+            for (int n = (int) std::floor (mid - half); n <= (int) std::ceil (mid + half); ++n)
+            {
+                const bool inKey = scale[(size_t) (((n % 12) + 12) % 12)];
+                g.setColour (juce::Colour (inKey ? 0xff2c2c32 : 0xff17171a));
+                g.drawHorizontalLine ((int) yOf (n), plot.getX(), plot.getRight());
+                if (inKey && std::abs (yOf (n) - yOf (n + 1)) >= 8.0f)
+                { g.setColour (neo::textFaint); g.drawText (names[((n % 12) + 12) % 12], juce::Rectangle<float> (plot.getX(), yOf (n) - 5, 16, 10).toNearestInt(), juce::Justification::centredLeft); }
+            }
+            if (cv != nullptr)
+                for (int which : { 0, 1 })
+                {
+                    juce::Path p; bool open = false;
+                    for (int f = juce::jmax (0, f0); f < juce::jmin ((int) cv->sung.size(), f1); ++f)
+                    {
+                        const float sung = cv->sung[(size_t) f];
+                        if (sung <= 0) { open = false; continue; }
+                        const double m = which == 0 ? sung : sung + cv->cents[(size_t) f] / 100.0;
+                        const float x = xOf (f * PitchEffect::hop), y = yOf (m);
+                        if (! open) { p.startNewSubPath (x, y); open = true; } else p.lineTo (x, y);
+                    }
+                    g.setColour (which == 0 ? neo::textDim.withAlpha (0.7f) : neo::red);
+                    g.strokePath (p, juce::PathStrokeType (which == 0 ? 1.2f : 1.8f));
+                }
+            g.setColour (neo::amber.withAlpha (0.6f));
+            g.drawVerticalLine ((int) xOf (now), plot.getY(), plot.getBottom());
+            if (cv == nullptr || nothing)
+            {
+                g.setFont (neo::caps (8.0f)); g.setColour (neo::textFaint);
+                g.drawText (cv == nullptr ? "READING THE TAKE" : "NOTHING SUNG HERE", plot.toNearestInt(), juce::Justification::centred);
+            }
+            g.setFont (neo::caps (8.0f));
+            g.setColour (neo::textDim); g.drawText ("SUNG", plot.toNearestInt().removeFromTop (11).withTrimmedLeft (20), juce::Justification::topLeft);
+            g.setColour (neo::red); g.drawText ("CORRECTED", plot.toNearestInt().removeFromTop (11).withTrimmedLeft (56), juce::Justification::topLeft);
+            return;
+        }
         if (k == "ms-eq")
         {   // the mid's curve (white) and the sides' (red)
             auto yOf = [&] (double db) { return plot.getCentreY() - (float) (juce::jlimit (-12.0, 12.0, db) / 12.0) * plot.getHeight() * 0.5f; };
