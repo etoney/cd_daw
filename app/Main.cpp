@@ -19,6 +19,7 @@ public:
         auto& v = root.getDaw();
         v.aiNearby = [this] { return link != nullptr && link->overlordNearby(); };
         link->getControl().onStage = [&v] (const juce::String& c, const juce::var& a) { return v.getAutoMix().command (c, a); };
+        link->getControl().busyWith = [&v] { return v.getAutoMix().isRunning() ? v.getAutoMix().kind() : juce::String(); };
         link->onCommand = [&v] (const juce::String& c, bool ok) { if (c != "session") v.showActivity (c, ok); };
         auto f = juce::File::getCurrentWorkingDirectory().getChildFile (args.unquoted().trim());
         const bool opened = args.isNotEmpty() && cdd::isSessionFile (f) && session->open (f);
@@ -27,7 +28,20 @@ public:
     void anotherInstanceStarted (const juce::String& args) override
     {
         juce::File f (args.unquoted().trim());
-        if (cdd::isSessionFile (f) && session->open (f) && window != nullptr) window->root().showProjects (false);
+        if (! cdd::isSessionFile (f) || window == nullptr || f == session->file()) return;
+        auto& v = window->root().getDaw();
+        if (v.getAutoMix().isRunning())
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Crucible is working",
+                                                    "Wait for it to finish (or press STOP), then open " + f.getFileNameWithoutExtension() + ".", "OK");
+            return;
+        }
+        auto open = [this, f] { if (session->open (f) && window != nullptr) window->root().showProjects (false); };
+        if (! session->edit().hasChangedSinceSaved() || session->tracks().isEmpty()) { open(); return; }
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Open " + f.getFileNameWithoutExtension() + "?",
+                                            "This session has changes that aren't saved. Opening another one loses them.",
+                                            "Open (lose the changes)", "Cancel", nullptr,
+                                            juce::ModalCallbackFunction::create ([open] (int ok) { if (ok == 1) open(); }));
     }
     void shutdown() override
     {

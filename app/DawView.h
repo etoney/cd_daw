@@ -1904,6 +1904,7 @@ public:
 
     bool keyPressed (const juce::KeyPress& k) override
     {
+        if (autoMix.isRunning()) return true;   // working: the keys wait (STOP is on the working window)
         if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
         if (k == juce::KeyPress::escapeKey && (view.hasHighlight() || view.selection.size() > 1))
         {
@@ -2585,10 +2586,27 @@ private:
                 break;
             default: break;
         }
+        if (running)
+            for (juce::PopupMenu::MenuItemIterator it (m); it.next();)
+                if (! menuAllowedWhileWorking (it.getItem().itemID)) it.getItem().isEnabled = false;
         return m;
+    }
+    /** While MIX, REFINE, MASTER or an export works, the session is its own: only looking, and STOP. */
+    static bool menuAllowedWhileWorking (int id)
+    {
+        static const std::set<int> ok { 108, 109, 304, 404, 406, 407, 408, 410, 502, 503, 504, 505, 506, 601, 602, 603, 604 };
+        return ok.count (id) > 0;
+    }
+    bool workingNote()
+    {
+        if (! autoMix.isRunning()) return false;
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Crucible is working",
+                                                "That has to wait until it's done. Press STOP to end it now.", "OK", this);
+        return true;
     }
     void menuItemSelected (int id, int) override
     {
+        if (autoMix.isRunning() && ! menuAllowedWhileWorking (id)) return;
         switch (id)
         {
             case 101: newSession(); break;
@@ -3044,11 +3062,13 @@ private:
 
     void newSession()   // NEW: a project, with its own folder
     {
+        if (workingNote()) return;
         session.transport().stop (false, false);
         NewProjectFlow::run (this, session, false, chooser, [this] (bool) { repaint(); });
     }
     void openSession()
     {
+        if (workingNote()) return;
         chooser = std::make_unique<juce::FileChooser> ("Open a project", lastFolder(), "*.crucible;*.cdsession");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc)
@@ -3060,6 +3080,7 @@ private:
     }
     void saveSession (bool forceChoose)
     {
+        if (workingNote()) return;
         if (! forceChoose && session.save()) { repaint(); return; }
         if (! forceChoose)   // never saved: it becomes a project, with its own folder
         {

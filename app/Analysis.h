@@ -209,18 +209,21 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
         mono[(size_t) i] = 0.5f * (l + r); side[(size_t) i] = 0.5f * (l - r);
     }
     auto p = psd (mono);
-    const double total = juce::jmax (1e-20, bandPower (p, sr, 20, 20000));
-    for (int k = 0; k < Measure::numBands; ++k)
-    {
-        const double bp = bandPower (p, sr, Measure::bandLo[k], juce::jmin (Measure::bandHi[k], sr / 2));
-        m.share[k] = 10.0 * std::log10 (bp / total + 1e-20);
-        m.level[k] = 10.0 * std::log10 (bp + 1e-20);
-    }
+    // the tone is everything that's heard: the centre and the sides together (left's power plus right's), so a part
+    // panned to one side, or a wide double, counts for what it is and not only for what reaches the centre
+    auto all = p;
     if (chans > 1)
     {
         auto ps = psd (side);
-        double sm = 0, ss = 0; for (size_t k = 0; k < p.size(); ++k) { sm += p[k]; ss += ps[k]; }
+        double sm = 0, ss = 0; for (size_t k = 0; k < p.size(); ++k) { sm += p[k]; ss += ps[k]; all[k] += ps[k]; }
         m.sideToMidDb = 10.0 * std::log10 (ss / juce::jmax (1e-20, sm) + 1e-20);
+    }
+    const double total = juce::jmax (1e-20, bandPower (all, sr, 20, 20000));
+    for (int k = 0; k < Measure::numBands; ++k)
+    {
+        const double bp = bandPower (all, sr, Measure::bandLo[k], juce::jmin (Measure::bandHi[k], sr / 2));
+        m.share[k] = 10.0 * std::log10 (bp / total + 1e-20);
+        m.level[k] = 10.0 * std::log10 (bp + 1e-20);
     }
     m.ok = true;
     return m;

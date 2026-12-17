@@ -214,6 +214,7 @@ public:
         current = {};
         changes.clear();
         removeProxyTracks();   // left by a MASTER that didn't finish
+        for (auto* fx : masterChain()) if (fx->isAside()) fx->setAside (false);   // and what it had put aside is back on
         relocate();
         afterLoad();
         ProjectList::add (f);
@@ -275,6 +276,27 @@ public:
         for (auto r : refs) r.setProperty (fileId, storedPath (bringIn (resolve (r[fileId].toString()), "References")), nullptr);
         return saveAs (target);
     }
+    /** The same file, byte for byte? A new take exported under the same name is often the same size, so the size
+        alone doesn't say: the contents are compared (a quick hash of each). */
+    static bool sameAudio (const juce::File& a, const juce::File& b)
+    {
+        if (a.getSize() != b.getSize()) return false;
+        auto hash = [] (const juce::File& f)
+        {
+            juce::FileInputStream in (f);
+            juce::uint64 h = 1469598103934665603ull;
+            if (! in.openedOk()) return h;
+            juce::HeapBlock<char> buf (1 << 20);
+            for (;;)
+            {
+                const auto n = in.read (buf, 1 << 20);
+                if (n <= 0) break;
+                for (int i = 0; i < n; ++i) { h ^= (juce::uint8) buf[i]; h *= 1099511628211ull; }
+            }
+            return h;
+        };
+        return hash (a) == hash (b);
+    }
     /** A file headed into the project: copied into its folder (once) when this is a project that copies audio. */
     juce::File bringIn (const juce::File& f, const juce::String& sub)
     {
@@ -283,7 +305,9 @@ public:
         if (f.isAChildOf (projectFolder())) return f;
         dir.createDirectory();
         auto same = dir.getChildFile (f.getFileName());
-        if (same.existsAsFile() && same.getSize() == f.getSize()) return same;   // already brought in
+        if (same.existsAsFile() && sameAudio (same, f)) return same;   // already brought in
+        for (auto& other : dir.findChildFiles (juce::File::findFiles, false, f.getFileNameWithoutExtension() + "*" + f.getFileExtension()))
+            if (other != same && sameAudio (other, f)) return other;   // brought in before, under a numbered name
         auto dest = dir.getNonexistentChildFile (f.getFileNameWithoutExtension(), f.getFileExtension(), false);
         return f.copyFileTo (dest) ? dest : f;
     }
@@ -709,12 +733,18 @@ public:
     std::vector<juce::Range<double>> sectionRanges (const juce::String& idOrName)
     {
         std::vector<juce::Range<double>> out;
+        const auto asked = idOrName.trim();
+        for (auto c : sections())   // its id
+            if (c["id"].toString() == asked) out.push_back ({ (double) c["start"], (double) c["end"] });
+        if (! out.empty()) return out;
+        // a name with a number ("Chorus 2"): that one. A name without ("Chorus"): every section of that name,
+        // numbered or not ("Chorus", "Chorus 2", "Chorus 3")
+        const bool numbered = asked.trimCharactersAtEnd (" 0123456789") != asked;
         for (auto c : sections())
         {
-            const auto nm = c["name"].toString();
-            const bool match = c["id"].toString() == idOrName || nm.equalsIgnoreCase (idOrName)
-                               || nm.trimCharactersAtEnd (" 0123456789").equalsIgnoreCase (idOrName.trimCharactersAtEnd (" 0123456789"));
-            if (match) out.push_back ({ (double) c["start"], (double) c["end"] });
+            const auto nm = c["name"].toString().trim();
+            if (numbered ? nm.equalsIgnoreCase (asked) : nm.trimCharactersAtEnd (" 0123456789").equalsIgnoreCase (asked))
+                out.push_back ({ (double) c["start"], (double) c["end"] });
         }
         return out;
     }

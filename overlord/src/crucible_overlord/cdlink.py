@@ -98,6 +98,7 @@ class CDLink:
         self.connected = False
         self.last_error: str | None = None
         self._stop = threading.Event()
+        self._send_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         # the OVERLORD panel in Mix Bus: what Overlord is doing (sent every 2 s), and its APPROVE / STOP buttons
         self.panel_status: dict = {"state": "idle"}
@@ -189,7 +190,8 @@ class CDLink:
         msg = dict(msg, **{"from": self.id, "kind": "overlord", "to": to, "protocol": PROTOCOL})
         if not self.sock or not self.connected:
             raise RuntimeError(self.last_error or "not connected to the Castle Danger Link")
-        self.sock.sendall(encode(msg))
+        with self._send_lock:   # the 2-second hello and a tool's command never cut through each other
+            self.sock.sendall(encode(msg))
 
     def _handle(self, m: dict) -> None:
         if not isinstance(m, dict) or m.get("protocol") != PROTOCOL:

@@ -1368,6 +1368,106 @@ int main (int argc, char** argv)
         }
     }
 
+    // the code check's fixes (build 52)
+    if (only.isEmpty() || only == "fixes")
+    {
+        auto enginePtr = cdd::makeEngine ("DawTests");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        auto fdir = dir.getChildFile ("fixes"); fdir.createDirectory();
+
+        // a stem added again under the same name and size, with different audio, is a new file
+        check (s.newProject (fdir, "Takes"), "fixes: a project");
+        auto one = fdir.getChildFile ("take1"), two = fdir.getChildFile ("take2"); one.createDirectory(); two.createDirectory();
+        auto k1 = writeWav (one.getChildFile ("Kick.wav"), 2.0, 0.5), k2 = writeWav (two.getChildFile ("Kick.wav"), 2.0, 1.0);
+        check (k1.getSize() == k2.getSize(), "two takes of Kick.wav are the same size");
+        auto a1 = s.addStems ({ k1 }), a2 = s.addStems ({ k2 });
+        check (a1.size() == 1 && a2.size() == 1 && a1[0]->getOriginalFile() != a2[0]->getOriginalFile(), "the second take is kept as its own file");
+        {
+            auto c = clicks (readWav (a2[0]->getOriginalFile()));
+            check (c.size() == 1 && std::abs (c[0] - 1.0) < 0.001, "and it's the new audio (its click at 1.0 s)");
+        }
+        auto a3 = s.addStems ({ k2 });
+        check (a3.size() == 1 && a3[0]->getOriginalFile() == a2[0]->getOriginalFile(), "the very same file added again is brought in once");
+        check (s.projectFolder().getChildFile ("Audio").findChildFiles (juce::File::findFiles, false, "*.wav").size() == 2, "two files in Audio");
+
+        // a list of changes that fails part-way changes nothing
+        const double before = cdd::Session::volumeDb (*s.tracks()[0]);
+        const int changesBefore = s.changes.size();
+        bool threw = false; juce::String said;
+        try
+        {
+            ai.run ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> {
+                cdd::obj ({ { "command", "set-track" }, { "track", 1 }, { "change_db", -2.0 } }),
+                cdd::obj ({ { "command", "set-track" }, { "track", "No Such Track" }, { "change_db", -2.0 } }) } } }));
+        }
+        catch (const std::exception& e) { threw = true; said = e.what(); }
+        check (threw && said.contains ("change 2 of 2"), "a batch with a bad step fails and says which (" + said + ")");
+        check (std::abs (cdd::Session::volumeDb (*s.tracks()[0]) - before) < 0.01, "and the step before it was taken back (fader "
+               + juce::String (cdd::Session::volumeDb (*s.tracks()[0]), 2) + ")");
+        check (s.changes.size() == changesBefore, "with nothing left in CLAUDE'S CHANGES");
+        ai.run ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> { cdd::obj ({ { "command", "set-track" }, { "track", 1 }, { "change_db", -2.0 } }) } } }));
+        check (std::abs (cdd::Session::volumeDb (*s.tracks()[0]) - (before - 2.0)) < 0.01, "a good batch still goes through, once");
+
+        // "Chorus 2" is that chorus; "Chorus" is every chorus
+        s.addSection ("Verse 1", 0.0, 0.5); s.addSection ("Chorus 1", 0.5, 1.0); s.addSection ("Verse 2", 1.0, 1.5); s.addSection ("Chorus 2", 1.5, 2.0);
+        auto c2 = s.sectionRanges ("Chorus 2");
+        check (c2.size() == 1 && std::abs (c2[0].getStart() - 1.5) < 0.001, "sections: \"Chorus 2\" is the second chorus only (" + juce::String ((int) c2.size()) + ")");
+        check (s.sectionRanges ("Chorus").size() == 2 && s.sectionRanges ("verse").size() == 2, "sections: \"Chorus\" is every chorus");
+        check (s.sectionRanges ("Chorus 3").empty(), "sections: a chorus that isn't there matches nothing");
+
+        // while a stage works, Claude's commands wait; looking is fine
+        juce::String working = "mix";
+        ai.busyWith = [&working] { return working; };
+        threw = false;
+        try { ai.runFromOutside ("set-track", cdd::obj ({ { "track", 1 }, { "change_db", -1.0 } })); } catch (const std::exception& e) { threw = true; said = e.what(); }
+        check (threw && said.contains ("working"), "working: a change from Claude is refused (" + said + ")");
+        for (auto* c : { "undo", "new", "render", "batch", "open", "save" })
+        {
+            threw = false;
+            try { ai.runFromOutside (c, cdd::obj ({})); } catch (const std::exception&) { threw = true; }
+            check (threw, juce::String ("working: ") + c + " waits");
+        }
+        check (ai.runFromOutside ("session", {}).isObject() && ai.runFromOutside ("sections", cdd::obj ({ { "action", "list" } })).isObject(), "working: looking at the session is fine");
+        threw = false;
+        try { ai.runFromOutside ("sections", cdd::obj ({ { "action", "remove" }, { "section", "Verse 1" } })); } catch (const std::exception&) { threw = true; }
+        check (threw && s.sectionRanges ("Verse 1").size() == 1, "working: changing the sections waits");
+        working = {};
+        check (ai.runFromOutside ("set-track", cdd::obj ({ { "track", 1 }, { "change_db", 0.0 } })).isObject(), "done: changes go through again");
+
+        // what a stage had put aside is back on when the session is opened
+        auto* fx = s.addMasterEffect ("width");
+        check (fx != nullptr && fx->isEnabled(), "fixes: an effect on the master");
+        fx->setAside (true);
+        check (! fx->isEnabled() && fx->isAside(), "put aside: off, and marked");
+        check (s.save(), "saved in that state");
+        {
+            cdd::Session s2 (*enginePtr);
+            check (s2.open (s.file()), "opened again");
+            auto mc = s2.masterChain();
+            check (mc.size() == 1 && mc[0]->isEnabled() && ! mc[0]->isAside(), "what was put aside is back on");
+        }
+        fx->setAside (false);
+
+        // the tone counts a part panned to one side for what it is
+        {
+            const double sr = 48000.0, twoPi = 2 * juce::MathConstants<double>::pi; const int n = (int) (4 * sr);
+            juce::AudioBuffer<float> centred (2, n), panned (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                const float low = 0.2f * (float) std::sin (twoPi * 100.0 * i / sr), mid = 0.2f * (float) std::sin (twoPi * 1000.0 * i / sr);
+                centred.setSample (0, i, low + mid); centred.setSample (1, i, low + mid);
+                panned.setSample (0, i, low + mid * 1.41421356f); panned.setSample (1, i, low);   // the same power, all on the left
+            }
+            auto mc = cdd::analysis::measure (centred, sr), mp = cdd::analysis::measure (panned, sr);
+            check (mc.ok && mp.ok && std::abs (mc.share[3] - mp.share[3]) < 0.3, "tone: 1 kHz panned left counts like 1 kHz in the centre ("
+                   + juce::String (mp.share[3] - mc.share[3], 2) + " dB apart)");
+            check (std::abs (mc.level[3] - mp.level[3]) < 0.3, "and its level reads the same");
+            check (mp.sideToMidDb > mc.sideToMidDb + 20, "the width still tells them apart");
+        }
+        cdd::ProjectList::listFile().deleteFile();
+    }
+
     // MIX -> your changes -> REFINE -> MASTER (Crucible's own engine), the limiter and the measurements
     if (only.isEmpty() || only == "stages")
     {

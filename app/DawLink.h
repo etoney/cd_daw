@@ -59,7 +59,7 @@ private:
         bool ok = false;
         try
         {
-            reply->setProperty ("result", control.run (command, m.getProperty ("args", juce::var (new juce::DynamicObject()))));
+            reply->setProperty ("result", control.runFromOutside (command, m.getProperty ("args", juce::var (new juce::DynamicObject()))));
             ok = true;
         }
         catch (const std::exception& e)

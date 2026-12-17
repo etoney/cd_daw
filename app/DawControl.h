@@ -38,6 +38,28 @@ public:
                  "folders", "set-folder", "sections", "notes", "review", "suggest", "clean-up", "sync" };
     }
 
+    /** While MIX, REFINE, MASTER or an export is working, the session is theirs: says what's running ("" when free). */
+    std::function<juce::String()> busyWith;
+    /** What may still be asked while a stage works: looking, and the stage's own commands (it answers "already working"). */
+    static bool allowedWhileBusy (const juce::String& command, const juce::var& args)
+    {
+        if (juce::StringArray { "session", "mix-status", "effect-types", "changes", "projects", "mix", "refine", "master", "export" }.contains (command)) return true;
+        const auto action = args.getProperty ("action", "list").toString();
+        if (juce::StringArray { "references", "versions", "targets", "sections", "notes" }.contains (command)) return action == "list";
+        if (command == "review" || command == "suggest") return action == "post" || action == "request" || action == "clear";
+        return false;
+    }
+
+    /** Runs one command from outside (Claude, over the link): refused while a stage is working. */
+    juce::var runFromOutside (const juce::String& command, const juce::var& args)
+    {
+        if (busyWith)
+            if (const auto what = busyWith(); what.isNotEmpty() && commands().contains (command) && ! allowedWhileBusy (command, args))
+                throw CommandError ("Crucible is working (" + what.toStdString() + "): '" + command.toStdString()
+                                    + "' has to wait until it's done. mix-status shows where it is; the user can press STOP");
+        return run (command, args);
+    }
+
     /** Runs one command. Throws CommandError with a message Claude can act on. */
     juce::var run (const juce::String& command, const juce::var& args)
     {
@@ -118,14 +140,30 @@ public:
             auto* steps = args.getProperty ("steps", {}).getArray();
             if (steps == nullptr) throw CommandError ("batch needs steps: [{command, ...args}]");
             juce::Array<juce::var> results;
-            for (auto& st : *steps)
+            const int changesBefore = session.changes.size();
+            int done = 0;
+            try
             {
-                const auto c = st.getProperty ("command", "").toString();
-                if (c == "batch" || c == "undo" || c == "redo") throw CommandError ("batch can't contain " + c.toStdString());
-                if (c == "gain-stage") { results.add (gainStage (st)); continue; }
-                if (c == "headroom")   { results.add (headroom (st)); continue; }
-                if (c == "align")      { results.add (align (st)); continue; }
-                results.add (recorded (c, st, args.getProperty ("reason", "").toString()));
+                for (auto& st : *steps)
+                {
+                    const auto c = st.getProperty ("command", "").toString();
+                    if (c == "batch" || c == "undo" || c == "redo") throw CommandError ("batch can't contain " + c.toStdString());
+                    if (c == "gain-stage") results.add (gainStage (st));
+                    else if (c == "headroom") results.add (headroom (st));
+                    else if (c == "align") results.add (align (st));
+                    else results.add (recorded (c, st, args.getProperty ("reason", "").toString()));
+                    ++done;
+                }
+            }
+            catch (const std::exception& e)
+            {   // all or nothing: the steps already made are taken back, so trying again doesn't make them twice
+                const bool anything = um.getNumActionsInCurrentTransaction() > 0;
+                um.beginNewTransaction();
+                if (anything && um.undo()) session.syncFromState();
+                while (session.changes.size() > changesBefore) session.changes.removeLast();
+                if (session.onChangesChanged) session.onChangesChanged();
+                throw CommandError ("change " + std::to_string (done + 1) + " of " + std::to_string (steps->size()) + " failed: " + e.what()
+                                    + (done > 0 ? ". The " + std::to_string (done) + " before it were taken back: nothing changed" : std::string (". Nothing changed")));
             }
             return obj ({ { "results", results }, { "session", describe() } });
         }

@@ -159,8 +159,12 @@ def _band_power(freqs, psd, lo, hi) -> float:
 
 
 def spectrum(audio: np.ndarray, rate: int) -> dict:
+    # everything that's heard: the centre and the sides together (as Crucible measures it), so a part panned to
+    # one side, or a wide double, counts for what it is and not only for what reaches the centre
     mono = audio.mean(axis=1)
     f, p = _psd(mono, rate)
+    if audio.shape[1] >= 2:
+        p = p + _psd((audio[:, 0] - audio[:, 1]) / 2, rate)[1]
     total = float(p[(f >= 20) & (f < 20000)].sum()) or 1e-20
     bands = {name: _band_power(f, p, lo, min(hi, rate / 2)) for name, lo, hi in BANDS}
     thirds = {}

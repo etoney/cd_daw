@@ -443,6 +443,19 @@ private:
                     if (rms[(size_t) k] > top * 0.003) act[(size_t) at] = true;   // within 25 dB of its loudest
                 }
             }
+        // what clean-up silences isn't the track playing: a tom's bleed between its hits doesn't count
+        if (auto* tr = trackById (id))
+            if (auto* cu = dynamic_cast<CleanupEffect*> (Session::firstOfKind (*tr, "cleanup")); cu != nullptr && cu->isEnabled())
+            {
+                std::vector<float> quiet (act.size(), 0.0f);   // how much of each half second is silenced
+                for (auto& q : cu->quiet())
+                {
+                    if (q.breath) continue;
+                    for (int k = juce::jmax (0, (int) (q.start / 0.5)); k < (int) act.size() && k * 0.5 < q.end; ++k)
+                        quiet[(size_t) k] += (float) juce::jmax (0.0, juce::jmin (q.end, (k + 1) * 0.5) - juce::jmax (q.start, k * 0.5));
+                }
+                for (size_t k = 0; k < act.size(); ++k) if (quiet[k] >= 0.4f) act[k] = false;
+            }
         return activityCache.emplace (id, std::move (act)).first->second;
     }
     /** Where a track's peaks sit after its input trim (and a transient shaper's push): what a clipper's ceiling is set from. */
@@ -521,6 +534,7 @@ private:
         if (what != "mix" && what != "refine" && what != "master" && what != "export") throw CommandError ("mix, refine, master or export");
         if (session.tracks().isEmpty()) throw CommandError ("add stems first");
         activityCache.clear();   // clips may have moved since
+        trackHeard.clear(); listensSaved = 0;
         readTarget();
         RenderControl::stop = false; stopping = false;
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
@@ -933,28 +947,38 @@ private:
         explicit SectionLevelsAside (Session& s)
         {
             for (auto* fx : s.masterChain())
-                if (fx->state.hasProperty ("cdSectionLevel") && fx->isEnabled()) { fx->setOnQuietly (false); off.add (fx); }
+                if (fx->state.hasProperty ("cdSectionLevel") && fx->isEnabled()) { fx->setAside (true); off.add (fx); }
         }
-        ~SectionLevelsAside() { for (auto* fx : off) fx->setOnQuietly (true); }
+        ~SectionLevelsAside() { for (auto* fx : off) fx->setAside (false); }
         juce::Array<CDEffect*> off;
     };
     /** How much the user's section level moves change the sound at time t (a factor: 1 = no change), with the same
         short fades the master's section trims use. */
-    double sectionGainAt (double t)
+    /** The user's section level moves as they stand: each a gain (a factor) over its time ranges. Read once. */
+    struct SectionMove { double lin; std::vector<juce::Range<double>> ranges; };
+    std::vector<SectionMove> sectionMoves()
     {
-        double g = 1.0;
+        std::vector<SectionMove> out;
         for (auto* fx : session.masterChain())
         {
             if (! fx->state.hasProperty ("cdSectionLevel") || ! fx->isEnabled()) continue;
-            const double lin = juce::Decibels::decibelsToGain ((double) fx->stored (fx->indexOf ("gain_db")));
-            const double ramp = 0.01;
-            for (auto& r : fx->sections())
+            out.push_back ({ juce::Decibels::decibelsToGain ((double) fx->stored (fx->indexOf ("gain_db"))), fx->sections() });
+        }
+        return out;
+    }
+    /** How much the moves change the sound at time t (a factor: 1 = no change), with the same short fades the
+        master's section trims use. */
+    static double sectionGainAt (const std::vector<SectionMove>& moves, double t)
+    {
+        double g = 1.0;
+        const double ramp = 0.01;
+        for (auto& mv : moves)
+            for (auto& r : mv.ranges)
             {
                 if (t <= r.getStart() - ramp || t >= r.getEnd() + ramp) continue;
                 const double gate = juce::jlimit (0.0, 1.0, juce::jmin ((t - (r.getStart() - ramp)) / ramp, ((r.getEnd() + ramp) - t) / ramp));
-                g *= 1.0 + gate * (lin - 1.0);
+                g *= 1.0 + gate * (mv.lin - 1.0);
             }
-        }
         return g;
     }
     bool anySectionLevels()
@@ -964,12 +988,22 @@ private:
     }
     void applySectionLevels (juce::AudioBuffer<float>& b, double sr)
     {
-        if (! anySectionLevels()) return;
-        for (int i = 0; i < b.getNumSamples(); ++i)
-        {
-            const float g = (float) sectionGainAt (i / sr);
-            if (g != 1.0f) for (int c = 0; c < b.getNumChannels(); ++c) b.getWritePointer (c)[i] *= g;
-        }
+        const auto moves = sectionMoves();   // read once, not for every sample
+        if (moves.empty()) return;
+        const double ramp = 0.01;
+        for (auto& mv : moves)
+            for (auto& r : mv.ranges)
+            {   // only the samples inside each range (and its fades) are touched
+                const int from = juce::jmax (0, (int) std::floor ((r.getStart() - ramp) * sr)), to = juce::jmin (b.getNumSamples(), (int) std::ceil ((r.getEnd() + ramp) * sr) + 1);
+                for (int i = from; i < to; ++i)
+                {
+                    const double t = i / sr;
+                    if (t <= r.getStart() - ramp || t >= r.getEnd() + ramp) continue;
+                    const double gate = juce::jlimit (0.0, 1.0, juce::jmin ((t - (r.getStart() - ramp)) / ramp, ((r.getEnd() + ramp) - t) / ramp));
+                    const float g = (float) (1.0 + gate * (mv.lin - 1.0));
+                    for (int c = 0; c < b.getNumChannels(); ++c) b.getWritePointer (c)[i] *= g;
+                }
+            }
     }
 
     void passStart (int n)
@@ -1006,7 +1040,7 @@ private:
                 const int a0 = (int) (window.getStart() / 0.5), a1 = (int) (window.getEnd() / 0.5);
                 int inWin = 0, all = 0;
                 for (int b = 0; b < (int) act.size(); ++b) if (act[(size_t) b]) { ++all; if (b >= a0 && b < a1) ++inWin; }
-                if (all >= 10 && inWin < 0.4 * juce::jmin (all, a1 - a0))
+                if (all >= 2 && inWin < 0.4 * juce::jmin (all, a1 - a0))   // even a few hits: it's measured where they are
                 {
                     const int span = juce::jmax (1, a1 - a0);
                     int best = -1, bestAt = 0, run = 0;
@@ -1027,11 +1061,36 @@ private:
                 {
                     auto f = tmp.getChildFile ("track.wav");
                     SectionLevelsAside aside (session);
-                    if (session.renderTrack (*t, f, 32, win)) trackM[id] = analysis::measureFile (f);
+                    // nothing it's heard through has changed since it was last listened to: it would measure the same
+                    const auto key = heardThroughKey (*t, win);
+                    if (auto it = trackHeard.find (id); it != trackHeard.end() && it->second.first == key) { trackM[id] = it->second.second; ++listensSaved; return; }
+                    if (session.renderTrack (*t, f, 32, win)) { trackM[id] = analysis::measureFile (f); trackHeard[id] = { key, trackM[id] }; }
                 }
             });
         }
         tasks.push_back ([this, n] { plan (n); });
+    }
+
+    /** Everything a track is heard through when it's listened to alone: its own clips, chain, level and pan, the
+        tracks its effects listen to (a key), its folder's chain and level, the master's chain and level, and where
+        in the song. The same key: the same sound. */
+    std::map<juce::String, std::pair<juce::int64, Measure>> trackHeard;
+    int listensSaved = 0;
+    juce::int64 heardThroughKey (te::AudioTrack& t, juce::Range<double> win)
+    {
+        juce::String k;
+        k << t.state.toXmlString() << "|" << win.getStart() << "-" << win.getEnd() << "|" << session.renderTail();
+        for (auto* fx : Session::chain (t))
+            if (auto* key = Session::keyOf (*fx)) k << "|key:" << key->state.toXmlString();
+        for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack())
+        {
+            k << "|bus:" << (int) f->isMuted (false) << (int) f->isSolo (false);
+            for (auto* p : f->pluginList.getPlugins()) k << p->state.toXmlString();
+        }
+        k << "|master:";
+        for (auto* p : session.edit().getMasterPluginList().getPlugins()) k << p->state.toXmlString();
+        if (auto vp = session.edit().getMasterVolumePlugin()) k << vp->state.toXmlString();
+        return k.hashCode64();
     }
 
     /** The mix clipper: the master's clipper that isn't part of the mastering chain. */
@@ -1326,12 +1385,15 @@ private:
         {
             struct B { juce::var t; double L, T; };
             std::vector<B> active;
+            juce::StringArray unheard;
             for (auto& t : *heard.getArray())
             {
                 auto it = trackM.find (t["id"].toString());
-                if (it == trackM.end() || ! it->second.ok || it->second.lufs < -60) continue;
+                if (it == trackM.end() || ! it->second.ok || it->second.lufs < -60) { unheard.add (t["name"].toString()); continue; }
                 active.push_back ({ t, it->second.activeLufs > -99 ? it->second.activeLufs : it->second.lufs, 0 });   // as loud as it is while it plays
             }
+            if (n == 1 && ! unheard.isEmpty())
+                summary.add ("Too quiet to measure where they were listened to, so their faders stay where they are: " + unheard.joinIntoString (", ") + ".");
             std::vector<double> offs;
             // tracks of one kind share its place only while they play together: a verse vocal and a chorus vocal
             // each sit where one lead vocal does; a vocal and its doubles share it
@@ -1512,9 +1574,15 @@ private:
             juce::StringArray whys;
             for (auto& [key, mv] : slots)
             {
-                const double current = eq.isObject() ? (double) eq["settings"].getProperty (juce::Identifier (key), 0.0) : 0.0;
-                settings->setProperty (key, std::round (juce::jlimit (-9.0, 9.0, current + std::get<0> (mv)) * 10.0) / 10.0);
                 const auto placement = bandEq (std::get<1> (mv)).second;
+                // what the band has already is kept only if it's at this frequency: a cut made at 300 Hz isn't carried to 1 kHz
+                double current = eq.isObject() ? (double) eq["settings"].getProperty (juce::Identifier (key), 0.0) : 0.0;
+                if (eq.isObject())
+                    if (auto* pl = placement.getDynamicObject())
+                        for (auto& nv : pl->getProperties())
+                            if (nv.name.toString().endsWith ("_hz") && std::abs ((double) eq["settings"].getProperty (nv.name, 0.0) - (double) nv.value) > 0.02 * (double) nv.value)
+                                current = 0.0;
+                settings->setProperty (key, std::round (juce::jlimit (-9.0, 9.0, current + std::get<0> (mv)) * 10.0) / 10.0);
                 if (auto* pl = placement.getDynamicObject())
                     for (auto& nv : pl->getProperties()) settings->setProperty (nv.name, nv.value);
                 whys.add (std::get<2> (mv));
@@ -1734,6 +1802,7 @@ private:
 
     void mixFinish()
     {
+        trace ("listens saved: " + juce::String (listensSaved));
         fraction = 0.92;
         say ("Setting the mix to -6 dBFS (headroom for mastering)");
         control.run ("headroom", obj ({ { "peak_db", mixPeakDb } }));
@@ -1870,14 +1939,14 @@ private:
         for (auto& [fx, on] : mOn) fx->setOnQuietly (on);
         if (! ok) throw CommandError ("the mix couldn't be rendered");
         for (auto* fx : session.masterChain())
-            if (! (bool) fx->state[masteringId] && fx->isEnabled()) { mixFxOff.add (fx); fx->setOnQuietly (false); }
+            if (! (bool) fx->state[masteringId] && fx->isEnabled()) { mixFxOff.add (fx); fx->setAside (true); }
         proxy = session.addProxyTrack (pre);
     }
     void unfreezeMix()
     {
         if (proxy != nullptr || ! mixFxOff.isEmpty()) session.removeProxyTracks();
         proxy = nullptr;
-        for (auto& fx : mixFxOff) fx->setOnQuietly (true);
+        for (auto& fx : mixFxOff) fx->setAside (false);
         mixFxOff.clear();
     }
     Measure renderMeasure (const juce::String& what)

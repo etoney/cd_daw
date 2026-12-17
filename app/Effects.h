@@ -69,6 +69,12 @@ public:
 
     //==============================================================================
     const std::vector<ParamDef>& getParamDefs() const { return paramDefs; }
+    /** By its exact name, without building a string: what the audio thread uses. */
+    int indexOf (const char* id) const
+    {
+        for (size_t i = 0; i < paramDefs.size(); ++i) if (std::strcmp (id, paramDefs[i].id) == 0) return (int) i;
+        return indexOf (juce::String (id));   // another case: the slow way (never from the audio thread's own names)
+    }
     int indexOf (const juce::String& id) const
     {
         for (size_t i = 0; i < paramDefs.size(); ++i) if (id.equalsIgnoreCase (paramDefs[i].id)) return (int) i;
@@ -93,6 +99,14 @@ public:
         params[(size_t) i]->setParameter (v, juce::dontSendNotification);
     }
     void setOnQuietly (bool on) { state.setProperty (te::IDs::enabled, on, nullptr); }
+    /** Put aside for a moment by a stage (MASTER working on a stand-in, the passes measuring without the section
+        moves), and back again. Marked, so a session that was closed in between gets it back when it opens. */
+    void setAside (bool aside)
+    {
+        state.setProperty (te::IDs::enabled, ! aside, nullptr);
+        if (aside) state.setProperty ("cdAside", true, nullptr); else state.removeProperty ("cdAside", nullptr);
+    }
+    bool isAside() const { return (bool) state.getProperty ("cdAside", false); }
     /** After an undo or redo: the engine hears what's stored. */
     void syncFromState()
     {
@@ -203,7 +217,7 @@ public:
                 levelIn.store (levelIn.load (std::memory_order_relaxed) + k * ((float) msIn - levelIn.load (std::memory_order_relaxed)), std::memory_order_relaxed);
                 levelOut.store (levelOut.load (std::memory_order_relaxed) + k * ((float) msOut - levelOut.load (std::memory_order_relaxed)), std::memory_order_relaxed);
             }
-            mixSmoothed.setTargetValue (get (indexOf ("mix")));
+            mixSmoothed.setTargetValue (get ((int) paramDefs.size() - 1));   // mix is always the last setting
             const int lat = latencySamples();
             for (int i = 0; i < len; ++i)
             {
