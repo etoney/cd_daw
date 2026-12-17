@@ -2305,6 +2305,12 @@ int main (int argc, char** argv)
         ai.run ("reject", cdd::obj ({ { "change", lastId } }));
         check (drums != nullptr && std::abs (cdd::Session::busChain (*drums)[0]->stored (cdd::Session::busChain (*drums)[0]->indexOf ("mix")) - 0.5f) < 1e-4,
                "a folder change can be taken back");
+        ai.run ("folders", cdd::obj ({ { "action", "ungroup" } }));
+        ai.run ("folders", cdd::obj ({ { "action", "group" } }));
+        drums = s.folderNamed ("Drums");
+        check (drums != nullptr && cdd::Session::busChain (*drums).size() == 1
+               && std::abs (cdd::Session::busChain (*drums)[0]->stored (cdd::Session::busChain (*drums)[0]->indexOf ("mix")) - 0.5f) < 1e-4,
+               "taking the buses away and back keeps each bus's chain");
         ai.run ("remove-effect", cdd::obj ({ { "folder", "Drums" }, { "effect", 1 } }));
         check (drums != nullptr && cdd::Session::busChain (*drums).isEmpty(), "and removed");
 

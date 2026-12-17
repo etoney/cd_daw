@@ -479,6 +479,7 @@ public:
                 folder->setName (fam);
                 folder->setColour (familyColour (fam));
                 setFolderCollapsed (*folder, true);   // closed to start with: click to open
+                restoreBusChain (*folder);            // its chain from before the tracks were taken out, if it had one
             }
             te::Track* prev = nullptr;
             for (auto* t : folder->getAllSubTracks (false)) prev = t;
@@ -493,9 +494,37 @@ public:
             }
         }
     }
-    /** Back to a plain list: every track out of its folder, the folders gone. */
+    /** A bus's chain is kept when the buses are taken away, and comes back when they're made again. */
+    static inline const juce::Identifier keptBusesId { "CDKEPTBUSES" };
+    void keepBusChain (te::FolderTrack& f)
+    {
+        auto kept = editPtr->state.getOrCreateChildWithName (keptBusesId, nullptr);
+        for (int i = kept.getNumChildren(); --i >= 0;) if (kept.getChild (i)["name"].toString() == f.getName()) kept.removeChild (i, nullptr);
+        auto chainNow = busChain (f);
+        if (chainNow.isEmpty()) return;
+        juce::ValueTree bus ("BUS");
+        bus.setProperty ("name", f.getName(), nullptr);
+        for (auto* fx : chainNow) { fx->flushPluginStateToValueTree(); bus.appendChild (fx->state.createCopy(), nullptr); }
+        kept.appendChild (bus, nullptr);
+    }
+    void restoreBusChain (te::FolderTrack& f)
+    {
+        auto kept = editPtr->state.getChildWithName (keptBusesId);
+        auto bus = kept.getChildWithProperty ("name", f.getName());
+        if (! bus.isValid() || ! busChain (f).isEmpty()) return;
+        for (auto st : bus)
+        {
+            auto copy = st.createCopy();
+            copy.removeProperty (te::IDs::id, nullptr);   // a new id: the old one belonged to the removed bus
+            if (auto p = editPtr->getPluginCache().getOrCreatePluginFor (copy))
+                f.pluginList.insertPlugin (p, f.pluginList.indexOf (f.getVolumePlugin()), nullptr);
+        }
+        kept.removeChild (bus, nullptr);
+    }
+    /** Back to a plain list: every track out of its folder, the folders gone (their chains kept for when they come back). */
     void removeFolders()
     {
+        for (auto* f : folders()) keepBusChain (*f);
         for (auto* f : folders())
         {
             te::Track* after = f;
