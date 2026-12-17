@@ -60,13 +60,43 @@
   .callouts li span{position:absolute;left:0;top:1px;width:24px;height:24px;border-radius:50%;background:var(--red);color:#fff;font-weight:800;
         font-size:12px;display:grid;place-items:center;box-shadow:0 0 10px var(--redglow)}
   footer{margin-top:50px;color:var(--faint);font-size:13px;border-top:1px solid var(--edge);padding-top:18px}
-  @media (max-width:900px){nav{display:none}.wrap{padding:0 14px 60px}header.hero{padding:24px}h1{font-size:22px;letter-spacing:.22em}}
+  @media screen and (max-width:900px){nav{display:none}.wrap{padding:0 14px 60px}header.hero{padding:24px}h1{font-size:22px;letter-spacing:.22em}}
+  section.cover{border-top:1px solid var(--edge);padding-top:0;margin-top:0}
+  .cover{position:relative;overflow:hidden;border:1px solid var(--edge);border-radius:16px;margin-bottom:28px;min-height:900px;display:flex;flex-direction:column;
+    background:
+      radial-gradient(60% 45% at 50% 36%,rgba(227,38,43,.38),rgba(227,38,43,0) 70%),
+      repeating-linear-gradient(115deg,rgba(255,74,79,.05) 0 2px,transparent 2px 46px),
+      linear-gradient(180deg,#120a0b,#070708 70%)}
+  .cover::after{content:"";position:absolute;left:-10%;right:-10%;top:66%;height:2px;background:linear-gradient(90deg,transparent,rgba(255,74,79,.55),transparent);transform:rotate(-8deg);filter:blur(1px)}
+  .cover-top,.cover-bottom{display:flex;justify-content:space-between;gap:16px;padding:22px 30px;font-size:11px;font-weight:700;letter-spacing:.24em;color:#b9b9c0;position:relative;z-index:2}
+  .cover-bottom{margin-top:auto;border-top:1px solid rgba(255,74,79,.35);background:rgba(7,7,8,.75)}
+  .cover-mid{display:flex;flex-direction:column;align-items:center;text-align:center;padding:40px 24px 10px;position:relative;z-index:2}
+  .cover-c{width:240px;height:auto;filter:drop-shadow(0 0 28px rgba(255,74,79,.75)) drop-shadow(0 0 70px rgba(227,38,43,.45))}
+  .cover-title{margin:18px 0 0;font-size:84px;font-weight:800;letter-spacing:.34em;padding-left:.34em;line-height:1;
+    color:#eeeef1;text-shadow:0 2px 0 #6d6d75,0 0 30px rgba(255,74,79,.35)}
+  .cover-rule{width:220px;height:3px;margin:24px 0 18px;background:linear-gradient(90deg,transparent,var(--red),transparent);box-shadow:0 0 14px var(--redglow)}
+  .cover-sub{font-size:20px;font-weight:700;letter-spacing:.5em;padding-left:.5em;color:var(--amber)}
+  .cover-tag{margin:14px 0 0;font-size:17px;font-style:italic;color:#d4d4d8;letter-spacing:.04em}
+  .cover-app{position:relative;z-index:1;margin:30px 6% 0;transform:perspective(1400px) rotateX(16deg);transform-origin:50% 100%;
+    -webkit-mask-image:linear-gradient(180deg,#000 35%,transparent 100%);mask-image:linear-gradient(180deg,#000 35%,transparent 100%)}
+  .cover-app img{width:100%;display:block;border-radius:12px 12px 0 0;border:1px solid rgba(255,74,79,.5);box-shadow:0 -10px 60px rgba(227,38,43,.35)}
+  @media screen and (max-width:900px){.cover{min-height:640px}.cover-c{width:150px}.cover-title{font-size:44px}.cover-sub{font-size:14px}.cover-top,.cover-bottom{flex-direction:column;align-items:center;text-align:center;padding:14px}}
   @page{size:Letter;margin:0}
   @media print{
     *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
     html,body{background:#0b0b0c}
     nav{display:none}.wrap{display:block;max-width:none;padding:0 14mm 10mm}
-    main{padding-top:10mm}
+    main{padding-top:0}
+    .cover{margin:0 -14mm 0;height:279.4mm;min-height:0;border:none;border-radius:0;break-after:page}
+    .cover-mid{padding-top:16mm}
+    .cover-c{width:72mm}
+    .cover-title{font-size:21mm;margin-top:8mm}
+    .cover-sub{font-size:7mm}
+    .cover-tag{font-size:5mm}
+    .cover-top,.cover-bottom{padding:9mm 14mm;font-size:3.2mm}
+    .cover-app{margin:12mm 14mm 0;height:62mm;overflow:hidden}
+    section.cover{border-top:none}
+    header.hero{margin-top:10mm}
     section{margin-top:22px;padding-top:18px}
     h2,h3{break-after:avoid}
     figure,tr,.card,.tip,.warn,.steps>li,.callouts li{break-inside:avoid}
@@ -99,13 +129,21 @@
 </nav>
 
 <main>
-<header class="hero">
-  <div class="brand">
-    <img src="img/c.png" alt="" style="width:64px;height:auto;filter:drop-shadow(0 0 12px rgba(255,74,79,.45))">
-    <div><h1>CRUCIBLE</h1><div class="by">USER GUIDE &nbsp;·&nbsp; BY CASTLE DANGER MUSIC COMPANY</div></div>
+<section class="cover" aria-label="Cover">
+  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span>v0.1.0 &nbsp;·&nbsp; BUILD 48</span></div>
+  <div class="cover-mid">
+    <img class="cover-c" src="img/c.png" alt="The Crucible C">
+    <h1 class="cover-title">CRUCIBLE</h1>
+    <div class="cover-rule"></div>
+    <div class="cover-sub">USER GUIDE</div>
+    <p class="cover-tag">Stems in. Master out.</p>
   </div>
-  <p>Crucible takes your stems and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
-  <p style="font-size:13px;color:var(--faint)">Written for v0.1.0 build 48. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
+  <div class="cover-app"><img src="img/cover_app.jpg" alt="Crucible's main window"></div>
+  <div class="cover-bottom"><span>MIX &nbsp;·&nbsp; REFINE &nbsp;·&nbsp; MASTER &nbsp;·&nbsp; WITH CLAUDE</span><span>CASTLEDANGERMUSIC.COM</span></div>
+</section>
+<header class="hero">
+  <p style="margin-top:0">Crucible takes your stems and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v0.1.0 build 48. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
 </header>
 
 <section id="keys">
