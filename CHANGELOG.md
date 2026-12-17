@@ -8,6 +8,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 
 ## 0.1.0 build 54 - 2026-12-17
 - Pitch no longer clicks, pops or sounds robotic. Where nothing needs fixing the voice passes through untouched, and switching in and out of correction is seamless.
+- MIX now adds Pitch (Natural) to a lead or backing vocal when held notes are clearly off, and says where ("2 flat notes in Chorus 1"). Vocals in tune are left alone, and if you take it out, REFINE leaves it out.
 - Pitch's Natural style only moves notes you hold, so slides, scoops and vibrato are left alone, and a note far from the key goes to the nearest note instead of being pulled a long way.
 
 ## 0.1.0 build 53 - 2026-12-17

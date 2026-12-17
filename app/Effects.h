@@ -972,7 +972,9 @@ public:
     }
     /** What it does over time: the sung note and the note it ends up on (MIDI note numbers, 0 = nothing sung), every
         10 ms of the timeline. */
-    struct Curve { std::vector<float> sung, cents; std::vector<char> active; int notes = 0, fixed = 0; double meanCents = 0; };
+    struct Curve { std::vector<float> sung, cents; std::vector<char> active; int notes = 0, fixed = 0; double meanCents = 0;
+                   struct Moved { double time, length, cents; };   // each note it moves: where, how long, and by how much (+ = was flat)
+                   std::vector<Moved> moved; };
     std::shared_ptr<const Curve> curve() const { return std::atomic_load (&shown); }
     /** For the card: the notes it moved (and of how many), and by how much on average. */
     juce::String summary() const
@@ -985,13 +987,18 @@ public:
     /** The pitch classes in the key it pulls toward (0 = C). */
     std::array<bool, 12> scaleNotes() const
     {
+        return scaleFor (edit, (int) std::lround (stored (indexOf ("key"))), (int) std::lround (stored (indexOf ("scale"))));
+    }
+    /** The pitch classes for a key setting (0 = the song's, 1-12 = C to B) and scale (0 = the song's, Major, Minor, All). */
+    static std::array<bool, 12> scaleFor (te::Edit& ed, int keySetting, int sc)
+    {
         std::array<bool, 12> on {};
-        int root = (int) std::lround (stored (indexOf ("key"))) - 1, sc = (int) std::lround (stored (indexOf ("scale")));
+        int root = keySetting - 1;
         bool minor = false;
         if (root < 0 || sc == 0)
         {   // the song's key (the KEY box)
             int t = 0; bool m = false;
-            if (parse (edit.state.getProperty ("cdKey").toString(), t, m)) { if (root < 0) root = t; if (sc == 0) minor = m; }
+            if (parse (ed.state.getProperty ("cdKey").toString(), t, m)) { if (root < 0) root = t; if (sc == 0) minor = m; }
             else { for (auto& v : on) v = true; return on; }   // no key yet: every note
         }
         if (sc == 3) { for (auto& v : on) v = true; return on; }
@@ -1040,8 +1047,14 @@ private:
     /** Where the takes sit on the timeline (read on the message thread; their pitch is read after). */
     std::vector<Take> takeList()
     {
+        if (auto* t = dynamic_cast<te::AudioTrack*> (getOwnerTrack())) return takesOf (*t);
+        return {};
+    }
+    static std::vector<Take> takesOf (te::AudioTrack& tr)
+    {
         std::vector<Take> out;
-        if (auto* t = dynamic_cast<te::AudioTrack*> (getOwnerTrack()))
+        {
+            auto* t = &tr;
             for (auto* c : t->getClips())
                 if (auto* w = dynamic_cast<te::AudioClipBase*> (c))
                     if (auto f = w->getAudioFile().getFile(); f.existsAsFile())
@@ -1049,6 +1062,7 @@ private:
                         const auto pos = c->getPosition();
                         out.push_back ({ pos.getStart().inSeconds(), pos.getOffset().inSeconds(), pos.getLength().inSeconds(), {}, f });
                     }
+        }
         return out;
     }
     static std::vector<Take> readPitch (std::vector<Take> list)
@@ -1140,7 +1154,7 @@ private:
                 if (b - a >= 5)
                 {
                     ++cv->notes;
-                    if (moves && st.amount > 0) { ++cv->fixed; sumMoved += std::abs (d) * st.amount; }
+                    if (moves && st.amount > 0) { ++cv->fixed; sumMoved += std::abs (d) * st.amount; cv->moved.push_back ({ a * hop, (b - a) * hop, d }); }
                 }
                 if (! st.hard)
                     for (size_t j = a; j < b; ++j) want[j] = (float) (moves ? d : 0.0);
@@ -1190,6 +1204,12 @@ private:
         });
     }
 public:
+    /** What Pitch would do to a track with its starting settings (Natural, the song's key), read now. MIX uses it to
+        decide whether a vocal needs it at all. Message thread; reads every take (cached per file). */
+    static std::shared_ptr<Curve> check (te::AudioTrack& tr)
+    {
+        return build (readPitch (takesOf (tr)), { false, 60.0, 0.8, 15.0, scaleFor (tr.edit, 0, 0) });
+    }
     /** The card wants to show it before the song has played: the take is read now (in the background). */
     void ensureRead() { if (curve() == nullptr || takes.empty()) startReading (false); }
     bool isReading() const { return reading.load(); }

@@ -2476,6 +2476,89 @@ int main (int argc, char** argv)
         check (std::abs (pan ("Synth Sub")) < 0.05, "synths: the sub stays in the middle");
         check (std::abs (pan ("Synth Pad")) < 0.05, "synths: the already-wide pad stays as it is");
     }
+    if (only.isEmpty() || only == "pitchmix")
+    {   // MIX adds Pitch only to a vocal with held notes clearly off, ahead of its compressor, and says where
+        auto enginePtr = cdd::makeEngine ("DawTestsPitchMix");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto pd2 = dir.getChildFile ("pitchmix"); pd2.createDirectory();
+        const double sr = 44100.0, len = 24.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (11);
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = pd2.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        // a sung line: held notes of A minor (0.9 s each, 0.1 s apart) with a gentle vibrato; offCents puts some notes out
+        auto singer = [&] (std::vector<int> notes, std::function<double (int)> offCents)
+        {
+            auto phase = std::make_shared<double> (0.0);
+            return [=] (double t)
+            {
+                const int k = (int) std::floor (t);
+                const double x = t - k;
+                if (x > 0.9) { *phase = 0; return 0.0f; }
+                const double midi = notes[(size_t) k % notes.size()] + offCents (k) / 100.0 + 0.2 * std::sin (twoPi * 5.0 * t) * juce::jmin (1.0, x / 0.3);
+                const double hz = 440.0 * std::pow (2.0, (midi - 69.0) / 12.0);
+                *phase += twoPi * hz / sr;
+                double v = 0; for (int h = 1; h <= 8; ++h) v += std::sin (h * *phase) / h;
+                const double env = juce::jmin (1.0, x / 0.03) * juce::jmin (1.0, (0.9 - x) / 0.03);
+                return (float) (0.15 * v * env);
+            };
+        };
+        auto kick = write ("Kick.wav", [&] (double t) { const double x = std::fmod (t, 0.5); return (float) (0.8 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x)); });
+        auto snare = write ("Snare.wav", [&] (double t) { const double x = std::fmod (t + 0.25, 0.5); return (float) (0.5 * std::exp (-x / 0.05) * (rnd.nextFloat() * 2 - 1)); });
+        auto leadF = write ("Lead Vox.wav", singer ({ 57, 60, 62, 64 }, [] (int k) { return k == 14 || k == 19 ? -45.0 : 0.0; }));   // two flat in the chorus
+        auto backF = write ("Backing Vox.wav", singer ({ 60, 64, 65, 67 }, [] (int) { return 0.0; }));                             // in tune
+        auto refF = write ("Reference.wav", [&] (double t)
+        {
+            const double x = std::fmod (t, 0.5);
+            return (float) std::tanh (2.0 * (0.6 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x) + 0.2 * std::sin (twoPi * 440 * t)));
+        });
+        s.addStems ({ kick, snare, leadF, backF });
+        s.addReference (refF);
+        s.edit().state.setProperty ("cdKey", "A minor", nullptr);
+        s.addSection ("Verse 1", 0.0, 12.0); s.addSection ("Chorus 1", 12.0, 24.0);
+        auto byName = [&] (const juce::String& n) -> te::AudioTrack& { for (auto* t : s.tracks()) if (t->getName() == n) return *t; return *s.tracks()[0]; };
+        cdd::Session::setRole (byName ("Lead Vox"), "Lead Vocal");
+        cdd::Session::setRole (byName ("Backing Vox"), "Backing Vocal");
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        juce::ignoreUnused (cdd::PitchEffect::check (byName ("Lead Vox")));
+        std::printf ("    checking the lead's pitch took %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - t0);
+        am.runNow ("mix");
+        auto* lp = cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch");
+        auto* bp = cdd::Session::firstOfKind (byName ("Backing Vox"), "pitch");
+        check (lp != nullptr, "pitchmix: the lead vocal with flat notes gets Pitch");
+        check (bp == nullptr, "pitchmix: the backing vocal in tune doesn't");
+        if (lp != nullptr)
+        {
+            check (lp->stored (lp->indexOf ("style")) < 0.5f, "pitchmix: it's set to Natural");
+            auto chain = cdd::Session::chainOf (*lp);
+            auto* comp = cdd::Session::firstOfKind (byName ("Lead Vox"), "compressor");
+            check (comp != nullptr && chain.indexOf (lp) < chain.indexOf (comp), "pitchmix: it tunes before the compressor");
+        }
+        juce::String said;
+        const auto st = am.status();
+        if (auto* sm = st["summary"].getArray()) for (auto& l : *sm) if (l.toString().contains ("Pitch")) said = l.toString();
+        std::printf ("    %s\n", said.toRawUTF8());
+        check (said.contains ("2 flat notes in Chorus 1") && ! said.contains ("Backing"), "pitchmix: the report says where (" + said + ")");
+        // removed on purpose: REFINE leaves it out
+        if (lp != nullptr)
+        {
+            cdd::Session::removeOnPurpose (*lp);
+            am.runNow ("refine");
+            check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: once you remove it, REFINE leaves it out");
+        }
+    }
     if (only.isEmpty() || only == "harmonies")
     {   // every vocal called "lead": the verse line and the chorus line each sit where a lead does; the harmony under them
         auto enginePtr = cdd::makeEngine ("DawTestsHarmonies");

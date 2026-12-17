@@ -921,6 +921,9 @@ private:
         applyAll (steps); steps.clear();
         if (added > 0) summary.add ("Built starting chains (" + juce::String (added) + " effects) for what's on each track.");
 
+        // pitch: a vocal gets Pitch (Natural, the song's key) only where held notes are clearly off
+        addPitchWhereNeeded (heard);
+
         // the folders as buses: each family summed through its own chain
         if (session.folders().isEmpty()) control.run ("folders", obj ({ { "action", "group" } }));
         s = control.run ("session", {});
@@ -952,6 +955,77 @@ private:
         if (busFx > 0) summary.add ("Built the folders' own chains (" + juce::String (busFx) + " effects): drum glue, guitar glue, one reverb and echo for the lead vocals, the backing vocals glued and set back.");
         fraction = 0.1;
         tasks.push_back ([this] { passStart (1); });
+    }
+
+    /** Which named section a moment falls in ("" when none). */
+    juce::String sectionAt (double t)
+    {
+        for (auto sec : session.sections())
+            if (t >= (double) sec["start"] && t < (double) sec["end"]) return sec["name"].toString();
+        return {};
+    }
+    static constexpr double pitchClearlyOff = 30.0;   // cents: a held note this far from its note is clearly off
+    /** Pitch on each sung vocal that needs it: at least one held note clearly off (30 cents or more). Notes only a
+        little off are left to the singer; the effect then tunes the held notes it finds (Natural keeps slides,
+        scoops and vibrato). Says where: "3 flat notes in Chorus 2". */
+    void addPitchWhereNeeded (const juce::var& heard)
+    {
+        juce::Array<juce::var> steps;
+        juce::StringArray where;
+        for (auto& t : *heard.getArray())
+        {
+            const auto id = t["id"].toString(), role = t["role"].toString();
+            if (role != "Lead Vocal" && role != "Backing Vocal") continue;
+            if (! fxOf (t, "pitch").isVoid() || removedByUser (id, "pitch")) continue;
+            auto* tr = trackById (id);
+            if (tr == nullptr) continue;
+            say ("Listening to the pitch of " + tr->getName());
+            auto cv = PitchEffect::check (*tr);
+            if (cv == nullptr) continue;
+            // the clearly-off notes, counted by section
+            std::map<juce::String, std::pair<int, int>> bySection;   // section -> (flat, sharp)
+            juce::StringArray order;
+            int off = 0;
+            for (auto& m : cv->moved)
+            {
+                if (std::abs (m.cents) < pitchClearlyOff) continue;
+                ++off;
+                auto sec = sectionAt (m.time);
+                if (sec.isEmpty()) sec = "at " + timeText (m.time);
+                if (! order.contains (sec)) order.add (sec);
+                auto& c = bySection[sec];
+                (m.cents > 0 ? c.first : c.second) += 1;
+            }
+            if (off == 0) continue;
+            juce::StringArray parts;
+            for (auto& sec : order)
+            {
+                const auto c = bySection[sec];
+                juce::StringArray kinds;
+                if (c.first > 0) kinds.add (juce::String (c.first) + " flat");
+                if (c.second > 0) kinds.add (juce::String (c.second) + " sharp");
+                const int n = c.first + c.second;
+                parts.add (kinds.joinIntoString (" and ") + " note" + (n == 1 ? "" : "s") + (sec.startsWith ("at ") ? " " : " in ") + sec);
+            }
+            // tuning comes first: right after clean-up (or the gain staging trim), before the compressor hears it
+            int pos = 1;
+            for (auto* kind : { "cleanup", "trim" })
+                if (auto* fx = Session::firstOfKind (*tr, kind)) { pos = juce::jmax (pos, Session::chainOf (*fx).indexOf (fx) + 2); }
+            steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "pitch" }, { "position", pos },
+                              { "settings", obj ({ { "style", 0 }, { "speed_ms", 60 }, { "amount", 0.8 }, { "tolerance_cents", 15 }, { "key", 0 }, { "scale", 0 } }) },
+                              { "reason", tr->getName() + " has held notes clearly off (" + parts.joinIntoString (", ")
+                                          + "): Pitch, set to Natural, tunes the held notes to the song's key and leaves slides, scoops and vibrato alone" } }));
+            where.add (tr->getName() + ": " + parts.joinIntoString (", "));
+        }
+        if (steps.isEmpty()) return;
+        say ("Adding pitch correction");
+        applyAll (steps);
+        summary.add ("Added Pitch (Natural) where held notes were clearly off. " + where.joinIntoString ("; ") + ".");
+    }
+    static juce::String timeText (double t)
+    {
+        const int s = (int) std::floor (t);
+        return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
     }
 
     /** The user's section level moves (raise the chorus...), switched off quietly while MIX and REFINE measure: the
