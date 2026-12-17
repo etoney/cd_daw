@@ -1127,9 +1127,9 @@ public:
         if (e.mods.isPopupMenu())
         {
             juce::PopupMenu m;
-            m.addItem (1, Session::folderCollapsed (*folder) ? "Open the folder" : "Close the folder");
-            m.addItem (3, "Show the folder's chain (bus)");
-            m.addItem (2, "Take the tracks out of their folders");
+            m.addItem (1, Session::folderCollapsed (*folder) ? "Open the bus" : "Close the bus");
+            m.addItem (3, "Show the bus's chain");
+            m.addItem (2, "Take the tracks out of their buses");
             juce::Component::SafePointer<FolderHeader> safe (this);
             m.showMenuAsync ({}, [safe] (int r)
             {
@@ -2568,7 +2568,7 @@ private:
                 m.addItem (item (410, "API Mode (Your Claude API Key)...", {}, true, ClaudeApi::on()));
                 break;
             case 4:
-                m.addItem (item (501, "Folders", {}, true, ! session.folders().isEmpty()));
+                m.addItem (item (501, "Buses", {}, true, ! session.folders().isEmpty()));
                 m.addItem (item (502, "Chain"));
                 m.addItem (item (503, "Claude's Changes"));
                 m.addItem (item (504, "Mastering Page", cmd + "E", any));

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CDMC Crucible: User Guide</title>
+<style>
+  :root{
+    --bg:#070708; --bg2:#0d0d0f; --panel:#151518; --panel2:#111113; --edge:#26262b; --edgehi:#3a3a40;
+    --text:#e6e6e8; --dim:#a3a3aa; --faint:#8a8a93; --red:#ff4a4f; --red2:#e3262b; --redglow:rgba(255,74,79,.35);
+    --amber:#f2c21b; --teal:#ff4a4f; --green:#1fb34a;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:radial-gradient(1200px 600px at 70% -10%,#1a0a0c 0%,var(--bg) 60%) fixed,var(--bg);color:var(--text);
+       font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif}
+  a{color:#ff8a8d} a:hover{color:#ffb0b2}
+  .wrap{display:flex;gap:28px;max-width:1280px;margin:0 auto;padding:0 20px 80px}
+  nav{flex:0 0 240px;position:sticky;top:0;align-self:flex-start;max-height:100vh;overflow:auto;padding:28px 0}
+  nav .lbl{font-size:11px;font-weight:700;letter-spacing:.16em;color:var(--faint);margin:0 0 10px}
+  nav a{display:block;color:var(--dim);text-decoration:none;font-size:13.5px;padding:5px 10px;border-left:2px solid transparent}
+  nav a:hover{color:var(--text);border-left-color:var(--red)}
+  main{flex:999 1 560px;min-width:0;padding-top:28px}
+  header.hero{border:1px solid var(--edge);border-radius:14px;padding:34px 34px 28px;margin-bottom:30px;
+       background:linear-gradient(180deg,#1b1b1f,#0f0f11);box-shadow:0 10px 40px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.04)}
+  .brand{display:flex;align-items:center;gap:16px}
+  .logo{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;
+        background:radial-gradient(circle at 35% 30%,#ff6a6e,#b5161b 60%,#5a0b0e);box-shadow:0 0 22px var(--redglow);
+        font:800 30px/1 Georgia,serif;color:#fff}
+  h1{margin:0;font-size:30px;letter-spacing:.32em;font-weight:600}
+  .by{font-size:11px;letter-spacing:.18em;color:var(--faint);font-weight:700;margin-top:4px}
+  .hero p{color:var(--dim);max-width:760px;margin:18px 0 0}
+  section{border-top:1px solid var(--edge);padding-top:26px;margin-top:34px}
+  h2{font-size:15px;letter-spacing:.2em;text-transform:uppercase;color:var(--red);margin:0 0 14px;font-weight:700}
+  h3{font-size:13px;letter-spacing:.16em;text-transform:uppercase;color:var(--text);margin:24px 0 8px;font-weight:700}
+  p{margin:0 0 12px} ul,ol{margin:0 0 14px;padding-left:22px} li{margin:4px 0}
+  .card{border:1px solid var(--edge);border-radius:10px;background:linear-gradient(180deg,#19191c,#111113);padding:16px 18px;margin:14px 0}
+  .tip{border:1px solid rgba(242,194,27,.45);background:rgba(242,194,27,.06);border-radius:10px;padding:12px 16px;margin:14px 0;color:#efe6c6}
+  .tip b{color:var(--amber);letter-spacing:.08em}
+  .warn{border:1px solid rgba(255,74,79,.5);background:rgba(255,74,79,.07);border-radius:10px;padding:12px 16px;margin:14px 0}
+  figure{margin:16px 0 22px}
+  figure img{width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--edgehi);box-shadow:0 8px 30px rgba(0,0,0,.55)}
+  figcaption{font-size:13px;color:var(--faint);margin-top:8px}
+  table{width:100%;border-collapse:collapse;margin:10px 0 18px;font-size:14.5px}
+  .tbl{overflow-x:auto}
+  th{text-align:left;font-size:11px;letter-spacing:.14em;color:var(--faint);font-weight:700;border-bottom:1px solid var(--edgehi);padding:8px 10px}
+  td{border-bottom:1px solid var(--edge);padding:9px 10px;vertical-align:top}
+  tr:hover td{background:rgba(255,255,255,.02)}
+  kbd{display:inline-block;min-width:24px;text-align:center;padding:2px 8px;margin:1px 2px;border-radius:6px;border:1px solid var(--edgehi);
+      background:linear-gradient(180deg,#26262b,#16161a);box-shadow:0 2px 0 #050506;font:600 12.5px/1.6 ui-monospace,Menlo,Consolas,monospace;color:var(--text);white-space:nowrap}
+  .pill{display:inline-block;padding:1px 9px;border-radius:5px;border:1px solid var(--red);background:rgba(255,74,79,.14);color:#ffe3e4;
+        font-size:12px;font-weight:700;letter-spacing:.1em}
+  .steps{counter-reset:s;list-style:none;padding:0}
+  .steps>li{counter-increment:s;position:relative;padding:12px 14px 12px 54px;margin:10px 0;border:1px solid var(--edge);border-radius:10px;background:var(--panel2)}
+  .steps>li::before{content:counter(s);position:absolute;left:14px;top:12px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;
+        background:linear-gradient(180deg,#5a1216,#2a0a0c);border:1px solid var(--red);color:#ffe3e4;font-weight:700;font-size:13px}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+  .callouts{list-style:none;padding:0;columns:2 320px;column-gap:24px}
+  .callouts li{break-inside:avoid;margin:0 0 8px;padding-left:34px;position:relative}
+  .callouts li span{position:absolute;left:0;top:1px;width:24px;height:24px;border-radius:50%;background:var(--red);color:#fff;font-weight:800;
+        font-size:12px;display:grid;place-items:center;box-shadow:0 0 10px var(--redglow)}
+  footer{margin-top:50px;color:var(--faint);font-size:13px;border-top:1px solid var(--edge);padding-top:18px}
+  @media (max-width:900px){nav{display:none}.wrap{padding:0 14px 60px}header.hero{padding:24px}h1{font-size:22px;letter-spacing:.22em}}
+  @page{size:Letter;margin:0}
+  @media print{
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    html,body{background:#0b0b0c}
+    nav{display:none}.wrap{display:block;max-width:none;padding:0 14mm 10mm}
+    main{padding-top:10mm}
+    section{margin-top:22px;padding-top:18px}
+    h2,h3{break-after:avoid}
+    figure,tr,.card,.tip,.warn,.steps>li,.callouts li{break-inside:avoid}
+    figure img{width:auto;max-width:100%;max-height:125mm}
+    .grid2 figure img{max-height:105mm}
+    a{color:#ff8a8d;text-decoration:none}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Contents">
+  <p class="lbl">CONTENTS</p>
+  <a href="#keys">Keyboard shortcuts</a>
+  <a href="#start">Getting started</a>
+  <a href="#window">The window</a>
+  <a href="#stems">Stems and tracks</a>
+  <a href="#reference">The reference song</a>
+  <a href="#sections">Song sections</a>
+  <a href="#flow">MIX, your turn, REFINE, MASTER</a>
+  <a href="#chain">The chain</a>
+  <a href="#effects">The effects</a>
+  <a href="#claude">Claude: changes, reviews, suggestions</a>
+  <a href="#api">API Mode</a>
+  <a href="#mastering">The mastering page</a>
+  <a href="#export">Exporting</a>
+  <a href="#saving">Saving, versions, undo</a>
+  <a href="#menus">The menu bar</a>
+  <a href="#trouble">Troubleshooting</a>
+</nav>
+
+<main>
+<header class="hero">
+  <div class="brand">
+    <img src="img/c.png" alt="" style="width:64px;height:auto;filter:drop-shadow(0 0 12px rgba(255,74,79,.45))">
+    <div><h1>CRUCIBLE</h1><div class="by">USER GUIDE &nbsp;·&nbsp; BY CASTLE DANGER MUSIC COMPANY</div></div>
+  </div>
+  <p>Crucible takes your stems and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p style="font-size:13px;color:var(--faint)">Written for v0.1.0 build 48. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
+</header>
+
+<section id="keys">
+  <h2>Keyboard shortcuts</h2>
+  <div class="tbl"><table>
+    <tr><th style="width:38%">KEYS</th><th>WHAT THEY DO</th></tr>
+    <tr><td colspan="2" style="color:var(--amber);font-size:11px;letter-spacing:.14em;font-weight:700">PLAYING</td></tr>
+    <tr><td><kbd>Space</kbd></td><td>Play / stop.</td></tr>
+    <tr><td><kbd>Home</kbd> or <kbd>Return</kbd></td><td>Back to the start (0:00).</td></tr>
+    <tr><td><kbd>L</kbd></td><td>Loop on / off (drag along the top of the ruler to set the loop).</td></tr>
+    <tr><td><kbd>B</kbd> (hold)</td><td>Hear BEFORE: the stems as they came in, no effects, every level at 0 dB.</td></tr>
+    <tr><td><kbd>R</kbd> (hold)</td><td>Hear the reference song from the same spot, matched in loudness. Let go to hear your mix again.</td></tr>
+    <tr><td colspan="2" style="color:var(--amber);font-size:11px;letter-spacing:.14em;font-weight:700">SONG SECTIONS</td></tr>
+    <tr><td><kbd>M</kbd></td><td>Drop a section marker at the playhead (works while it plays).</td></tr>
+    <tr><td><kbd>←</kbd> <kbd>→</kbd> (marker picked)</td><td>Nudge the marker 10 ms. With <kbd>Shift</kbd>: 1 ms. With <kbd>Option</kbd>: one beat.</td></tr>
+    <tr><td><kbd>Delete</kbd> (marker picked)</td><td>Remove the marker (the sections on either side join).</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Let go of the picked marker, or clear a highlight.</td></tr>
+    <tr><td colspan="2" style="color:var(--amber);font-size:11px;letter-spacing:.14em;font-weight:700">TRACKS AND CLIPS</td></tr>
+    <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>The picked tracks' level, 0.5 dB a press (<kbd>Shift</kbd>: 0.1 dB).</td></tr>
+    <tr><td><kbd>Option</kbd> + <kbd>←</kbd> <kbd>→</kbd></td><td>The picked tracks' pan, 5% a press (<kbd>Shift</kbd>: 1%).</td></tr>
+    <tr><td><kbd>←</kbd> <kbd>→</kbd> (clip picked)</td><td>Nudge the clip 1 ms (<kbd>Shift</kbd>: 10 ms).</td></tr>
+    <tr><td><kbd>Delete</kbd> (clip picked)</td><td>Remove the clip.</td></tr>
+    <tr><td>Drag across a track</td><td>Highlight part of it, then right-click the highlight: an effect on just that part, a song section, a note for Claude, or loop it.</td></tr>
+    <tr><td><kbd>Cmd</kbd> + drag a clip</td><td>Move the clip (to line a stem up).</td></tr>
+    <tr><td>Click, <kbd>Shift</kbd>-click, <kbd>Option</kbd>-click a track</td><td>Pick one track, a range of tracks, or add/drop one. Moving one picked track's level moves the others by as much.</td></tr>
+    <tr><td>Double-click a knob or fader</td><td>Back to its default.</td></tr>
+    <tr><td colspan="2" style="color:var(--amber);font-size:11px;letter-spacing:.14em;font-weight:700">THE SESSION</td></tr>
+    <tr><td><kbd>Cmd</kbd> <kbd>S</kbd></td><td>Save.</td></tr>
+    <tr><td><kbd>Cmd</kbd> <kbd>Z</kbd> / <kbd>Shift</kbd> <kbd>Cmd</kbd> <kbd>Z</kbd></td><td>Undo / redo (also <kbd>Cmd</kbd> <kbd>Y</kbd> to redo).</td></tr>
+    <tr><td><kbd>Cmd</kbd> <kbd>O</kbd></td><td>Open a project.</td></tr>
+    <tr><td><kbd>Cmd</kbd> <kbd>N</kbd></td><td>New project.</td></tr>
+    <tr><td><kbd>Cmd</kbd> <kbd>E</kbd></td><td>The mastering page (meters, targets and export).</td></tr>
+    <tr><td><kbd>Cmd</kbd> + scroll</td><td>Zoom in and out on the timeline. <kbd>Shift</kbd> + scroll moves along it.</td></tr>
+  </table></div>
+  <div class="tip"><b>TIP.</b> Help › Keyboard Shortcuts shows this list inside Crucible.</div>
+</section>
+
+<section id="start">
+  <h2>Getting started</h2>
+  <p>Crucible opens to the <b>Projects</b> screen. A project is a folder that holds everything for one song: the session file (<i>Song.crucible</i>), its stems (copied into <i>Audio</i>), its references and its exports (in <i>Bounces</i>).</p>
+  <figure><img src="img/projects.jpg" alt="The Projects screen listing three projects with their tracks and last export"><figcaption>The Projects screen: every project you've opened or made, newest first, with its track count and last export.</figcaption></figure>
+  <ol class="steps">
+    <li><b>NEW PROJECT.</b> Name it, choose whether to copy the stems into the project folder (recommended), then choose where the folder goes.</li>
+    <li><b>Add your stems.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
+    <li><b>Add a reference song</b>: a released song you want your mix to sound like. Drop it on the REFERENCE lane, or press <span class="pill">SUGGEST</span> for ideas.</li>
+    <li><b>Press START MIX.</b> Crucible mixes toward the reference, then it's your turn.</li>
+  </ol>
+  <h3>A project that moved</h3>
+  <p>If you move or rename a project's folder, the list shows it as <i>Not found</i>. Click it (or right-click › <b>Locate…</b>) and point at the project's new folder or its <i>.crucible</i> file. The list follows it to the new place and the project opens, its stems included. Right-click › <b>Remove from this list</b> only takes it off the list; the files stay where they are.</p>
+</section>
+
+<section id="window">
+  <h2>The window</h2>
+  <figure><img src="img/overview.jpg" alt="Crucible's main window with numbered parts"><figcaption>Crucible after MIX: the tracks in their buses, the chain of the picked track on the right.</figcaption></figure>
+  <ul class="callouts">
+    <li><span>1</span><b>The logo.</b> Click it for the Projects screen. While a song plays, the C swells and glows with the kick and bass. The update light appears under it when a newer build is out.</li>
+    <li><span>2</span><b>The header.</b> Undo and redo, the transport (back to the start, stop, play, loop), the time, time signature, tempo and key (click one to change it).</li>
+    <li><span>3</span><b>BEFORE and REF.</b> Hold to hear the stems untouched, or the reference song, from the same spot.</li>
+    <li><span>4</span><b>The CLAUDE light.</b> Lit when Claude is connected to Crucible; it also says what Claude is doing or has been asked for.</li>
+    <li><span>5</span><b>The steps.</b> MIX, YOUR TURN, REFINE and MASTER, then START, LAZY, what Crucible is doing, and SAVE.</li>
+    <li><span>6</span><b>Tracks and buses.</b> Each stem with its level, pan, mute, solo and type. BUS groups them by instrument; MASTER BUS shows the master's chain; ADD STEMS.</li>
+    <li><span>7</span><b>The ruler.</b> Time, the loop strip along the top, and the song sections along the bottom.</li>
+    <li><span>8</span><b>The side panel.</b> CHAIN (the picked track's, bus's or master's effects) and CLAUDE'S CHANGES, with the spectrum pinned underneath.</li>
+    <li><span>9</span><b>The REFERENCE lane.</b> The reference songs, SUGGEST, add and remove.</li>
+    <li><span>10</span><b>The bottom strip.</b> Loudness (3 s and so far), true peak (the mix ends at −6 dBFS), stereo correlation, the build number, the output level and the zoom.</li>
+  </ul>
+  <div class="tip"><b>IN THE MENUS.</b> Review, the report, versions, export, snap to beats and the audio settings live in the menu bar (Mix, File and Transport). With Snap to Beats on (the default), a clip you move, the loop's edges and a marker you drag land on the nearest beat.</div>
+</section>
+
+<section id="stems">
+  <h2>Stems and tracks</h2>
+  <figure><img src="img/empty.jpg" alt="An empty session saying Drop your stems here"><figcaption>An empty session: drop the stems anywhere on the window.</figcaption></figure>
+  <ul>
+    <li><b>Lossless only.</b> Stems must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A stems are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3.)</li>
+    <li><b>Each stem gets its own track</b> at 0:00. Drop one file onto an existing track to put it there, where you dropped it.</li>
+    <li><b>Track types come from the names</b> (Kick, Snare, Lead Vox, Gtr L…). Check them: click the type under a track's name, or use the WHAT'S ON IT box in the chain panel. The type tells Crucible and Claude what the track should sound like, and sets its colour.</li>
+    <li><b>DI tracks are muted</b> (a bass or guitar DI next to its amp track): they're for re-amping, not the mix.</li>
+    <li><b>BUS</b> groups the tracks into buses by instrument: drums, bass, rhythm guitars, lead guitars, keys, lead vocals, backing vocals. A bus has its own level, mute and solo, and opens and closes with its arrow (or a double-click). Click BUS again to take the tracks back out.</li>
+    <li><b>Each bus has its own chain.</b> Click a bus (anywhere but its arrow) to see it in the side panel: the bus's tracks are summed through it, then the bus's level. Its header says <i>+ BUS</i> when the chain has effects. Add effects to it like any chain. MIX starts the buses for you (see below).</li>
+    <li><b>MASTER BUS</b> shows the master's chain: every track and bus summed.</li>
+  </ul>
+  <h3>Lead-in and tail</h3>
+  <p>File › <b>Song Settings</b> sets the silence before and after the song. The <b>lead-in</b> moves every stem later together, so nothing goes out of sync; the sections, markers, notes and effects on part of a track move with them. The <b>tail</b> is silence after the last note, so the last chord, reverb and echoes fade away. The mix, the masters and the mixed stems all include both. If the stems start right at 0:00, MIX adds a 0.5 s lead-in by itself, and it always adds a 2 s tail.</p>
+  <h3>Tempo and key</h3>
+  <p>Crucible reads the tempo and key from the stems in the background. Click the TEMPO, KEY or TIME SIG box in the header to set them yourself.</p>
+  <figure><img src="img/header.jpg" alt="The header with time, time signature, tempo and key"><figcaption>The header: the time with its bar and beat, the time signature, tempo and key.</figcaption></figure>
+</section>
+
+<section id="reference">
+  <h2>The reference song</h2>
+  <p>MIX aims at the reference: its tone, its balance, how dense and how wide it is. Pick a released song in the same genre, with a similar tempo, line-up and sound, that you think sounds great.</p>
+  <ul>
+    <li><b>Add it</b> by dropping the file on the REFERENCE lane (it lights up and says <i>Drop to add as a reference</i>), or with <span class="pill">+</span>. Any format, MP3 included. You can keep several and switch between them in the lane's list; <span class="pill">X</span> removes one.</li>
+    <li><b>Hold REF</b> (or <kbd>R</kbd>) to hear it in place of your mix, from the same spot and matched in loudness, so you compare the sound, not the volume.</li>
+    <li><b>SUGGEST</b> asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with a similar tempo, line-up and sound, each with why it fits. They appear in CLAUDE'S CHANGES. Crucible can't download songs: drop your own copy of the one you like on the lane.</li>
+  </ul>
+  <figure><img src="img/suggestions.jpg" style="max-width:420px" alt="Reference suggestions in Claude's Changes"><figcaption>Reference suggestions, each with what matches.</figcaption></figure>
+</section>
+
+<section id="sections">
+  <h2>Song sections</h2>
+  <p>Sections (Intro, Verse, Chorus…) let you and Claude talk about parts of the song: a louder chorus, more delay on the solo, a quieter bridge.</p>
+  <ol class="steps">
+    <li><b>Drop markers.</b> Play the song and press <kbd>M</kbd> where each section starts. A red marker appears at the playhead.</li>
+    <li><b>Fine-tune them.</b> Click a marker to pick it (it turns bright and shows its time), then nudge it with <kbd>←</kbd> <kbd>→</kbd> (10 ms; <kbd>Shift</kbd> 1 ms; <kbd>Option</kbd> a beat), or drag it. <kbd>Delete</kbd> removes it.</li>
+    <li><b>Name each section.</b> Click between two markers in the strip under the ruler and pick its name: Intro, Verse, Pre-Chorus, Chorus, Bridge, Solo, Breakdown, Outro, or another name. A second chorus becomes <i>Chorus 2</i> by itself.</li>
+    <li><b>Give directions.</b> Click a named section for its menu: <b>Level</b> (the whole mix ±1, 2 or 3 dB there), <b>Special instructions for Claude</b>, Rename, Loop it, a note for Claude, or Remove.</li>
+  </ol>
+  <figure><img src="img/markers.jpg" alt="The ruler with named sections and a picked marker showing its time"><figcaption>Named sections along the bottom of the ruler; the picked marker shows its exact time.</figcaption></figure>
+  <div class="tip"><b>HOW LEVEL MOVES WORK.</b> A section's level change is a trim on the master that works only in that section. REFINE sets your level moves aside while it measures, so a louder chorus doesn't throw off the balance, and the mixed stems you export carry them.</div>
+  <h3>Notes for Claude</h3>
+  <p>Drag across a track (or use a section's menu) and choose <b>Add a note for Claude</b>: "too harsh here", "vocal gets lost", "more delay on the lead". Notes show as amber flags in the ruler; Claude reads them and works on that part.</p>
+</section>
+
+<section id="flow">
+  <h2>MIX, your turn, REFINE, MASTER</h2>
+  <figure><img src="img/stagebar.jpg" alt="The steps bar with MIX, YOUR TURN, REFINE, MASTER, START and LAZY"><figcaption>The steps: click one to go there, then START. Nothing runs until you press START.</figcaption></figure>
+  <div class="grid2">
+    <div class="card"><h3 style="margin-top:0">1 · MIX</h3><p>Mutes DI tracks, adds the lead-in and tail, moves any stem that came out a little late or early back in time with the drums, cleans up the bleed between parts, lines up the drum mics, sets every stem's level (gain staging), builds each track's chain for its type and each bus's chain, then works in passes (balance, tone, dynamics, pans) toward the reference until it stops getting closer. It ends with the mix's true peak at −6 dBFS, room for mastering. No approvals: it just runs.</p></div>
+    <div class="card"><h3 style="margin-top:0">2 · Your turn</h3><p>Change anything: levels, pans, effects, sections, notes. Listen against REF and BEFORE. Ask Claude to review it if you like.</p></div>
+    <div class="card"><h3 style="margin-top:0">3 · REFINE</h3><p>Keeps every change you made exactly as you left it and fits the rest of the mix around them. When it's done, a copy of the refined mix (no mastering, true peak −6 dBFS) goes in the exports folder and the folder opens.</p></div>
+    <div class="card"><h3 style="margin-top:0">4 · MASTER</h3><p>Opens the mastering page and climbs to your main target in 2 to 4 gentle stages. When it's done the master is exported, its folder opens, and Claude is asked to review it.</p></div>
+  </div>
+  <h3>How MIX balances the song</h3>
+  <ul>
+    <li><b>Each kind of track where it sits in a mix</b>, judged by how loud it is while it plays (not the silence around it).</li>
+    <li><b>The kit held together:</b> hi-hat, cymbals and toms under the snare, judged by their hits too.</li>
+    <li><b>FX tucked in:</b> each FX track (risers, hits, noises) sits 10 dB under the lead vocal while it plays, and even its loudest moment stays at least 3 dB under the lead.</li>
+    <li><b>The vocals like the kit:</b> the lead on top; its doubles about 7 dB under it; each backing or harmony vocal at least 6 dB under the lead, and all of them together at least 3 dB under.</li>
+    <li><b>Lead lines and harmonies by ear, not by name:</b> a verse vocal and a chorus vocal each sit where a lead does. A vocal typed "Lead" that mostly sings under another lead line is heard as a harmony and tucked under like a backing vocal, its doubles with it.</li>
+    <li><b>Doubles panned apart</b> (two takes of the same part), the low end centred, drums from the drummer's seat.</li>
+  </ul>
+  <h3>Clean-up and sync</h3>
+  <ul>
+    <li><b>Clean-up</b> finds the stretches where a tom, vocal or bass track has nothing of its own, only bleed, hum or headphone spill, and silences them with short fades. Breaths are lowered, not cut. Overheads, room mics and cymbals keep their bleed (it's their job), and guitars have Dead Air. It's a Clean-up effect first in the track's chain: the silenced parts show darker on the clip, and you can switch it off or remove it like any effect. Nothing is deleted.</li>
+    <li><b>Sync</b> checks each bass, guitar, keys and percussion stem against the kick and snare. A whole stem that came out a little late or early (up to 50 ms, the same all through the song) is moved back in time; a player's feel is left alone. Each move is in CLAUDE'S CHANGES.</li>
+  </ul>
+  <h3>The buses MIX builds</h3>
+  <ul>
+    <li><b>Drums:</b> Dominatrix glue at half mix (parallel compression), so the kit hits as one.</li>
+    <li><b>Rhythm guitars:</b> light glue and a little low-mid mud out of the sum.</li>
+    <li><b>Lead vocals:</b> one shared reverb and echo for all of them (the vocal tracks have none of their own).</li>
+    <li><b>Backing vocals:</b> glue, a de-esser, and a little more reverb than the lead, to set them back.</li>
+  </ul>
+  <h3>The working window and STOP</h3>
+  <p>While Crucible works, the working window shows what it's doing. <span class="pill">STOP</span> stops at once: what's done stays (undo takes it back). Stopped during MIX's passes, the mix counts as mixed: make your changes, then REFINE carries on.</p>
+  <figure><img src="img/working.jpg" style="max-width:420px" alt="The working window while mixing, with a STOP button"><figcaption>The working window.</figcaption></figure>
+  <h3>Lazy Mode</h3>
+  <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes. The session remembers it.</p>
+  <h3>The report</h3>
+  <p>Mix › <b>Report</b> shows what Crucible did and why, step by step: what it found, what it changed, how close it got to the reference.</p>
+</section>
+
+<section id="chain">
+  <h2>The chain</h2>
+  <p>Each track has its own chain of effects, in order, before its level and pan. The CHAIN tab shows the picked track's chain, a bus's (click the bus), or the master's (MASTER BUS).</p>
+  <div class="grid2">
+    <figure><img src="img/chain_vocal.jpg" alt="The chain panel for a lead vocal with the EQ and Flatliner open"><figcaption>A lead vocal: the EQ open with its curve and band buttons, Flatliner open with its line, the rest folded.</figcaption></figure>
+    <figure><img src="img/chain_guitar.jpg" alt="The chain panel for a lead guitar with Dead Air and the delay open"><figcaption>A lead guitar: Dead Air's view of the noise, and the delay's echoes.</figcaption></figure>
+  </div>
+  <ul>
+    <li><b>Folded cards</b> are one line with a live reading: how much a compressor or limiter is turning down (a red bar and the dB), Flatliner's fader, Dead Air's state (PLAYING, LETTING GO, DEAD AIR), the reverb's space and tail, the delay's mode and timing. The lamp shows it's on.</li>
+    <li><b>Click a card's header</b> to open it: a picture of what it's doing, ring knobs for its settings and buttons for its choices. Drag a knob up or down; double-click for its default.</li>
+    <li><b>Open cards</b> have ON, ↑ ↓ (earlier or later in the chain) and X (remove).</li>
+    <li><b>Under each card</b>, the level coming out of it.</li>
+    <li><b>+ ADD EFFECT</b> adds one at the end of the chain; it opens, ready to set.</li>
+    <li><b>The EQ</b> shows its curve; the band buttons (HP, LO, M1–M4, HI) pick which band's knobs you're setting.</li>
+    <li><b>The spectrum</b> under the chain shows what you hear, live: bars green, then yellow, then red as they get loud, each with a peak cap.</li>
+  </ul>
+  <h3>Effects on part of a track</h3>
+  <p>Drag across a track to highlight a part, right-click the highlight, and choose <b>Effect on just this part</b>: a reverb on one word, a delay throw on the last line, a level change in the choruses. A reverb's or echo's tail rings on after the part. The highlight stays after you add it, the card shows <i>ONLY 1:12–1:15</i>, and an amber tag along the bottom of the track marks the part with the effect's name (or the level change, like LEVEL +3.0 DB). Several on one track stack upward; a switched-off one shows faded.</p>
+</section>
+
+<section id="effects">
+  <h2>The effects</h2>
+  <div class="tbl"><table>
+    <tr><th style="width:30%">EFFECT</th><th>WHAT IT DOES</th></tr>
+    <tr><td>Input Trim</td><td>The level going into the chain (MIX's gain staging).</td></tr>
+    <tr><td>EQ</td><td>High-pass and low-pass, low and high shelves, four bands.</td></tr>
+    <tr><td>Dynamic EQ</td><td>Bands that dip only when they jump out, or (keyed to the vocal) make room for it while it sings.</td></tr>
+    <tr><td>Compressor</td><td>Evens out the level; MIX sets it per track type.</td></tr>
+    <tr><td>Multiband Compressor</td><td>Compression in low, mid and high bands.</td></tr>
+    <tr><td><b>Flatliner</b> (leveler)</td><td>Rides the level phrase by phrase like a hand on the fader, smoother than a compressor. SECTIONS on keeps a louder chorus louder. MIX puts it on the lead vocal, backing vocals and lead guitar.</td></tr>
+    <tr><td><b>Dead Air</b> (guitar gate)</td><td>Untouched while the guitar plays; shuts the amp's hum, hiss and buzz between notes; clamps fast on palm mutes and lets ringing notes fade. It reads the whole take first and learns the noise from its quietest stretch. RELEASE: natural to tight. HEAR REMOVED plays only what it takes out.</td></tr>
+    <tr><td>Gate, Noise Removal</td><td>A plain gate; hiss and hum removal.</td></tr>
+    <tr><td><b>Clean-up</b></td><td>Silences the stretches of bleed and noise between parts (short fades), lowers breaths. BREATHS: how far breaths go down. FADE IN and FADE OUT. MIX puts it on toms, vocals and bass.</td></tr>
+    <tr><td>De-esser, Resonance Suppressor</td><td>Tames harsh S sounds; tames ringing frequencies.</td></tr>
+    <tr><td>Transient Shaper</td><td>More or less attack (snap) and sustain.</td></tr>
+    <tr><td>Ducker</td><td>Dips the bass on each kick hit (keyed to the kick track).</td></tr>
+    <tr><td>Saturation</td><td>Warmth and grit.</td></tr>
+    <tr><td><b>Cutthroat</b> (clipper)</td><td>Shaves peaks: Master or Aggressive, Hard or Soft, with Color. Never used on sustained parts (guitars, bass, keys, vocals).</td></tr>
+    <tr><td><b>Dominatrix</b> (glue)</td><td>Bus glue compression with saturation types (Tape, Tube, Iron, Console, Whip), Analog and a ceiling.</td></tr>
+    <tr><td>Limiter</td><td>A look-ahead limiter that holds the peaks.</td></tr>
+    <tr><td><b>Reverb</b> (Afterlife)</td><td>Eight spaces: Chamber, Crypt, Catacomb, Cathedral, Cistern, Iron Plate, Mausoleum, The Void.</td></tr>
+    <tr><td><b>Delay</b> (Afterlife)</td><td>Clean, Analog, Tape or Ping-pong, free or synced to the tempo, with feedback, tone and drive.</td></tr>
+    <tr><td>Chorus, Flanger, Phaser</td><td>Movement and colour.</td></tr>
+    <tr><td>Stereo Width, Phase</td><td>Wider or narrower; flip a track's polarity.</td></tr>
+  </table></div>
+</section>
+
+<section id="claude">
+  <h2>Claude: changes, reviews, suggestions</h2>
+  <p>Claude works with Crucible through Crucible's own Overlord, installed with it. In the Claude desktop app, with Overlord connected, the CLAUDE light in the header is lit and Claude can see the session, listen through Crucible, and press the same buttons you do.</p>
+  <ul>
+    <li><b>CLAUDE'S CHANGES</b> lists every change Claude (or MIX) made, newest first, each with its reason. There's nothing to approve: change anything you like on the tracks afterwards. The count on the tab stays after a run.</li>
+    <li><b>Reviews.</b> When MASTER finishes, Claude is asked to review the master against the reference. Mix › <b>Ask Claude for a Review</b> asks for one any time. The review appears at the top of CLAUDE'S CHANGES: a summary, then what's good, what's an issue and what to try.</li>
+    <li><b>Without API Mode</b>, the request is copied for you: paste it into Claude (for example <i>"In Crucible, review the master."</i>).</li>
+  </ul>
+  <figure><img src="img/review.jpg" style="max-width:420px" alt="Claude's review at the top of Claude's Changes"><figcaption>A review in CLAUDE'S CHANGES.</figcaption></figure>
+</section>
+
+<section id="api">
+  <h2>API Mode</h2>
+  <p>With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, the reviews you ask for and SUGGEST answer right inside Crucible, no pasting. While Claude works, the CLAUDE light says <i>CLAUDE IS WORKING</i>.</p>
+  <ol class="steps">
+    <li>Mix › <b>API Mode (Your Claude API Key)…</b></li>
+    <li>Paste your API key and pick the model: Claude Opus 5.5 (best, the default), Sonnet 5.5, or Haiku 5.5 (quickest).</li>
+    <li>Save. Leave the key blank to turn API Mode off.</li>
+  </ol>
+  <div class="warn">Use is billed to your API account by Anthropic, separately from a Claude subscription. The key is kept in Crucible's settings on this computer.</div>
+</section>
+
+<section id="mastering">
+  <h2>The mastering page</h2>
+  <figure><img src="img/mastering.jpg" alt="The mastering page with meters, loudness over the song, tone against the reference, the master chain, targets and export"><figcaption>The mastering page (<kbd>Cmd</kbd> <kbd>E</kbd>).</figcaption></figure>
+  <ul>
+    <li><b>Meters</b>: integrated, short-term and momentary loudness (LUFS), true peak, loudness range, peak-to-loudness, how much the limiter and clipper take, correlation and width.</li>
+    <li><b>Loudness over the song</b> against the target, and the <b>tone against the reference</b> band by band.</li>
+    <li><b>The master chain</b>, editable, with each stage marked STAGE 1, 2…</li>
+    <li><b>Targets</b>: Loud rock (−9 LUFS, −1 dBTP), Spotify, YouTube, Apple Music, Amazon Music, Tidal, Deezer, CD, and your own (+ CUSTOM). Tick the ones to export; one is MAIN, the one MASTER aims at.</li>
+  </ul>
+  <h3>Mastering in stages</h3>
+  <p>MASTER climbs from the mix's loudness to the target in 2 to 4 stages, each a small chain: a dynamic EQ holding what jumped out at the stage before, a tone nudge toward the reference, Dominatrix glue, Cutthroat and a limiter. No limiter takes more than 3 dB (the last one 4), no clipper more than 2, so nothing works hard. If the mix can't get to the target cleanly, MASTER stops short and the report says which tracks need more control first.</p>
+  <div class="tip"><b>BIG SESSIONS.</b> MASTER renders the mix once, then works on that, so a 40-track song masters as quickly as a small one. The master you get is still a full render of every stem.</div>
+</section>
+
+<section id="export">
+  <h2>Exporting</h2>
+  <p>On the mastering page's EXPORT panel (File › Export, or <kbd>Cmd</kbd> <kbd>E</kbd>):</p>
+  <ul>
+    <li><b>MIXED STEMS</b>: each track with its chain and level, without mastering, carrying your section level moves.</li>
+    <li><b>MIX</b>: the whole mix without mastering, true peak at −6 dBFS, ready for another mastering engineer.</li>
+    <li><b>MASTERS</b>: one master per ticked target, the target in its file name, at its loudness, peak, bit depth and sample rate.</li>
+  </ul>
+  <p>Exports go to the project's <i>Bounces</i> folder (CHANGE… picks another; SHOW opens it). File › Show the Exports Folder opens it any time. REFINE and MASTER open the folder themselves when they're done.</p>
+</section>
+
+<section id="saving">
+  <h2>Saving, versions, undo</h2>
+  <ul>
+    <li><span class="pill">SAVE</span> (or <kbd>Cmd</kbd> <kbd>S</kbd>) saves the project. The bottom strip says <i>unsaved changes</i> until you do.</li>
+    <li>Mix › <b>Mix Versions</b> saves the mix as a version, so you can switch between versions to compare them.</li>
+    <li><b>Undo and redo</b> cover your changes and Claude's, bus levels included.</li>
+  </ul>
+</section>
+
+<section id="menus">
+  <h2>The menu bar</h2>
+  <p>On the Mac, Crucible's menus are in the menu bar at the top of the screen; on Windows, along the top of the window.</p>
+  <div class="tbl"><table>
+    <tr><th style="width:18%">MENU</th><th>WHAT'S IN IT</th></tr>
+    <tr><td>File</td><td>New Project, Open, Projects, Save, Save As, Add Stems, Add a Reference Song, Song Settings (Lead-in and Tail), Export, Show the Exports Folder.</td></tr>
+    <tr><td>Edit</td><td>Undo, Redo, Drop a Section Marker, Remove the Picked Marker.</td></tr>
+    <tr><td>Transport</td><td>Play/Stop, Back to the Start, Loop, Snap to Beats, Audio Settings.</td></tr>
+    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions, API Mode.</td></tr>
+    <tr><td>View</td><td>Buses, Chain, Claude's Changes, Mastering Page, Zoom In, Zoom Out.</td></tr>
+    <tr><td>Help</td><td>Keyboard Shortcuts, Report a Bug, Crucible on castledangermusic.com, About Crucible.</td></tr>
+  </table></div>
+</section>
+
+<section id="trouble">
+  <h2>Troubleshooting</h2>
+  <div class="tbl"><table>
+    <tr><th style="width:36%">IF…</th><th>TRY THIS</th></tr>
+    <tr><td>The window won't respond to clicks or keys</td><td>A message box may be open behind the window, on another display or in another desktop space. Press <kbd>Esc</kbd> or <kbd>Return</kbd>, or look for it with <kbd>Cmd</kbd> <kbd>Tab</kbd>.</td></tr>
+    <tr><td>Stems won't drop in (a "no" sign), or the Add Stems window says "No items match your search"</td><td>The stems are still inside a .zip. Right-click it, choose Extract All…, then drop the extracted folder.</td></tr>
+    <tr><td>Stems won't add</td><td>Only lossless stems (WAV, AIFF, FLAC, CAF) are taken. Convert MP3s, or use the original lossless files.</td></tr>
+    <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
+    <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
+    <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>
+    <tr><td>No sound</td><td>Transport › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>
+  </table></div>
+  <p>Found a bug? Help › <b>Report a Bug</b> opens the bug tracker on castledangermusic.com.</p>
+</section>
+
+<footer>CDMC Crucible · Castle Danger Music Company · <a href="https://castledangermusic.com/project/crucible/">castledangermusic.com</a> · Let's Make Music</footer>
+</main>
+</div>
+</body>
+</html>

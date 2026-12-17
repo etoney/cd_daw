@@ -80,6 +80,7 @@ jobs:
           bash installer/mac/test-install.sh "out/CDMC_Crucible-macOS.pkg"
           D="CDMC_Crucible-v$ver-b${{ github.run_number }}-macOS"
           mkdir -p "/tmp/z/$D" && cp out/CDMC_Crucible-macOS.pkg "/tmp/z/$D/Install CDMC Crucible.pkg"
+          cp "docs/CDMC Crucible User Guide.pdf" "/tmp/z/$D/"   # the user guide rides along
           (cd /tmp/z && ditto -c -k --sequesterRsrc --keepParent "$D" "$GITHUB_WORKSPACE/out/$D.zip")
           rm "out/CDMC_Crucible-macOS.pkg"
       - name: Collect (Windows)
@@ -127,6 +128,7 @@ jobs:
           $D = "CDMC_Crucible-v$ver-b${{ github.run_number }}-Windows"
           New-Item -ItemType Directory -Force "z\$D" | Out-Null
           Copy-Item build-win\CDMC_Crucible-Windows.exe "z\$D\Install CDMC Crucible.exe"
+          Copy-Item "docs\CDMC Crucible User Guide.pdf" "z\$D\"
           Push-Location z; 7z a -tzip -mx=9 "..\out\$D.zip" $D | Out-Null; Pop-Location
       - uses: actions/upload-artifact@v4
         if: always()
@@ -158,7 +160,7 @@ jobs:
           ls -la art
           {
             echo "CDMC Crucible $ver (build ${{ github.run_number }}): Castle Danger Music Company's self-contained stem processing tool, built so Claude can mix in it."
-            echo; echo "Installers: CDMC_Crucible-...-macOS.zip (a .pkg; universal, notarized) and CDMC_Crucible-...-Windows.zip (a setup .exe)."
+            echo; echo "Installers: CDMC_Crucible-...-macOS.zip (a .pkg; universal, notarized) and CDMC_Crucible-...-Windows.zip (a setup .exe), each with the user guide (PDF)."
             echo "The CDMC Crucible-*.zip files are the bare app, without an installer."
             echo; echo "Free software under the GPLv3; this repository is its source."
           } > notes.md
