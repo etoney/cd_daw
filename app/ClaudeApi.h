@@ -13,7 +13,11 @@ struct ClaudeApi
 
     /** The key, kept in Crucible's settings on this computer (blank: API Mode off). */
     static juce::String key()   { return Targets::openSettings()->getValue ("claudeApiKey"); }
-    static bool on()            { return key().isNotEmpty(); }
+    /** API Mode is on when there's a key and the mode is API (the Mix menu switches between API and Desktop;
+        the key stays either way). */
+    static bool hasKey()        { return key().isNotEmpty(); }
+    static bool on()            { return hasKey() && Targets::openSettings()->getBoolValue ("claudeApiMode", true); }
+    static void setMode (bool api) { auto s = Targets::openSettings(); s->setValue ("claudeApiMode", api); s->saveIfNeeded(); }
     static void setKey (const juce::String& k)
     {
         auto s = Targets::openSettings();

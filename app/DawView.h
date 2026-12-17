@@ -2486,7 +2486,8 @@ private:
         auto* w = new juce::AlertWindow ("API Mode",
             "With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, REVIEW and SUGGEST answer "
             "right here, no pasting. Use is billed to your API account by Anthropic. The key is kept in Crucible's settings on this "
-            "computer. Leave it blank to turn API Mode off (requests are copied to paste into the Claude app instead).",
+            "computer. Mix > Claude switches between API Mode and Desktop Mode (requests copied to paste into the Claude app) "
+            "without clearing the key.",
             juce::MessageBoxIconType::NoIcon, this);
         w->addTextEditor ("key", ClaudeApi::key(), "API key", true);
         juce::StringArray names; for (auto* n : ClaudeApi::modelNames) names.add (n);
@@ -2499,7 +2500,9 @@ private:
         w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
         {
             if (safe == nullptr || r != 1) return;
+            const bool hadKey = ClaudeApi::hasKey();
             ClaudeApi::setKey (w->getTextEditorContents ("key"));
+            if (! hadKey && ClaudeApi::hasKey()) ClaudeApi::setMode (true);   // a key just added: API Mode
             if (auto* cb = w->getComboBoxComponent ("model")) ClaudeApi::setModel (ClaudeApi::models[juce::jlimit (0, 2, cb->getSelectedItemIndex())]);
             safe->showActivity (ClaudeApi::on() ? "API Mode on" : "API Mode off", true);
             safe->repaint();
@@ -2566,7 +2569,14 @@ private:
                 m.addItem (item (408, "What Crucible Did (Report)"));
                 m.addItem (item (409, "Mix Versions..."));
                 m.addSeparator();
-                m.addItem (item (410, "API Mode (Your Claude API Key)...", {}, true, ClaudeApi::on()));
+                {   // which way Claude is asked: the Claude app (Desktop Mode) or your own API key (API Mode); the key stays either way
+                    juce::PopupMenu mode;
+                    mode.addItem (item (411, "Desktop Mode (the Claude App)", {}, true, ! ClaudeApi::on()));
+                    mode.addItem (item (412, ClaudeApi::hasKey() ? juce::String ("API Mode (Your API Key)") : juce::String ("API Mode (Add a Key First)"), {}, ClaudeApi::hasKey(), ClaudeApi::on()));
+                    mode.addSeparator();
+                    mode.addItem (item (410, "API Key and Model..."));
+                    m.addSubMenu (ClaudeApi::on() ? "Claude: API Mode" : "Claude: Desktop Mode", mode);
+                }
                 break;
             case 4:
                 m.addItem (item (501, "Buses", {}, true, ! session.folders().isEmpty()));
@@ -2594,7 +2604,7 @@ private:
     /** While MIX, REFINE, MASTER or an export works, the session is its own: only looking, and STOP. */
     static bool menuAllowedWhileWorking (int id)
     {
-        static const std::set<int> ok { 108, 109, 304, 404, 406, 407, 408, 410, 502, 503, 504, 505, 506, 601, 602, 603, 604 };
+        static const std::set<int> ok { 108, 109, 304, 404, 406, 407, 408, 410, 411, 412, 502, 503, 504, 505, 506, 601, 602, 603, 604 };
         return ok.count (id) > 0;
     }
     bool workingNote()
@@ -2640,6 +2650,8 @@ private:
                 break;
             case 409: showVersions(); break;
             case 410: apiSettings(); break;
+            case 411: ClaudeApi::setMode (false); showActivity ("Desktop Mode: requests go to the Claude app", true); break;
+            case 412: ClaudeApi::setMode (true); showActivity ("API Mode: Crucible asks Claude itself", true); break;
             case 501: toggleFolders(); break;
             case 502: side.show (false); break;
             case 503: side.show (true); break;

@@ -1369,6 +1369,21 @@ int main (int argc, char** argv)
     }
 
     // the code check's fixes (build 52)
+    if (only.isEmpty() || only == "fixes" || only == "apimode")
+    {   // API Mode and Desktop Mode: switched without losing the key
+        const auto keptKey = cdd::ClaudeApi::key();
+        cdd::ClaudeApi::setKey ("");
+        check (! cdd::ClaudeApi::on() && ! cdd::ClaudeApi::hasKey(), "api: no key, Desktop Mode");
+        cdd::ClaudeApi::setMode (true);
+        check (! cdd::ClaudeApi::on(), "api: API Mode needs a key");
+        cdd::ClaudeApi::setKey ("sk-test-123");
+        check (cdd::ClaudeApi::on(), "api: a key in API Mode: on");
+        cdd::ClaudeApi::setMode (false);
+        check (! cdd::ClaudeApi::on() && cdd::ClaudeApi::key() == "sk-test-123", "api: Desktop Mode, and the key is still there");
+        cdd::ClaudeApi::setMode (true);
+        check (cdd::ClaudeApi::on(), "api: back to API Mode without typing the key again");
+        cdd::ClaudeApi::setKey (keptKey); cdd::ClaudeApi::setMode (true);
+    }
     if (only.isEmpty() || only == "fixes")
     {
         auto enginePtr = cdd::makeEngine ("DawTests");
