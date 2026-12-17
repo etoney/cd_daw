@@ -1132,7 +1132,13 @@ private:
             steps.add (obj ({ { "command", "set-track" }, { "track", t["id"] }, { "pan", std::round (v * 100.0) / 100.0 },
                               { "reason", t["name"].toString() + ": " + why } }));
         };
-        auto free = [&] (const juce::var& t) { return ! panLocked (t["id"].toString()) && std::abs ((double) t["pan"]) <= 0.05; };
+        // free to pan: centred, or a guitar still where the old rule put its double (45%: it now goes hard left and right)
+        auto free = [&] (const juce::var& t)
+        {
+            if (panLocked (t["id"].toString())) return false;
+            const double p = std::abs ((double) t["pan"]);
+            return p <= 0.05 || (t["role"].toString().contains ("Guitar") && std::abs (p - 0.45) < 0.006);
+        };
         auto lower = [] (const juce::var& t) { return " " + t["name"].toString().toLowerCase().replaceCharacters ("_-.()[]", "       ") + " "; };
         auto has = [&] (const juce::var& t, std::initializer_list<const char*> words) { auto n = lower (t); for (auto* w : words) if (n.contains (w)) return true; return false; };
         juce::Array<juce::var> toms, ohs, rooms, family[3];   // family: rhythm/acoustic guitars, lead guitars, backing vocals
@@ -1150,10 +1156,13 @@ private:
                 std::sort (doubles.begin(), doubles.end(), [] (const juce::var& x, const juce::var& y) { return x["name"].toString() < y["name"].toString(); });
                 const auto role = doubles[0]["role"].toString();
                 const double amt = role == "Lead Vocal" ? 0.3 : role.contains ("Guitar") ? 0.9 : role == "Backing Vocal" ? 0.6 : 0.5;
+                const bool guitar = role.contains ("Guitar");
                 const juce::String why = "a double of " + (original.isVoid() ? base : original["name"].toString()) + ": the doubles either side, the original in the middle";
                 if (doubles.size() == 1 && ! original.isVoid())
-                {   // one double: the two parts split, a little
-                    pan (original, -amt * 0.5, why); pan (doubles[0], amt * 0.5, why);
+                {   // one double: a guitar and its double go hard left and right (the wall of guitars); others split a little
+                    const double v = guitar ? amt : amt * 0.5;
+                    pan (original, -v, guitar ? "a double-tracked guitar: the take and its double hard left and right (90%), so the part sounds wide" : why);
+                    pan (doubles[0], v, guitar ? "a double-tracked guitar: the take and its double hard left and right (90%), so the part sounds wide" : why);
                     handled.add (original["id"].toString());
                 }
                 else
@@ -1202,7 +1211,7 @@ private:
                 pan ((*pair)[1], amt, "the overheads (or room mics) spread wide, right second (drummer's view)");
             }
         // guitars and backing vocals: listen for doubles
-        const double amounts[3][3] { { 0.9, 0.6, 0.4 }, { 0.5, 0.3, 0.2 }, { 0.5, 0.3, 0.2 } };
+        const double amounts[3][3] { { 0.9, 0.7, 0.5 }, { 0.5, 0.3, 0.2 }, { 0.5, 0.3, 0.2 } };   // the first guitar double hard left and right (90%: a little of each in the other side)
         const char* what[3] { "guitar", "lead guitar", "backing vocal" };
         int doubles = 0;
         for (int f = 0; f < 3; ++f)
@@ -2031,6 +2040,24 @@ private:
         else if (auto* dyn = stageFx (k, "dynamic-eq")) dyn->setOnQuietly (false);
         // 2. a nudge of tone toward the reference
         if (k > 1) toneEq (k, in, 0.5, 1.5);
+        // 2b. width toward the reference (stage 1 only): the sides above 2 kHz up or down, at most 2 dB; under 120 Hz stays mono
+        if (k == 1)
+        {
+            const double diff = refM.sideToMidDb - in.sideToMidDb;   // more than 0: the mix is narrower than the reference
+            if (std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0)
+            {
+                const double db = std::round (juce::jlimit (-2.0, 2.0, 0.5 * diff) * 10.0) / 10.0;
+                auto settings = obj ({ { "side_cut_hz", 120 }, { "side_high_hz", 2000 }, { "side_high_db", db }, { "side_mid_db", 0.0 }, { "side_db", 0.0 },
+                                       { "mid_low_db", 0.0 }, { "mid_mid_db", 0.0 }, { "mid_high_db", 0.0 } });
+                const juce::String why = "The mix is " + juce::String (std::abs (diff), 1) + " dB " + (diff > 0 ? "narrower" : "wider") + " than the reference: "
+                                         "a Mid/Side EQ " + (db > 0 ? "lifts" : "lowers") + " the sides above 2 kHz by " + juce::String (std::abs (db), 1)
+                                         + " dB (the low end stays mono). Panning does more for a narrow arrangement than this can";
+                if (auto* ms = stageFx (k, "ms-eq")) setMastering (ms, settings, why);
+                else addToStage (k, "ms-eq", settings, why);
+                res.controlled = res.controlled.isEmpty() ? juce::String ("width") : res.controlled + ", width";
+            }
+            else if (auto* ms = stageFx (k, "ms-eq")) ms->setOnQuietly (false);
+        }
         // 3. Dominatrix: gentle glue, a touch of tape early on
         {
             const double disc = std::round ((0.15 + 0.05 * (k - 1)) * 100.0) / 100.0, sat = k == 1 ? 0.1 : k == 2 ? 0.05 : 0.0;

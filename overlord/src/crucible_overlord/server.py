@@ -49,7 +49,7 @@ call; give every change a "reason", it shows in the DAW's CLAUDE'S CHANGES panel
 where the user sees each one with its reason): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
 gate, saturation, reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus, flanger, phaser, dynamic EQ, ducker,
-de-esser, resonance suppressor, transient shaper, multiband compressor, phase, stereo
+de-esser, resonance suppressor, transient shaper, multiband compressor, Mid/Side EQ (ms-eq: separate EQ for the centre and the sides; side_cut_hz keeps the low end mono), phase, stereo
 width, leveler (Flatliner: rides the level phrase by phrase; SECTIONS keeps a louder chorus louder), dead air (the guitar gate: untouched while playing, shuts the amp noise between notes; it reads the take first and learns the noise from its quiet stretches), noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
 high/low-pass, low/high shelves and four mid bands. The master has its own chain
 (track "master" in daw_edit: glue compression, width with mono_below_hz for the low end);
@@ -84,7 +84,7 @@ loudness range, clippers on the drums and the mix bring the peaks in, so masteri
 makes their own changes; REFINE keeps those exactly as they are and fits the rest of the
 mix around them; MASTER masters in 2 to 4 stages (each a small chain: dynamic EQ for what jumped out at the
 stage before, a tone nudge toward the reference, Dominatrix glue, Cutthroat and a limiter
-taking at most 3 dB, the last 4), climbing a share of the way to the main target each
+taking at most 3 dB, the last 4; stage 1 also adds a Mid/Side EQ when the width is over 2 dB from the reference), climbing a share of the way to the main target each
 (Loud rock, -9 LUFS, true peak -1 dBFS, unless daw_targets chose another), and exports the master; it opens Crucible's
 mastering page (meters, the mastering chain, targets, exports). daw_export writes mixed stems,
 the mix without mastering, and a master for each ticked target. When the user asks Crucible to mix, use daw_stage rather than daw_fill_chains.

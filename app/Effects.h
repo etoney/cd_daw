@@ -782,6 +782,93 @@ private:
     }
 };
 
+/** Mid/Side EQ: separate EQ for the centre (mid: vocal, kick, snare, bass) and the sides (what's panned or wide).
+    A high shelf on the sides opens up the top, a low cut on the sides keeps the bottom mono, a presence lift on the
+    mid brings the vocal forward; SIDES moves the whole width. */
+class MidSideEqEffect : public CDEffect
+{
+public:
+    explicit MidSideEqEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "mid_low_hz", "Mid low freq", 40, 500, 120, "Hz", 140 },
+        { "mid_low_db", "Mid low", -12, 12, 0, "dB" },
+        { "mid_mid_hz", "Mid presence freq", 300, 8000, 2500, "Hz", 2000 },
+        { "mid_mid_db", "Mid presence", -12, 12, 0, "dB" },
+        { "mid_high_hz", "Mid high freq", 2000, 16000, 8000, "Hz", 6000 },
+        { "mid_high_db", "Mid high", -12, 12, 0, "dB" },
+        { "side_cut_hz", "Sides low cut", 0, 400, 0, "Hz", 120 },
+        { "side_mid_hz", "Sides mid freq", 300, 8000, 1000, "Hz", 2000 },
+        { "side_mid_db", "Sides mid", -12, 12, 0, "dB" },
+        { "side_high_hz", "Sides high freq", 500, 16000, 4000, "Hz", 4000 },
+        { "side_high_db", "Sides high", -12, 12, 0, "dB" },
+        { "side_db", "Sides", -12, 6, 0, "dB" } }, 1.0f) {}
+    CDD_EFFECT (MidSideEqEffect, "cdMidSideEq", "Mid/Side EQ", "ms-eq")
+
+    /** The response (dB) at hz: mid (which = 0) or sides (which = 1), for the card's picture. */
+    double responseDb (int which, double hz, double sr = 48000.0) const
+    {
+        using C = juce::dsp::IIR::Coefficients<float>;
+        auto g = [] (float d) { return juce::Decibels::decibelsToGain (d); };
+        auto v = [this] (const char* id) { return stored (indexOf (id)); };
+        const double nyq = sr * 0.49; auto f = [nyq] (float x) { return (float) juce::jmin ((double) x, nyq); };
+        double mag = 1.0;
+        if (which == 0)
+        {
+            mag *= C::makeLowShelf (sr, f (v ("mid_low_hz")), 0.71f, g (v ("mid_low_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= C::makePeakFilter (sr, f (v ("mid_mid_hz")), 0.9f, g (v ("mid_mid_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= C::makeHighShelf (sr, f (v ("mid_high_hz")), 0.71f, g (v ("mid_high_db")))->getMagnitudeForFrequency (hz, sr);
+        }
+        else
+        {
+            if (v ("side_cut_hz") >= 20.0f) mag *= std::pow (C::makeHighPass (sr, f (v ("side_cut_hz")))->getMagnitudeForFrequency (hz, sr), 2.0);
+            mag *= C::makePeakFilter (sr, f (v ("side_mid_hz")), 0.9f, g (v ("side_mid_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= C::makeHighShelf (sr, f (v ("side_high_hz")), 0.71f, g (v ("side_high_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= g (v ("side_db"));
+        }
+        return juce::Decibels::gainToDecibels (mag, -60.0);
+    }
+private:
+    using F = juce::dsp::IIR::Filter<float>;
+    using C = juce::dsp::IIR::Coefficients<float>;
+    F mLow, mMid, mHigh, sCut1, sCut2, sMid, sHigh;
+    float last[12] {};
+    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); std::fill (std::begin (last), std::end (last), -999.0f); }
+    void resetState() override { for (auto* x : { &mLow, &mMid, &mHigh, &sCut1, &sCut2, &sMid, &sHigh }) x->reset(); }
+    void update()
+    {
+        static const char* ids[12] { "mid_low_hz", "mid_low_db", "mid_mid_hz", "mid_mid_db", "mid_high_hz", "mid_high_db",
+                                     "side_cut_hz", "side_mid_hz", "side_mid_db", "side_high_hz", "side_high_db", "side_db" };
+        float v[12]; for (int i = 0; i < 12; ++i) v[i] = p (ids[i]);
+        if (std::equal (std::begin (v), std::end (v), std::begin (last))) return;
+        std::copy (std::begin (v), std::end (v), std::begin (last));
+        const double sr = sampleRate, nyq = sr * 0.49;
+        auto g = [] (float d) { return juce::Decibels::decibelsToGain (d); };
+        auto hz = [nyq] (float x) { return juce::jmin ((double) x, nyq); };
+        *mLow.coefficients = *C::makeLowShelf (sr, hz (v[0]), 0.71f, g (v[1]));
+        *mMid.coefficients = *C::makePeakFilter (sr, hz (v[2]), 0.9f, g (v[3]));
+        *mHigh.coefficients = *C::makeHighShelf (sr, hz (v[4]), 0.71f, g (v[5]));
+        auto hp = C::makeHighPass (sr, hz (juce::jmax (20.0f, v[6])));
+        *sCut1.coefficients = *hp; *sCut2.coefficients = *hp;
+        *sMid.coefficients = *C::makePeakFilter (sr, hz (v[7]), 0.9f, g (v[8]));
+        *sHigh.coefficients = *C::makeHighShelf (sr, hz (v[9]), 0.71f, g (v[10]));
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        if (blk.getNumChannels() < 2) return;
+        update();
+        const bool cut = p ("side_cut_hz") >= 20.0f;
+        const float sg = juce::Decibels::decibelsToGain (p ("side_db"));
+        auto* l = blk.getChannelPointer (0); auto* r = blk.getChannelPointer (1);
+        for (size_t i = 0; i < blk.getNumSamples(); ++i)
+        {
+            float m = 0.5f * (l[i] + r[i]), sd = 0.5f * (l[i] - r[i]);
+            m = mHigh.processSample (mMid.processSample (mLow.processSample (m)));
+            if (cut) sd = sCut2.processSample (sCut1.processSample (sd));
+            sd = sHigh.processSample (sMid.processSample (sd)) * sg;
+            l[i] = m + sd; r[i] = m - sd;
+        }
+    }
+};
+
 /** Flatliner, the leveler: rides the track's level like a hand on the fader, phrase by phrase, within RANGE dB:
     quiet lines come up and loud ones come down, smoother than a compressor. SECTIONS on (the default): it aims at
     where the track has sat over the last few seconds, so it evens out the phrases while a louder chorus stays louder;
@@ -1825,7 +1912,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "transient", "Transient Shaper", TransientEffect::xmlTypeName },
         { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
         { "phase", "Phase", PhaseEffect::xmlTypeName },
-        { "width", "Stereo Width", WidthEffect::xmlTypeName },
+        { "width", "Stereo Width", WidthEffect::xmlTypeName }, { "ms-eq", "Mid/Side EQ", MidSideEqEffect::xmlTypeName },
         { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (guitar gate)", DeadAirEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName }, { "cleanup", "Clean-up", CleanupEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
@@ -1853,6 +1940,7 @@ inline void registerEffects (te::Engine& e)
     pm.createBuiltInType<MultibandEffect>();
     pm.createBuiltInType<PhaseEffect>();
     pm.createBuiltInType<WidthEffect>();
+    pm.createBuiltInType<MidSideEqEffect>();
     pm.createBuiltInType<RiderEffect>();
     pm.createBuiltInType<DeadAirEffect>();
     pm.createBuiltInType<DenoiseEffect>();

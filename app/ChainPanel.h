@@ -296,7 +296,7 @@ private:
     bool isRider() const { return kind() == "leveler"; }
     bool hasPicture() const
     {
-        static const juce::StringArray kinds { "eq", "leveler", "deadair", "delay", "reverb", "compressor", "limiter", "clipper", "dominatrix",
+        static const juce::StringArray kinds { "eq", "ms-eq", "leveler", "deadair", "delay", "reverb", "compressor", "limiter", "clipper", "dominatrix",
                                                "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "transient", "resonance", "denoise" };
         return kinds.contains (kind());
     }
@@ -382,6 +382,30 @@ private:
             if (rightText.isNotEmpty()) { g.setColour (rc); g.drawText (rightText, plot.withHeight (11).toNearestInt(), juce::Justification::centredRight); }
         };
         auto xOfHz = [&] (double f) { return plot.getX() + (float) (std::log (f / 20.0) / std::log (1000.0)) * plot.getWidth(); };
+        if (k == "ms-eq")
+        {   // the mid's curve (white) and the sides' (red)
+            auto yOf = [&] (double db) { return plot.getCentreY() - (float) (juce::jlimit (-12.0, 12.0, db) / 12.0) * plot.getHeight() * 0.5f; };
+            g.setColour (juce::Colour (0xff1d1d22));
+            for (double f : { 100.0, 1000.0, 10000.0 }) g.drawVerticalLine ((int) xOfHz (f), plot.getY(), plot.getBottom());
+            g.setColour (juce::Colour (0xff2c2c32)); g.drawHorizontalLine ((int) yOf (0), plot.getX(), plot.getRight());
+            auto* ms = (MidSideEqEffect*) fx.get();
+            for (int which : { 1, 0 })
+            {
+                juce::Path curve;
+                for (int i = 0; i <= 140; ++i)
+                {
+                    const double f = 20.0 * std::pow (1000.0, i / 140.0);
+                    const float x = plot.getX() + plot.getWidth() * (float) i / 140.0f, y = yOf (ms->responseDb (which, f));
+                    if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+                }
+                g.setColour (which == 0 ? neo::text : neo::red);
+                g.strokePath (curve, juce::PathStrokeType (1.8f));
+            }
+            g.setFont (neo::caps (8.0f));
+            g.setColour (neo::text); g.drawText ("MID", plot.toNearestInt().removeFromTop (11), juce::Justification::topLeft);
+            g.setColour (neo::red); g.drawText ("SIDES", plot.toNearestInt().removeFromTop (11).withTrimmedLeft (30), juce::Justification::topLeft);
+            return;
+        }
         if (k == "eq")
         {
             auto yOf = [&] (double db) { return plot.getCentreY() - (float) (juce::jlimit (-18.0, 18.0, db) / 18.0) * plot.getHeight() * 0.5f; };

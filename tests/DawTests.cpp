@@ -383,7 +383,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 25, "25 effect types to choose from (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 26, "26 effect types to choose from (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -1040,6 +1040,21 @@ int main (int argc, char** argv)
         ai.run ("set-effect", cdd::obj ({ { "track", "Synth Pad" }, { "effect", "width" }, { "settings", cdd::obj ({ { "width", 200 }, { "mono_below_hz", 0 } }) } }));
         auto wider = mixOf ("width wider.wav");
         check (std::abs (sideDb (wider, 0.3, 1.9) - sideDb (plain, 0.3, 1.9) - 6.02) < 0.3, "Width 200%: the sides are twice as loud");
+        // Mid/Side EQ: the sides' low end cut, the sides' top lifted, the centre (300 Hz) left alone
+        ai.run ("remove-effect", cdd::obj ({ { "track", "Synth Pad" }, { "effect", "width" } }));
+        ai.run ("add-effect", cdd::obj ({ { "track", "Synth Pad" }, { "type", "ms-eq" }, { "settings", cdd::obj ({ { "side_cut_hz", 150 }, { "side_high_hz", 500 }, { "side_high_db", 6 } }) } }));
+        auto msd = mixOf ("mseq.wav");
+        auto midBand = [&] (const Rendered& x, double lo, double hi)
+        {
+            Rendered d; d.sr = x.sr; d.buf.setSize (1, x.buf.getNumSamples());
+            for (int i = 0; i < x.buf.getNumSamples(); ++i) d.buf.setSample (0, i, 0.5f * (x.buf.getSample (0, i) + x.buf.getSample (1, i)));
+            return bandDb (d, 0, lo, hi, 0.3, 1.9);
+        };
+        const double msLow = diffBand (msd, 40, 90) - diffBand (plain, 40, 90), msHigh = diffBand (msd, 700, 1500) - diffBand (plain, 700, 1500),
+                     msMid = midBand (msd, 200, 400) - midBand (plain, 200, 400);
+        check (msLow < -12.0, "Mid/Side EQ: the sides' low cut takes the 60 Hz spread out (" + juce::String (msLow, 1) + " dB)");
+        check (msHigh > 4.0 && msHigh < 7.0, "the sides' high shelf lifts the 1 kHz spread (" + juce::String (msHigh, 1) + " dB)");
+        check (std::abs (msMid) < 0.3, "and the centre is untouched (" + juce::String (msMid, 2) + " dB)");
         ai.run ("delete-track", cdd::obj ({ { "track", "Synth Pad" } }));
 
         // rider: phrases 20 dB apart come closer together
@@ -1450,7 +1465,7 @@ int main (int argc, char** argv)
         for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
         check (byName ("BassDI").isMuted (false), "MIX: the DI track is muted");
         check (cdd::Session::trimOf (byName ("Kick")) != nullptr && cdd::Session::trimOf (byName ("BassDI")) == nullptr, "MIX: stems gain staged (the DI left alone)");
-        check (cdd::Session::pan (byName ("Gtr L")) < -0.5 && cdd::Session::pan (byName ("Gtr R")) > 0.5, "MIX: the guitar pair panned apart (by their names)");
+        check (cdd::Session::pan (byName ("Gtr L")) < -0.85 && cdd::Session::pan (byName ("Gtr R")) > 0.85, "MIX: the guitar pair hard left and right, 90% (by their names)");
         check (cdd::Session::pan (byName ("HiHat")) < -0.2 && cdd::Session::pan (byName ("Tom 1")) < 0.0 && cdd::Session::pan (byName ("Floor Tom")) > 0.3
                && std::abs (cdd::Session::pan (byName ("Kick"))) < 0.01, "MIX: drums from the drummer's seat (hat " + juce::String (cdd::Session::pan (byName ("HiHat")), 2)
                + ", tom " + juce::String (cdd::Session::pan (byName ("Tom 1")), 2) + ", floor " + juce::String (cdd::Session::pan (byName ("Floor Tom")), 2) + ")");
