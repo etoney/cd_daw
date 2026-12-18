@@ -6,6 +6,10 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 66 - 2026-12-18
+- In API Mode, Claude's reviews now make their own changes instead of just listing them: small, safe moves on the tracks, their effects and the buses (never the master bus), each in CLAUDE'S CHANGES with its reason. Undo takes them back, and your own changes, section directions and notes are left alone.
+- After MASTER in API Mode, the rounds run by themselves: Claude reviews the master and makes its changes, Crucible runs REFINE and MASTER again, and Claude reviews the new master, until there's nothing worth changing (at most 3 reviews). STOP ends the rounds.
+
 ## 0.1.0 build 63 - 2026-12-18
 - A new Castle Danger Chorus: up to eight voices spread across the stereo field, each swaying on its own, with four modes (Lush, Ensemble, Dimension, Vintage). The bass stays out of it. Your older sessions keep their chorus.
 - The Flanger is no longer offered (sessions that use it still open and play).
