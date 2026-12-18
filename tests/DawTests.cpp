@@ -2529,7 +2529,7 @@ int main (int argc, char** argv)
         }
     }
     if (only.isEmpty() || only == "synths")
-    {   // MIX spreads the synths: the most prominent stays in the middle, the others alternate; a sub and a wide pad stay put
+    {   // MIX spreads the synths: the most prominent stays in the middle, the others alternate (a wide pad narrowed first); a sub stays put
         auto enginePtr = cdd::makeEngine ("DawTestsSynths");
         cdd::Session s (*enginePtr);
         cdd::DawControl ai (s);
@@ -2578,7 +2578,13 @@ int main (int argc, char** argv)
         for (auto* n : { "Synth Arp", "Synth Stab", "Synth Bell" }) { if (pan (n) <= -0.25) ++left; if (pan (n) >= 0.25) ++right; }
         check (left >= 1 && right >= 1 && left + right == 3, "synths: the other parts spread to both sides (" + juce::String (left) + " left, " + juce::String (right) + " right)");
         check (std::abs (pan ("Synth Sub")) < 0.05, "synths: the sub stays in the middle");
-        check (std::abs (pan ("Synth Pad")) < 0.05, "synths: the already-wide pad stays as it is");
+        // the wide pad is spread too, narrowed first so it holds its own side
+        check (std::abs (pan ("Synth Pad")) >= 0.25, "synths: the wide pad goes to a side too");
+        auto* w = cdd::Session::firstOfKind (byName ("Synth Pad"), "width");
+        check (w != nullptr && w->stored (w->indexOf ("width")) <= 80.0f && w->stored (w->indexOf ("mono_below_hz")) >= 100.0f,
+               "synths: the wide pad is narrowed (" + juce::String (w != nullptr ? w->stored (w->indexOf ("width")) : -1.0f) + "%) with its low end mono");
+        check (cdd::Session::firstOfKind (byName ("Synth Lead"), "width") == nullptr && cdd::Session::firstOfKind (byName ("Synth Arp"), "width") == nullptr,
+               "synths: parts that aren't wide, or stay in the middle, aren't narrowed");
     }
     if (only.isEmpty() || only == "pitchmix")
     {   // MIX adds Pitch only to a vocal with held notes clearly off, ahead of its compressor, and says where

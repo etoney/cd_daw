@@ -6,6 +6,10 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 62 - 2026-12-18
+- MIX now spreads wide stereo synths and pads too: each is narrowed to about half its width (low end kept mono) and moved to its own side, so several synths sit side by side instead of stacking into one wash. The most prominent one stays in the middle.
+- Fixed a crash that could happen near the end of MASTER, while it wrote the master file.
+
 ## 0.1.0 build 61 - 2026-12-18
 - Flatliner plans its moves over the whole take, so a phrase that fades at the end comes up as it fades instead of getting buried.
 - On Windows, Crucible now connects to the Claude app downloaded from claude.ai, and puts itself back into Claude's settings at start if they lose it (then asks you to restart Claude).
