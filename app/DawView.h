@@ -115,7 +115,7 @@ public:
     {
         setWantsKeyboardFocus (true);
         if (auto* w = dynamic_cast<te::WaveAudioClip*> (&c))
-            thumb = std::make_unique<te::SmartThumbnail> (c.edit.engine, w->getPlaybackFile(), *this, &c.edit);
+            thumb = std::make_unique<te::SmartThumbnail> (c.edit.engine, w->getPlaybackFile(), *this, nullptr);   // no Edit: the picture must not outlive the session it came from (it keeps its cache in the engine's folder)
         startTimerHz (4);   // until the waveform has been read
     }
 
@@ -1395,7 +1395,7 @@ private:
         thumbFile = f;
         thumb.reset();
         if (f.existsAsFile())
-            thumb = std::make_unique<te::SmartThumbnail> (session.edit().engine, te::AudioFile (session.edit().engine, f), *this, &session.edit());
+            thumb = std::make_unique<te::SmartThumbnail> (session.edit().engine, te::AudioFile (session.edit().engine, f), *this, nullptr);   // no Edit: a session swap (open, version, recovery) mustn't leave it pointing at a closed one
     }
     void timerCallback() override { if (thumb != nullptr && ! thumb->isFullyLoaded()) repaint(); }
 
