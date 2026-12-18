@@ -143,6 +143,8 @@ public:
     }
 
     CDEffect* getEffect() { return fx.get(); }
+    /** A brief amber glow round the card (it was just opened from its label on the track). */
+    void flash() { flashUntil = juce::Time::getMillisecondCounter() + 1200; repaint(); }
     juce::String kind() const { return juce::String (fx->kind()); }
     bool isOpen() const { return open; }
     void setOpen (bool o)
@@ -201,6 +203,11 @@ public:
         auto card = getLocalBounds().withHeight (bodyHeight()).toFloat().reduced (1.0f);
         neo::drawPanel (g, card, 8.0f);
         if (open) { g.setColour (neo::teal.withAlpha (on ? 0.8f : 0.3f)); g.drawRoundedRectangle (card.reduced (0.5f), 8.0f, 1.2f); }
+        if (const auto now = juce::Time::getMillisecondCounter(); now < flashUntil)
+        {   // fading out over the glow's time
+            const float a = (float) (flashUntil - now) / 1200.0f;
+            g.setColour (neo::amber.withAlpha (0.9f * a)); g.drawRoundedRectangle (card.reduced (0.5f), 8.0f, 2.5f);
+        }
         else if (! on) { g.setColour (juce::Colours::black.withAlpha (0.35f)); g.fillRoundedRectangle (card, 8.0f); }
 
         // header: number, name, live reading, lamp, chevron
@@ -686,6 +693,7 @@ private:
 
     void undoStep() { fx->edit.getUndoManager().beginNewTransaction ("Effect"); }
     juce::ReferenceCountedObjectPtr<CDEffect> fx;
+    juce::uint32 flashUntil = 0;
     int num;
     juce::Colour colour;
     bool open = false;
@@ -763,6 +771,22 @@ public:
         if (t != track.get() || master != nullptr || folder != nullptr) { track = t; master = nullptr; folder = nullptr; cardList.clear(); }
         role.setVisible (true);
         refresh();
+    }
+    /** Opens one effect's card and scrolls the chain to it (a click on its label on the track), with a brief glow. */
+    void reveal (CDEffect* fx)
+    {
+        if (fx == nullptr) return;
+        EffectCard::openIds().insert (fx->itemID.toString());
+        refresh();
+        for (auto* c : cardList)
+            if (c->getEffect() == fx)
+            {
+                c->setOpen (true);
+                layoutCards();
+                viewport.setViewPosition (0, juce::jmax (0, c->getY() - 4));
+                c->flash();
+                return;
+            }
     }
     /** The master's chain: every track summed, before the master level. */
     void showMaster (Session& s)

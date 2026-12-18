@@ -2586,6 +2586,53 @@ int main (int argc, char** argv)
         check (cdd::Session::firstOfKind (byName ("Synth Lead"), "width") == nullptr && cdd::Session::firstOfKind (byName ("Synth Arp"), "width") == nullptr,
                "synths: parts that aren't wide, or stay in the middle, aren't narrowed");
     }
+    if (only.isEmpty() || only == "scrollkeep")
+    {   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
+        auto enginePtr = cdd::makeEngine ("DawTestsScroll");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        auto sd = dir.getChildFile ("scrollkeep"); sd.createDirectory();
+        juce::Array<juce::File> stems;
+        for (int i = 0; i < 14; ++i) stems.add (writeWav (sd.getChildFile ("Track " + juce::String (i + 1) + ".wav"), 4.0, 0, 0.3f, 220.0 + 20 * i));
+        s.addStems (stems);
+        cdd::DawView v (engine, s);
+        v.setSize (1400, 700);
+        pump (300);
+        auto& vp = v.tracksViewport();
+        vp.setViewPosition (0, 700);
+        pump (100);
+        const int y0 = vp.getViewPositionY();
+        auto* t = s.tracks()[10];
+        v.selectTrack (t);
+        v.addSectionEffect (*t, "reverb", 1.0, 2.0);
+        pump (400);
+        check (y0 > 300 && vp.getViewPositionY() == y0, "adding an effect to part of a track keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
+        t->edit.getUndoManager().beginNewTransaction ("Add effect");
+        cdd::Session::addEffect (*t, "eq");
+        pump (400);
+        check (vp.getViewPositionY() == y0, "adding an effect to a track keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
+        // a click on the label of an effect on part of a track opens that effect in the chain
+        {
+            auto* other = s.tracks()[11];
+            v.selectTrack (other);
+            pump (100);
+            v.repaint(); pump (100);
+            auto snapImg = v.createComponentSnapshot (v.getLocalBounds());   // paints the lanes, which places the labels
+            juce::ignoreUnused (snapImg);
+            auto* row = v.getView().rowOf (t);
+            const double mid = 1.5;
+            const juce::Point<int> p (v.getView().x (mid), row->y + row->h - 10);
+            const bool opened = v.getView().effectLabelClick && v.getView().effectLabelClick (p);
+            pump (200);
+            check (opened && v.getView().selectedTrack == t, "a click on a part effect's label selects its track");
+            bool shown = false;
+            for (auto* fx : cdd::Session::chain (*t))
+                if (fx->isSectionEffect()) shown = cdd::EffectCard::openIds().count (fx->itemID.toString()) > 0;
+            check (shown, "and opens that effect's card in the chain");
+            check (vp.getViewPositionY() == y0, "and the track list stays where it was");
+            if (shots != juce::File()) snapshot (v, shots.getChildFile ("label_opens_effect.png"));
+        }
+    }
     if (only.isEmpty() || only == "chorus")
     {   // the Castle Danger chorus: wide, as loud as it came in, no bass in the voices, untouched at MIX 0, no clicks
         auto enginePtr = cdd::makeEngine ("DawTestsChorus");
