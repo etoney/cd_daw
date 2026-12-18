@@ -105,7 +105,7 @@ public:
             s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
             s.setScrollWheelEnabled (false);   // scrolling the chain never turns a knob
-            s.setRange (d.min, d.max, unit == "key" ? 1.0 : 0.0);   // the key: whole notes
+            s.setRange (d.min, d.max, unit == "key" || unit == "voices" ? 1.0 : 0.0);   // the key: whole notes; voices: whole voices
             if (d.mid > d.min && d.mid < d.max) s.setSkewFactorFromMidPoint (d.mid);
             const bool fraction = d.max <= 1.5f;
             s.textFromValueFunction = [unit, fraction] (double v)
@@ -113,6 +113,7 @@ public:
                 if (unit == "key") { static const char* k[] { "SONG'S", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
                                      return juce::String (k[juce::jlimit (0, 12, juce::roundToInt (v))]); }
                 if (unit == "cents") return juce::String (juce::roundToInt (v)) + " cents";
+                if (unit == "voices") return juce::String (juce::roundToInt (v)) + " VOICES";
                 if (unit == "%") return juce::String (juce::roundToInt (fraction ? v * 100 : v)) + "%";
                 if (unit == "Hz" && v >= 1000) return juce::String (v / 1000.0, v >= 10000 ? 1 : 2) + " kHz";
                 return juce::String (v, std::abs (v) < 10 ? 1 : 0) + (unit.isEmpty() ? "" : " " + unit);
@@ -299,7 +300,7 @@ private:
     bool isRider() const { return kind() == "leveler"; }
     bool hasPicture() const
     {
-        static const juce::StringArray kinds { "eq", "ms-eq", "pitch", "leveler", "deadair", "delay", "reverb", "compressor", "limiter", "clipper", "dominatrix",
+        static const juce::StringArray kinds { "eq", "ms-eq", "pitch", "leveler", "deadair", "delay", "reverb", "chorus", "compressor", "limiter", "clipper", "dominatrix",
                                                "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "transient", "resonance", "denoise" };
         return kinds.contains (kind());
     }
@@ -366,6 +367,8 @@ private:
         }
         else if (k == "reverb") text (choiceText ("space") + midDot + juce::String (ReverbEffect::decayFor (param ("size")), 1) + " s" + midDot
                                       + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
+        else if (k == "chorus") text (choiceText ("mode") + midDot + juce::String (juce::roundToInt (param ("voices"))) + " voices" + midDot
+                                      + juce::String (param ("rate_hz"), 2) + " Hz" + midDot + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
         else if (k == "delay") text (choiceText ("mode") + midDot + (juce::roundToInt (param ("sync")) == 0 ? juce::String (juce::roundToInt (param ("time_ms"))) + " ms" : choiceText ("sync"))
                                      + midDot + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
         else if (juce::StringArray { "compressor", "limiter", "clipper", "dominatrix", "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "denoise", "resonance" }.contains (k))
@@ -519,6 +522,32 @@ private:
                 g.setColour (neo::red.withAlpha (0.28f)); g.fillPath (pnoise);
                 g.setColour (neo::textFaint); g.strokePath (pin, juce::PathStrokeType (1.2f));
                 g.setColour (juce::Colour (0xfff3e6c8)); g.strokePath (pout, juce::PathStrokeType (1.6f));
+            }
+            return;
+        }
+        if (k == "chorus")
+        {   // each voice's delay swaying over two cycles, coloured by its side (red left, cyan right), the playhead's
+            // place in the sway moving through it
+            auto* ch = dynamic_cast<ChorusEffect*> (fx.get());
+            const int n = juce::jlimit (2, ChorusEffect::maxVoices, juce::roundToInt (param ("voices")));
+            caption (choiceText ("mode").toUpperCase() + midDot + juce::String (n) + " VOICES" + midDot + juce::String (param ("rate_hz"), 2) + " HZ");
+            auto area = plot.withTrimmedTop (14);
+            const float lo = 0.0f, hi = 40.0f;
+            for (int v = 0; v < n && ch != nullptr; ++v)
+            {
+                juce::Path path;
+                for (int x = 0; x <= 80; ++x)
+                {
+                    const double ph = 2.0 * x / 80.0;
+                    const float ms = ch->voiceDelayMs (v, n, ph);
+                    const float y = area.getBottom() - area.getHeight() * juce::jlimit (0.0f, 1.0f, (ms - lo) / (hi - lo));
+                    const float px = area.getX() + area.getWidth() * (float) x / 80.0f;
+                    if (x == 0) path.startNewSubPath (px, y); else path.lineTo (px, y);
+                }
+                const float pan = ChorusEffect::voicePan (v, n) * param ("width");
+                const auto col = pan < -0.05f ? neo::red : pan > 0.05f ? neo::cyan : neo::text;
+                g.setColour (col.withAlpha (0.35f + 0.5f * std::abs (pan)));
+                g.strokePath (path, juce::PathStrokeType (1.4f));
             }
             return;
         }

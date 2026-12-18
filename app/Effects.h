@@ -55,6 +55,7 @@ public:
             auto p = addParam (d.id, d.name, range,
                                [unit] (float v) { if (unit == "key") { static const char* k[] { "Song", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
                                                                         return juce::String (k[juce::jlimit (0, 12, juce::roundToInt (v))]); }
+                                                  if (unit == "voices") return juce::String (juce::roundToInt (v)) + " voices";
                                                   return unit == "%" ? juce::String (juce::roundToInt (v * 100)) + "%"
                                                                      : juce::String (v, std::abs (v) < 10 ? 2 : 1) + (unit.isEmpty() ? "" : " " + unit); },
                                [] (const juce::String& s) { return s.getFloatValue(); });
@@ -542,7 +543,8 @@ private:
     }
 };
 
-/** Chorus and flanger share the modulated delay; they differ in their ranges. */
+/** Chorus and flanger share the modulated delay; they differ in their ranges. (The flanger is kept only so older
+    sessions still open and play; it's no longer offered.) */
 class ModEffect : public CDEffect
 {
 public:
@@ -559,15 +561,167 @@ protected:
         mod.process (ctx);
     }
 };
-class ChorusEffect : public ModEffect
+
+/** Castle Danger's chorus: up to eight voices, each a copy of the sound a few milliseconds late, each delay swaying on
+    its own (a sine, a second faster ripple, a slow random drift), spread across the stereo field from the middle
+    out. The low end stays out of it (it would only smear), feedback runs through the tone filter, and the dry sound
+    stays where it was: MIX blends the voices in around it. Inspired by multi-voice modulation units such as
+    ValhallaÜberMod, written from scratch.
+    Modes: Lush (sine with some drift), Ensemble (the string-machine shimmer: a slow sway and a fast ripple),
+    Dimension (subtle: shallow, slow, voices in opposite pairs, mostly width) and Vintage (a darker, bucket-brigade
+    colour with drift and a soft edge on the feedback). */
+class ChorusEffect : public CDEffect
 {
 public:
-    explicit ChorusEffect (te::PluginCreationInfo i) : ModEffect (i, {
-        { "rate_hz", "Rate", 0.05f, 5, 0.8f, "Hz", 1 },
-        { "depth", "Depth", 0, 1, 0.4f, "" },
-        { "delay_ms", "Delay", 5, 30, 12, "ms" },
-        { "feedback", "Feedback", -0.9f, 0.9f, 0, "" } }, 0.5f) {}
+    explicit ChorusEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "mode", "Mode", 0, 3, 0, "Lush|Ensemble|Dimension|Vintage" },
+        { "voices", "Voices", 2, 8, 4, "voices" },
+        { "rate_hz", "Rate", 0.05f, 5, 0.6f, "Hz", 0.8f },
+        { "depth", "Depth", 0, 1, 0.5f, "%" },
+        { "delay_ms", "Delay", 3, 30, 12, "ms", 12 },
+        { "spread", "Spread", 0, 1, 0.5f, "%" },
+        { "width", "Width", 0, 1, 1.0f, "%" },
+        { "feedback", "Feedback", -0.7f, 0.7f, 0, "" },
+        { "tone_hz", "Tone", 1000, 16000, 9000, "Hz", 6000 },
+        { "lowcut_hz", "Low cut", 20, 500, 150, "Hz", 150 } }, 0.35f) {}
     CDD_EFFECT (ChorusEffect, "cdChorus", "Chorus", "chorus")
+
+    static constexpr int maxVoices = 8;
+    /** Where voice v of n sits (-1 left .. +1 right, before WIDTH): alternating sides, from near the middle outwards. */
+    static float voicePan (int v, int n)
+    {
+        if (n <= 1) return 0.0f;
+        const int pairs = (n + 1) / 2, pair = v / 2;
+        const float out = pairs <= 1 ? 1.0f : 0.45f + 0.55f * (float) pair / (float) (pairs - 1);
+        return (v % 2 == 0 ? -1.0f : 1.0f) * out;
+    }
+    /** Voice v's delay (ms) at LFO phase `ph` (0..1) for the picture: the same shape the sound follows, without the drift. */
+    float voiceDelayMs (int v, int n, double ph) const
+    {
+        return (float) delayFor (v, n, ph, 0.0, (int) std::lround (stored (indexOf ("mode"))),
+                                 stored (indexOf ("delay_ms")), stored (indexOf ("depth")), stored (indexOf ("spread")));
+    }
+
+private:
+    static double delayFor (int v, int n, double ph, double drift, int mode, float centreMs, float depth, float spread)
+    {
+        const double phase = 2.0 * juce::MathConstants<double>::pi * (ph + (mode == 2 ? (v % 2) * 0.5 : (double) v / n));
+        double l = std::sin (phase);
+        if (mode == 1) l = 0.8 * l + 0.2 * std::sin (6.6 * phase + v);                 // Ensemble: a fast ripple on the sway
+        static constexpr double driftAmt[4] { 0.3, 0.1, 0.0, 0.4 };
+        l = (1.0 - driftAmt[mode]) * l + driftAmt[mode] * drift;
+        const double depthMs = depth * (mode == 2 ? 1.5 : mode == 1 ? 4.0 : 5.0);
+        const double offset = n > 1 ? spread * 6.0 * ((double) v / (n - 1) - 0.5) : 0.0;  // the voices apart in time
+        return juce::jmax (1.0, centreMs + offset + depthMs * l);
+    }
+
+    static constexpr int ringSize = 1 << 14;   // about 340 ms at 48 kHz, 85 ms at 192 kHz: room for 30 ms + offsets + depth
+    std::vector<float> ring[2];
+    int writePos = 0;
+    double lfoPhase = 0;
+    // each voice's slow random wander
+    std::array<double, maxVoices> driftNow {}, driftTarget {};
+    double driftClock = 0;
+    juce::Random rng { 0x5eed };
+    // filters: one-pole TPT stages (two each: 12 dB/octave)
+    struct OnePole { float s = 0; float lp (float x, float g) { const float v = (x - s) * g; const float y = v + s; s = y + v; return y; } };
+    OnePole hp[2][2], lpOut[2][2], lpFb[2];
+    float fb[2] {};
+    juce::SmoothedValue<float> rateS, depthS, delayS, spreadS, widthS;
+
+    void prepare (const juce::dsp::ProcessSpec&) override
+    {
+        for (auto& r : ring) r.assign ((size_t) ringSize, 0.0f);
+        for (auto* sv : { &rateS, &depthS, &delayS, &spreadS, &widthS }) sv->reset (sampleRate, 0.05);
+        rateS.setCurrentAndTargetValue (p ("rate_hz")); depthS.setCurrentAndTargetValue (p ("depth"));
+        delayS.setCurrentAndTargetValue (p ("delay_ms")); spreadS.setCurrentAndTargetValue (p ("spread"));
+        widthS.setCurrentAndTargetValue (p ("width"));
+        resetState();
+    }
+    void resetState() override
+    {
+        for (auto& r : ring) std::fill (r.begin(), r.end(), 0.0f);
+        writePos = 0; lfoPhase = 0; driftClock = 0;
+        for (int v = 0; v < maxVoices; ++v) { driftNow[(size_t) v] = 0; driftTarget[(size_t) v] = rng.nextDouble() * 2 - 1; }
+        for (auto& a : hp) for (auto& f : a) f.s = 0;
+        for (auto& a : lpOut) for (auto& f : a) f.s = 0;
+        for (auto& f : lpFb) f.s = 0;
+        fb[0] = fb[1] = 0;
+    }
+    static float gFor (double hz, double sr) { return (float) (std::tan (juce::MathConstants<double>::pi * juce::jlimit (5.0, sr * 0.45, hz) / sr) / (1.0 + std::tan (juce::MathConstants<double>::pi * juce::jlimit (5.0, sr * 0.45, hz) / sr))); }
+    float readAt (int c, double delaySamples) const
+    {   // 4-point Hermite between samples
+        double pos = (double) writePos - delaySamples;
+        while (pos < 0) pos += ringSize;
+        const int i1 = (int) pos; const float t = (float) (pos - i1);
+        const auto& r = ring[c];
+        const float y0 = r[(size_t) ((i1 - 1) & (ringSize - 1))], y1 = r[(size_t) (i1 & (ringSize - 1))],
+                    y2 = r[(size_t) ((i1 + 1) & (ringSize - 1))], y3 = r[(size_t) ((i1 + 2) & (ringSize - 1))];
+        const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * t + c2) * t + c1) * t + y1;
+    }
+    void process (juce::dsp::AudioBlock<float>& blk) override
+    {
+        const int chans = (int) blk.getNumChannels(), len = (int) blk.getNumSamples();
+        if (chans < 1 || ring[0].empty()) return;
+        const int mode = juce::jlimit (0, 3, (int) std::lround (p ("mode")));
+        const int n = juce::jlimit (2, maxVoices, (int) std::lround (p ("voices")));
+        rateS.setTargetValue (p ("rate_hz")); depthS.setTargetValue (p ("depth")); delayS.setTargetValue (p ("delay_ms"));
+        spreadS.setTargetValue (p ("spread")); widthS.setTargetValue (p ("width"));
+        const float feedback = juce::jlimit (-0.7f, 0.7f, p ("feedback"));
+        const double toneHz = p ("tone_hz") * (mode == 3 ? 0.6 : 1.0);
+        const float gHp = gFor (p ("lowcut_hz"), sampleRate), gLp = gFor (toneHz, sampleRate), gFbLp = gFor (toneHz * 0.8, sampleRate);
+        const float norm = std::sqrt (2.0f / (float) n);   // as loud as the dry sound, whatever the number of voices
+        float panL[maxVoices], panR[maxVoices];
+        auto* L = blk.getChannelPointer (0);
+        auto* R = chans > 1 ? blk.getChannelPointer (1) : L;
+        for (int i = 0; i < len; ++i)
+        {
+            const float rate = rateS.getNextValue(), depth = depthS.getNextValue(), centre = delayS.getNextValue(),
+                        spread = spreadS.getNextValue(), width = widthS.getNextValue();
+            if (i == 0 || (i & 31) == 0)
+                for (int v = 0; v < n; ++v)
+                {   // equal-power placement
+                    const float a = (juce::jlimit (-1.0f, 1.0f, voicePan (v, n) * width) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+                    panL[v] = std::cos (a); panR[v] = std::sin (a);
+                }
+            // what goes into the voices: the sound above the low cut, plus the feedback
+            const float inL = L[i], inR = R[i];
+            // two high-pass stages (each: the sound minus its own low-passed copy), 12 dB per octave
+            const float h1L = inL - hp[0][0].lp (inL, gHp), h1R = inR - hp[1][0].lp (inR, gHp);
+            const float hL = h1L - hp[0][1].lp (h1L, gHp), hR = h1R - hp[1][1].lp (h1R, gHp);
+            float wL = hL + fb[0], wR = hR + fb[1];
+            if (mode == 3) { wL = std::tanh (wL); wR = std::tanh (wR); }   // Vintage: a soft edge
+            ring[0][(size_t) writePos] = wL; ring[1][(size_t) writePos] = wR;
+            // the voices
+            float oL = 0, oR = 0, avg = 0;
+            for (int v = 0; v < n; ++v)
+            {
+                const double ms = delayFor (v, n, lfoPhase, driftNow[(size_t) v], mode, centre, depth, spread);
+                const double d = ms * 0.001 * sampleRate;
+                // each voice hears both sides, leaning to its own (a stereo source keeps its picture)
+                const float x = voicePan (v, n) < 0 ? 0.75f * readAt (0, d) + 0.25f * readAt (1, d) : 0.25f * readAt (0, d) + 0.75f * readAt (1, d);
+                oL += x * panL[v]; oR += x * panR[v]; avg += x;
+            }
+            oL *= norm; oR *= norm;
+            // feedback: the voices' average (never more than one voice's worth, so it can't run away), through a
+            // darker filter, back into both sides
+            avg /= (float) n;
+            fb[0] = fb[1] = feedback * lpFb[0].lp (avg, gFbLp);
+            // tone
+            oL = lpOut[0][1].lp (lpOut[0][0].lp (oL, gLp), gLp);
+            oR = lpOut[1][1].lp (lpOut[1][0].lp (oR, gLp), gLp);
+            L[i] = oL;
+            if (chans > 1) R[i] = oR;
+            writePos = (writePos + 1) & (ringSize - 1);
+            lfoPhase += rate / sampleRate; if (lfoPhase >= 1.0) lfoPhase -= 1.0;
+            // drift: each voice glides toward a new random place about twice per LFO cycle
+            driftClock += rate / sampleRate;
+            if (driftClock >= 0.5) { driftClock -= 0.5; for (int v = 0; v < n; ++v) driftTarget[(size_t) v] = rng.nextDouble() * 2 - 1; }
+            const double k = 1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * rate * 0.7 / sampleRate);
+            for (int v = 0; v < n; ++v) driftNow[(size_t) v] += k * (driftTarget[(size_t) v] - driftNow[(size_t) v]);
+        }
+    }
 };
 class FlangerEffect : public ModEffect
 {
@@ -2621,7 +2775,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "eq", "EQ", EqEffect::xmlTypeName }, { "compressor", "Compressor", CompressorEffect::xmlTypeName },
         { "gate", "Gate", GateEffect::xmlTypeName }, { "saturation", "Saturation", SaturationEffect::xmlTypeName },
         { "reverb", "Reverb (Afterlife)", ReverbEffect::xmlTypeName }, { "delay", "Delay (Afterlife)", DelayEffect::xmlTypeName },
-        { "chorus", "Chorus", ChorusEffect::xmlTypeName }, { "flanger", "Flanger", FlangerEffect::xmlTypeName },
+        { "chorus", "Chorus", ChorusEffect::xmlTypeName },   // (the flanger is still registered below so older sessions open)
         { "phaser", "Phaser", PhaserEffect::xmlTypeName },
         { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName },
         { "trim", "Input Trim", TrimEffect::xmlTypeName },
