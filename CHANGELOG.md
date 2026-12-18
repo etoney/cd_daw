@@ -6,6 +6,11 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 60 - 2026-12-18
+- Flatliner plans its moves over the whole take, so a phrase that fades at the end comes up as it fades instead of getting buried.
+- On Windows, Crucible now connects to the Claude app downloaded from claude.ai, and puts itself back into Claude's settings at start if they lose it (then asks you to restart Claude).
+- The installer tells you if the Claude desktop app isn't installed and where to get it; Crucible works without it.
+
 ## 0.1.0 build 59 - 2026-12-17
 - Pitch no longer jumps or sounds robotic on real vocals, gritty ones included. It holds onto rough, gritty notes, keeps the voice's own character while it moves the pitch, and leaves breaths and consonants alone.
 - Pitch corrections now land on time: before, each one came about 40 ms late, so the start of a note could get the last note's correction.
