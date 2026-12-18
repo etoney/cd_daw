@@ -49,6 +49,18 @@ cat > "$B/distribution.xml" <<XML
     <options customize="allow" require-scripts="false" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
     <domains enable_localSystem="true"/>
     <volume-check><allowed-os-versions><os-version min="11.0"/></allowed-os-versions></volume-check>
+    <installation-check script="claudeCheck()"/>
+    <script><![CDATA[
+    function claudeCheck() {
+      // no Claude app: a warning, and the install goes on (Crucible works on its own; the connection is set up anyway)
+      var home = system.env.HOME || '';
+      if (system.files.fileExistsAtPath('/Applications/Claude.app') || (home && system.files.fileExistsAtPath(home + '/Applications/Claude.app'))) return true;
+      my.result.type = 'Warning';
+      my.result.title = 'The Claude app isn\'t installed';
+      my.result.message = 'Crucible works on its own, but Claude can only mix in Crucible through the Claude desktop app. Get it from claude.ai/download and install it, then quit and reopen Claude after installing Crucible.';
+      return false;
+    }
+    ]]></script>
     <choices-outline>$OUTLINE</choices-outline>
     <choice id="crucible" title="CDMC Crucible" description="The stem processing tool, in Applications." enabled="false"><pkg-ref id="com.castledanger.crucible.app"/></choice>
     $CHOICES
