@@ -2116,7 +2116,12 @@ int main (int argc, char** argv)
             auto guided = c.run ("review", cdd::obj ({ { "stage", "after_mix" }, { "with_edit_guide", true } }));
             check (guided["how_to_change"].toString().contains ("set-track") && guided["effect_types"].isObject(),
                    "API Mode's review context says how to write a change and lists every effect's settings");
-            auto bassDb = [&c] { for (auto& t : *c.run ("session", {})["tracks"].getArray()) if (t["name"] == "Bass") return (double) t["volume_db"]; return -999.0; };
+            auto bassDb = [&c]
+            {
+                const auto ses = c.run ("session", {});   // kept while it's read
+                if (auto* ts = ses["tracks"].getArray()) for (auto& t : *ts) if (t["name"] == "Bass") return (double) t["volume_db"];
+                return -999.0;
+            };
             const double bassBefore = bassDb();
             const int masterFxBefore = s.masterChain().size();
             const int changesBefore = s.changes.size();
