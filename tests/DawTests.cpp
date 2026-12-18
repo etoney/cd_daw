@@ -1095,6 +1095,26 @@ int main (int argc, char** argv)
         const float before = lvl (raw, 4.5, 4.95) - lvl (raw, 5.5, 5.95), after = lvl (ridden, 4.5, 4.95) - lvl (ridden, 5.5, 5.95);
         check (std::abs (before - 20.0f) < 0.5f && after < 6.0f, "Flatliner (the leveler): lines 20 dB apart end up " + juce::String (after, 1) + " dB apart");
         ai.run ("delete-track", cdd::obj ({ { "track", "Lead Vox" } }));
+        {   // phrases that fade 14 dB at the end: with Sections on it plans ahead, so the fading tail comes up (riding
+            // live, the fader is still climbing back from the loud words before it and the tail stays buried)
+            auto fade = write ("Lead Vox.wav", 1, [&] (int, int i)
+            {
+                const double t = i / sr, c = std::fmod (t, 3.0);
+                const double amp = c < 1.5 ? 0.3 : c < 2.5 ? 0.3 * std::pow (10.0, -14.0 / 20.0 * (c - 1.5)) : 0.0;
+                return (float) (amp * std::sin (twoPi * 220 * t));
+            }, 10.0);
+            s.addStems ({ fade });
+            auto fadeRaw = mixOf ("rider fade raw.wav");
+            ai.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "rider" }, { "settings", cdd::obj ({ { "sections", 1 }, { "range_db", 6 }, { "speed", 0.5 }, { "gate_db", -50 } }) } }));
+            auto fadeRidden = mixOf ("rider fade ridden.wav");
+            const double L = s.leadIn();   // (0 unless a lead-in was added)
+            auto gainAt = [&] (double a, double b) { return lvl (fadeRidden, a + L, b + L) - lvl (fadeRaw, a + L, b + L); };
+            const float steady = gainAt (3.5, 4.3), tail = gainAt (5.1, 5.5);
+            std::printf ("    rider fade: steady %+.2f dB, fading tail %+.2f dB\n", steady, tail);
+            check (tail - steady > 3.0f, "Flatliner lifts a phrase that fades at the end (tail " + juce::String (tail - steady, 1) + " dB over the steady part)");
+            check (tail > -0.5f, "and the fading tail isn't turned down (" + juce::String (tail, 1) + " dB)");
+            ai.run ("delete-track", cdd::obj ({ { "track", "Lead Vox" } }));
+        }
 
         // noise removal: a guitar note with gaps, hiss under everything, and 60 Hz hum
         juce::Random rnd (11);

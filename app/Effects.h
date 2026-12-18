@@ -1389,9 +1389,12 @@ private:
 /** Flatliner, the leveler: rides the track's level like a hand on the fader, phrase by phrase, within RANGE dB:
     quiet lines come up and loud ones come down, smoother than a compressor. SECTIONS on (the default): it aims at
     where the track has sat over the last few seconds, so it evens out the phrases while a louder chorus stays louder;
-    off: one fixed TARGET. Below GATE (breaths, gaps) it holds. Cuts move faster than boosts. A 10 ms look-ahead lets
-    it move before a loud or quiet phrase arrives. Same engine as the Flatliner plugin. */
-class RiderEffect : public CDEffect
+    off: one fixed TARGET. Below GATE (breaths, gaps) it holds. Cuts move faster than boosts. Same engine as the
+    Flatliner plugin.
+    In Crucible it also reads the takes ahead (once per file, in the background) and plans its moves over the whole
+    take, so a phrase that fades at the end is already coming up as it fades, instead of the fader still climbing back
+    from the loud words before it. Played live (Sections off, or a take not read yet) it rides as the plugin does. */
+class RiderEffect : public CDEffect, private juce::AsyncUpdater
 {
 public:
     explicit RiderEffect (te::PluginCreationInfo i) : CDEffect (i, {
@@ -1402,32 +1405,224 @@ public:
         { "sections", "Sections", 0, 1, 1, "Off|On" },
         { "output_db", "Output", -12, 12, 0, "dB" } }, 1.0f) {}
     CDD_EFFECT (RiderEffect, "cdRider", "Flatliner", "leveler")
+    ~RiderEffect() override { cancelPendingUpdate(); }
     int latencySamples() const override { return lat; }
     /** Where the fader is now (dB): cuts below 0, boosts above. */
-    float rideDb() const { return engine.faderDb.load(); }
+    float rideDb() const { return planned.load() ? plannedDb.load() : engine.faderDb.load(); }
+
+    static constexpr double hop = 0.01;   // the plan has a fader position every 10 ms of the timeline
+    /** The level of a mono signal every 10 ms (dB), heard as Flatliner hears it: 120 Hz high-pass, 10 ms mean square,
+        15 ms attack, 150 ms release. */
+    static std::vector<float> levelOf (const std::vector<float>& x, double rate)
+    {
+        const double hpC = 1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * 120.0 / rate), fC = 1.0 - std::exp (-1.0 / (0.010 * rate)),
+                     aC = 1.0 - std::exp (-1.0 / (0.015 * rate)), rC = 1.0 - std::exp (-1.0 / (0.150 * rate));
+        const int step = juce::jmax (1, (int) std::lround (hop * rate));
+        std::vector<float> out (x.size() / (size_t) step + 1, -100.0f);
+        double hp = 0, fast = 0, ms = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            hp += hpC * (x[i] - hp);
+            const double y = x[i] - hp;
+            fast += fC * (y * y - fast);
+            ms += (fast > ms ? aC : rC) * (fast - ms);
+            if (i % (size_t) step == 0) out[i / (size_t) step] = (float) (10.0 * std::log10 (ms + 1.0e-10));
+        }
+        return out;
+    }
+    struct Plan { std::vector<float> fader; };   // dB, every 10 ms of the timeline
+    struct PlanSettings { float rangeDb, speed, gateDb; };
+    /** The fader over the whole timeline, from the takes' levels (dB every 10 ms of the timeline, -100 where nothing
+        plays). It aims at where the track sits over ~6 s around each moment (centred: before and after), holds below
+        the gate, and its moves are smoothed both ways in time, so it starts moving before a change, not after.
+        Boosts ease in over ~60% of the live rider's boost time, cuts over its cut time (Speed). Public for the tests. */
+    static std::vector<float> planFader (const std::vector<float>& level, const PlanSettings& st)
+    {
+        const size_t n = level.size();
+        std::vector<float> fader (n, 0.0f);
+        if (n == 0) return fader;
+        const int win = (int) std::lround (6.0 / hop);
+        std::vector<double> sum (n + 1, 0.0), cnt (n + 1, 0.0);
+        for (size_t k = 0; k < n; ++k)
+        {
+            const bool on = level[k] > st.gateDb;
+            sum[k + 1] = sum[k] + (on ? level[k] : 0.0); cnt[k + 1] = cnt[k] + (on ? 1.0 : 0.0);
+        }
+        std::vector<float> want (n, 0.0f);
+        float last = 0.0f;
+        for (size_t k = 0; k < n; ++k)
+        {
+            if (level[k] > st.gateDb)
+            {
+                const size_t a = k >= (size_t) win / 2 ? k - (size_t) win / 2 : 0, b = juce::jmin (n, k + (size_t) win / 2 + 1);
+                const double line = (sum[b] - sum[a]) / juce::jmax (1.0, cnt[b] - cnt[a]);
+                last = juce::jlimit (-st.rangeDb, st.rangeDb, (float) (line - level[k]));
+            }
+            want[k] = last;   // gate closed: hold
+        }
+        const float s = juce::jlimit (0.0f, 1.0f, st.speed);
+        const double downS = 0.001 * (400.0 + (25.0 - 400.0) * s), upS = 0.6 * 0.001 * (1800.0 + (120.0 - 1800.0) * s);
+        auto pass = [&] (bool back)
+        {
+            std::vector<float> y (n);
+            double g = back ? want[n - 1] : want[0];
+            for (size_t j = 0; j < n; ++j)
+            {
+                const size_t k = back ? n - 1 - j : j;
+                const double c = juce::jmin (1.0, hop / (want[k] < g ? downS : upS));
+                g += (want[k] - g) * c; y[k] = (float) g;
+            }
+            return y;
+        };
+        const auto f = pass (false), bk = pass (true);
+        for (size_t k = 0; k < n; ++k) fader[k] = 0.5f * (f[k] + bk[k]);
+        return fader;
+    }
+
 private:
     flat::Engine engine;
     int lat = 0;
-    flat::Params riderParams() const
+    std::atomic<bool> planned { false };
+    std::atomic<float> plannedDb { 0.0f };
+    struct Take { double start, offset, length; std::vector<float> level; juce::File file; };
+    std::vector<Take> takes;
+    std::shared_ptr<const Plan> plan;
+    std::array<float, 4> planFor { -1, -1, -1, -1 };   // range, speed, gate, sections the plan was made with
+    std::atomic<bool> reading { false };
+
+    flat::Params riderParams (bool ride) const
     {
         flat::Params q;
         q.targetDb = p ("target_db"); q.rangeDb = p ("range_db"); q.speed = juce::jlimit (0.0f, 1.0f, p ("speed"));
         q.gateDb = p ("gate_db"); q.follow = p ("sections") >= 0.5f; q.outputDb = p ("output_db");
-        q.lookaheadMs = 10.0f; q.music = 0.0f; q.ride = true;
+        q.lookaheadMs = 10.0f; q.music = 0.0f; q.ride = ride;
         return q;
+    }
+    static juce::String keyOf (const juce::File& f)
+    {
+        return f.getFullPathName() + "|" + juce::String (f.getSize()) + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+    }
+    static std::map<juce::String, std::vector<float>>& cache() { static std::map<juce::String, std::vector<float>> c; return c; }
+    static juce::CriticalSection& cacheLock() { static juce::CriticalSection l; return l; }
+    static std::vector<float> levelOfFile (const juce::File& f)
+    {
+        const auto key = keyOf (f);
+        {
+            const juce::ScopedLock sl (cacheLock());
+            if (auto it = cache().find (key); it != cache().end()) return it->second;
+        }
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+        if (rd == nullptr || rd->sampleRate <= 0) return {};
+        const int n = (int) rd->lengthInSamples;
+        juce::AudioBuffer<float> b ((int) juce::jmax (1u, rd->numChannels), n);
+        rd->read (&b, 0, n, 0, true, true);
+        std::vector<float> mono ((size_t) n);
+        for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < b.getNumChannels(); ++c) v += b.getSample (c, i); mono[(size_t) i] = v / b.getNumChannels(); }
+        auto lv = levelOf (mono, rd->sampleRate);
+        const juce::ScopedLock sl (cacheLock());
+        cache()[key] = lv;
+        return lv;
+    }
+    std::vector<Take> takeList()
+    {
+        std::vector<Take> out;
+        if (auto* t = dynamic_cast<te::AudioTrack*> (getOwnerTrack()))
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::AudioClipBase*> (c))
+                    if (auto f = w->getAudioFile().getFile(); f.existsAsFile())
+                    {
+                        const auto pos = c->getPosition();
+                        out.push_back ({ pos.getStart().inSeconds(), pos.getOffset().inSeconds(), pos.getLength().inSeconds(), {}, f });
+                    }
+        return out;
+    }
+    static std::vector<Take> readLevels (std::vector<Take> list) { for (auto& t : list) t.level = levelOfFile (t.file); return list; }
+    static bool allRead (const std::vector<Take>& list)
+    {
+        const juce::ScopedTryLock sl (cacheLock());
+        if (! sl.isLocked()) return false;
+        for (auto& t : list) if (cache().find (keyOf (t.file)) == cache().end()) return false;
+        return true;
+    }
+    /** The plan from the takes and the settings now. Message thread (or a render's own thread). */
+    void refresh()
+    {
+        const PlanSettings st { stored (indexOf ("range_db")), stored (indexOf ("speed")), stored (indexOf ("gate_db")) };
+        planFor = { st.rangeDb, st.speed, st.gateDb, stored (indexOf ("sections")) };
+        double end = 0; for (auto& t : takes) end = juce::jmax (end, t.start + t.length);
+        std::shared_ptr<Plan> pl;
+        if (! takes.empty() && end > 0)
+        {
+            const size_t frames = (size_t) std::ceil (end / hop) + 1;
+            std::vector<float> level (frames, -100.0f);
+            for (auto& t : takes)
+                for (size_t k = 0; k < frames; ++k)
+                {
+                    const double tl = k * hop;
+                    if (tl < t.start || tl >= t.start + t.length) continue;
+                    const auto fi = (size_t) std::lround ((tl - t.start + t.offset) / hop);
+                    if (fi < t.level.size()) level[k] = t.level[fi];
+                }
+            pl = std::make_shared<Plan>();
+            pl->fader = planFader (level, st);
+        }
+        std::atomic_store (&plan, std::shared_ptr<const Plan> (pl));
+    }
+    void startReading (bool now)
+    {
+        auto list = takeList();
+        if (now || allRead (list)) { takes = readLevels (std::move (list)); refresh(); return; }
+        if (reading.exchange (true)) return;
+        te::Plugin::Ptr self (this);
+        juce::Thread::launch ([self, list]
+        {
+            auto read = readLevels (list);
+            juce::MessageManager::callAsync ([self, read]
+            {
+                if (auto* me = dynamic_cast<RiderEffect*> (self.get())) { me->takes = read; me->reading = false; me->refresh(); }
+            });
+        });
+    }
+    void handleAsyncUpdate() override { refresh(); }
+    bool settingsMoved() const
+    {
+        return std::abs (get (indexOf ("range_db")) - planFor[0]) > 1.0e-4f || std::abs (get (indexOf ("speed")) - planFor[1]) > 1.0e-4f
+            || std::abs (get (indexOf ("gate_db")) - planFor[2]) > 1.0e-4f || std::abs (get (indexOf ("sections")) - planFor[3]) > 1.0e-4f;
     }
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
         engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
-        engine.setParams (riderParams(), true);
+        engine.setParams (riderParams (true), true);
         lat = engine.getLatency();
+        startReading (offlineRenders().load() > 0 || ! juce::MessageManager::existsAndIsCurrentThread());
     }
-    void resetState() override { engine.prepare (sampleRate, maxBlock); engine.setParams (riderParams(), true); }
+    void resetState() override { engine.prepare (sampleRate, maxBlock); engine.setParams (riderParams (true), true); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        engine.setParams (riderParams());
+        const bool follow = p ("sections") >= 0.5f;
+        auto pl = std::atomic_load (&plan);
+        if (pl != nullptr && settingsMoved()) triggerAsyncUpdate();   // the plan is redone off the audio thread
+        const bool usePlan = follow && pl != nullptr && ! pl->fader.empty();
+        planned = usePlan;
+        engine.setParams (riderParams (! usePlan));   // with the plan: the engine only delays the audio (its look-ahead)
         float* ch[2] = { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr };
-        engine.process (ch, blk.getNumChannels() > 1 ? 2 : 1, nullptr, 0, (int) blk.getNumSamples());
+        const int n = (int) blk.getNumSamples();
+        engine.process (ch, blk.getNumChannels() > 1 ? 2 : 1, nullptr, 0, n);
+        if (! usePlan) return;
+        // the engine's delay and the engine's latency cancel: what comes out now is the audio at this block's time
+        const auto& f = pl->fader;
+        float last = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const double pos = (blockTime + i / sampleRate) / hop;
+            const auto k = (size_t) juce::jmax (0.0, std::floor (pos));
+            const float a = k < f.size() ? f[k] : 0.0f, b = k + 1 < f.size() ? f[k + 1] : a;
+            last = a + (b - a) * (float) (pos - std::floor (pos));
+            const float g = juce::Decibels::decibelsToGain (last);
+            for (int c = 0; c < (int) blk.getNumChannels(); ++c) blk.getChannelPointer ((size_t) c)[i] *= g;
+        }
+        plannedDb = last;
     }
 };
 
