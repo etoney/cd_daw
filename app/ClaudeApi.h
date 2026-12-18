@@ -1,6 +1,7 @@
 #pragma once
 // API Mode: with the user's own Anthropic API key, Crucible asks Claude itself (the review after MASTER, a review on
-// REVIEW, reference suggestions on SUGGEST) instead of leaving a request for the Claude app to pick up. Without a key
+// REVIEW, reference suggestions on SUGGEST) instead of leaving a request for the Claude app to pick up. A review
+// comes back with its changes, which Crucible makes (see DawView::apiReview). Without a key
 // nothing changes: the request is copied to paste into Claude.
 #include "Targets.h"
 
@@ -28,12 +29,12 @@ struct ClaudeApi
     static void setModel (const juce::String& m) { auto s = Targets::openSettings(); s->setValue ("claudeModel", m); s->saveIfNeeded(); }
 
     /** One question to Claude: the reply's text. Blocking (call it off the message thread); throws with a plain reason. */
-    static juce::String ask (const juce::String& system, const juce::String& user, bool webSearch)
+    static juce::String ask (const juce::String& system, const juce::String& user, bool webSearch, int maxTokens = 4000)
     {
         auto body = new juce::DynamicObject();
         juce::var b (body);
         body->setProperty ("model", model());
-        body->setProperty ("max_tokens", 4000);
+        body->setProperty ("max_tokens", maxTokens);
         body->setProperty ("system", system);
         auto msg = new juce::DynamicObject();
         msg->setProperty ("role", "user");
@@ -53,7 +54,7 @@ struct ClaudeApi
         if (status != 200)
         {
             const auto why = r["error"]["message"].toString();
-            if (webSearch && why.containsIgnoreCase ("tool")) return ask (system, user, false);   // no web search on this key: answer without it
+            if (webSearch && why.containsIgnoreCase ("tool")) return ask (system, user, false, maxTokens);   // no web search on this key: answer without it
             throw std::runtime_error ((status == 401 ? juce::String ("The API key wasn't accepted")
                                                      : "Claude's API answered " + juce::String (status)) .toStdString()
                                       + (why.isNotEmpty() ? (": " + why).toStdString() : std::string()));

@@ -1369,6 +1369,27 @@ private:
         if (onStage) { try { st = onStage ("mix-status", {})["stage"].toString(); } catch (...) {} }
         return st == "mastered" ? "after_master" : st == "stems" ? "before_mix" : "after_mix";
     }
+    /** The commands a review's changes may use (review post, changes): tracks, their effects and the buses. */
+    static juce::StringArray reviewCommands()
+    {
+        return { "set-track", "add-effect", "set-effect", "remove-effect", "move-effect", "set-folder" };
+    }
+    /** How a review writes its changes (API Mode). */
+    static juce::String reviewEditGuide()
+    {
+        return "Each change is {command, ..., reason}. reason: one short line the user reads in CLAUDE'S CHANGES.\n"
+               "- set-track {track, volume_db | change_db, pan (-1 left..1 right), mute, solo}\n"
+               "- add-effect {track, type, position (1 = first; default last), settings {name: value}, mix (0-1), on}\n"
+               "- set-effect {track, effect, settings {name: value}, mix, on}\n"
+               "- remove-effect {track, effect}, move-effect {track, effect, position}\n"
+               "- set-folder {folder, volume_db | change_db, mute}: a bus's level\n"
+               "add-effect and set-effect also take section: a song section's name (\"Chorus\" = every chorus) or [{start, end}] in seconds; "
+               "the effect then works on just those parts. trim with gain_db +2 in the choruses = the chorus 2 dB louder on that track.\n"
+               "folder (a bus's name, e.g. \"Drums\") in place of track works on that bus's own chain.\n"
+               "track = its number (1 = top), name or id. effect = its number in the chain (1 = first), its type if there's only one, or its id. "
+               "Effect types and their settings (name, min, max, unit) are in effect_types; use only those names and stay in range.\n"
+               "Never change the master bus: MASTER builds it each time. Change the tracks and buses so the next MASTER does better.";
+    }
     juce::var reviewCmd (const juce::var& a)
     {
         const auto action = a.getProperty ("action", "context").toString();
@@ -1389,9 +1410,54 @@ private:
         }
         if (action == "post")
         {
+            // changes that come with the review (API Mode): made now, each with its reason, as one undo step where they can be
+            juce::Array<juce::var> made, skipped;
+            if (auto* ch = a.getProperty ("changes", {}).getArray(); ch != nullptr && ! ch->isEmpty())
+            {
+                if (busyWith) if (const auto what = busyWith(); what.isNotEmpty())
+                    throw CommandError ("Crucible is working (" + what.toStdString() + "): the review's changes have to wait until it's done");
+                juce::Array<juce::var> ok;
+                for (auto& st : *ch)
+                {
+                    const auto c = st.getProperty ("command", "").toString();
+                    if (! reviewCommands().contains (c))
+                        skipped.add (obj ({ { "change", st }, { "why", "a review changes tracks, effects and buses only (" + reviewCommands().joinIntoString (", ") + ")" } }));
+                    else if (st.getProperty ("track", "").toString().equalsIgnoreCase ("master"))
+                        skipped.add (obj ({ { "change", st }, { "why", "MASTER builds the master bus itself: change the mix instead" } }));
+                    else
+                    {
+                        auto copy = juce::JSON::parse (juce::JSON::toString (st, true));   // its own copy, with a reason
+                        if (copy.getProperty ("reason", "").toString().isEmpty())
+                            if (auto* o = copy.getDynamicObject()) o->setProperty ("reason", "From Claude's review");
+                        ok.add (copy);
+                    }
+                }
+                if (! ok.isEmpty())
+                {
+                    try { run ("batch", obj ({ { "steps", ok }, { "reason", "From Claude's review" } })); made = ok; }
+                    catch (const std::exception&)
+                    {   // one change Crucible can't make (a track name that isn't there, a setting out of range): the rest, one by one
+                        for (auto& st : ok)
+                        {
+                            try { run ("batch", obj ({ { "steps", juce::Array<juce::var> { st } } })); made.add (st); }
+                            catch (const std::exception& e) { skipped.add (obj ({ { "change", st }, { "why", juce::String (e.what()) } })); }
+                        }
+                    }
+                }
+            }
             juce::ValueTree rv ("CDREVIEW");
             rv.setProperty ("stage", stage, nullptr);
-            rv.setProperty ("summary", a.getProperty ("summary", "").toString(), nullptr);
+            {
+                auto sum = a.getProperty ("summary", "").toString();
+                if (! made.isEmpty())
+                    sum << (sum.isEmpty() ? "" : " ") << "Claude made " << made.size() << (made.size() == 1 ? " change" : " changes")
+                        << " from this review (in CLAUDE'S CHANGES, each with its reason)"
+                        << (skipped.isEmpty() ? juce::String (".") : "; " + juce::String (skipped.size()) + " couldn't be made.");
+                else if (! skipped.isEmpty())
+                    sum << (sum.isEmpty() ? "" : " ") << "None of its " << skipped.size() << " changes could be made.";
+                rv.setProperty ("summary", sum, nullptr);
+            }
+            rv.setProperty ("made", made.size(), nullptr);
             rv.setProperty ("when", juce::Time::getCurrentTime().formatted ("%b %d, %H:%M"), nullptr);
             if (auto* f = a.getProperty ("findings", {}).getArray())
                 for (auto& x : *f)
@@ -1408,7 +1474,7 @@ private:
             state.appendChild (rv, nullptr);
             state.removeProperty ("cdReviewRequest", nullptr);
             if (session.onChangesChanged) session.onChangesChanged();
-            return obj ({ { "posted", rv.getNumChildren() }, { "stage", stage } });
+            return obj ({ { "posted", rv.getNumChildren() }, { "stage", stage }, { "made", made.size() }, { "skipped", skipped } });
         }
         if (action != "context") throw CommandError ("review action is context, request, post or clear");
 
@@ -1437,6 +1503,11 @@ private:
         out->setProperty ("checklist", juce::var (checklist.at (stage)));
         out->setProperty ("session", describe());
         if (onStage) { try { out->setProperty ("mix_status", onStage ("mix-status", {})); } catch (...) {} }
+        if ((bool) a.getProperty ("with_edit_guide", false))
+        {   // API Mode: Claude answers with the changes themselves, so it needs the commands and every effect's settings
+            out->setProperty ("how_to_change", reviewEditGuide());
+            out->setProperty ("effect_types", describeTypes());
+        }
         const auto ref = session.activeReference();
         Measure refM;
         if (ref.existsAsFile())

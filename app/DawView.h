@@ -2458,7 +2458,8 @@ private:
     //==============================================================================
     // API Mode: Crucible asks Claude itself, with the user's own API key, and shows the answer in CLAUDE'S CHANGES.
     bool apiBusy = false;
-    void apiRun (const juce::String& what, juce::var context, const juce::String& system, bool web, std::function<void (juce::var)> post)
+    void apiRun (const juce::String& what, juce::var context, const juce::String& system, bool web, std::function<void (juce::var)> post,
+                 int maxTokens = 4000)
     {
         if (apiBusy) return;
         apiBusy = true;
@@ -2466,10 +2467,10 @@ private:
         repaint();
         juce::Component::SafePointer<DawView> safe (this);
         const auto user = juce::JSON::toString (context, true);
-        juce::Thread::launch ([safe, user, system, web, post, what]
+        juce::Thread::launch ([safe, user, system, web, post, what, maxTokens]
         {
             juce::var answer; juce::String err;
-            try { answer = ClaudeApi::jsonIn (ClaudeApi::ask (system, user, web)); if (! answer.isObject()) err = "Claude's answer couldn't be read"; }
+            try { answer = ClaudeApi::jsonIn (ClaudeApi::ask (system, user, web, maxTokens)); if (! answer.isObject()) err = "Claude's answer couldn't be read"; }
             catch (const std::exception& e) { err = e.what(); }
             juce::MessageManager::callAsync ([safe, answer, err, post, what]
             {
@@ -2477,13 +2478,15 @@ private:
                 safe->apiBusy = false;
                 if (err.isNotEmpty())
                 {
+                    safe->apiLoop = false; safe->apiRound = 0;   // a review round that failed ends the rounds
                     safe->showActivity ("Claude couldn't finish " + what, false);
                     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Claude (API Mode)", err, "OK", safe.getComponent());
                 }
                 else
                 {
-                    try { post (answer); safe->showActivity ("Claude finished " + what, true); }
-                    catch (const std::exception& e) { safe->showActivity ("Claude's answer couldn't be used", false); juce::ignoreUnused (e); }
+                    // post says what happened next (changes made, REFINE started), so its line is the one left showing
+                    try { safe->showActivity ("Claude finished " + what, true); post (answer); }
+                    catch (const std::exception& e) { safe->apiLoop = false; safe->apiRound = 0; safe->showActivity ("Claude's answer couldn't be used", false); juce::ignoreUnused (e); }
                     safe->side.show (true);
                     safe->side.refreshChanges();
                 }
@@ -2491,23 +2494,80 @@ private:
             });
         });
     }
-    void apiReview (const juce::String& stage)
+    /** API Mode's review rounds: after MASTER, Claude reviews and makes its changes; Crucible runs REFINE and MASTER and
+        Claude reviews again, until a review finds nothing worth changing or after apiMaxRounds reviews (the last only reports). */
+    static constexpr int apiMaxRounds = 3;
+    int apiRound = 0;        // the review round in progress (0: none)
+    bool apiLoop = false;    // REFINE then MASTER were started by a review round
+    void apiReview (const juce::String& stage, bool continuing = false)
     {
+        apiRound = continuing ? apiRound + 1 : 1;
+        const bool afterMaster = stage == "after_master";
+        const bool lastRound = afterMaster && apiRound >= apiMaxRounds;
         juce::var ctx;
-        try { ctx = control.run ("review", obj ({ { "action", "context" }, { "stage", stage } })); }
-        catch (const std::exception& e) { showActivity (e.what(), false); return; }
-        const juce::String system =
-            "You are Claude, reviewing a song inside CDMC Crucible, Castle Danger Music Company's stem mixing and mastering app. "
-            "You get the session and measurements as JSON: the tracks with their chains and levels, the mix or master measured "
-            "against the user's reference song, and a checklist for this stage. Follow the checklist. Be specific and practical: "
-            "name tracks, dB, frequency bands and sections; say what to change first and why. Plain words a musician uses. "
-            "Reply with only a JSON object, nothing else: {\"summary\": \"two or three sentences\", \"findings\": "
-            "[{\"kind\": \"issue\" or \"good\" or \"suggestion\", \"text\": \"one or two sentences\", \"track\": \"track name or empty\"}]} "
-            "with 3 to 8 findings.";
-        apiRun ("reviewing the " + juce::String (stage == "after_master" ? "master" : "mix"), ctx, system, false, [this, stage] (juce::var a)
+        try { ctx = control.run ("review", obj ({ { "action", "context" }, { "stage", stage }, { "with_edit_guide", ! lastRound } })); }
+        catch (const std::exception& e) { apiLoop = false; apiRound = 0; showActivity (e.what(), false); return; }
+        if (auto* o = ctx.getDynamicObject())
         {
-            control.run ("review", obj ({ { "action", "post" }, { "stage", stage }, { "summary", a["summary"] }, { "findings", a["findings"] } }));
-        });
+            if (afterMaster) o->setProperty ("round", juce::String (apiRound) + " of " + juce::String (apiMaxRounds));
+            o->setProperty ("what_happens_next", lastRound
+                ? juce::String ("This is the last review round: report only, make no changes (changes: []).")
+                : afterMaster ? juce::String ("Crucible makes your changes, then runs REFINE (it keeps them and fits the rest around them) and "
+                                              "MASTER, and asks you to review the new master. Return changes: [] when the master is as close to "
+                                              "the reference as this song allows, or the remaining differences come from the reference itself.")
+                : stage == "after_mix" ? juce::String ("Crucible makes your changes now; the user then presses REFINE, which keeps them.")
+                                       : juce::String ("Crucible makes your changes now (the setup: track types, mutes, levels); then the user presses MIX."));
+        }
+        const juce::String system =
+            "You are Claude, reviewing a song inside CDMC Crucible, Castle Danger Music Company's stem mixing and mastering app, "
+            "and making the changes yourself. You get the session and measurements as JSON: the tracks with their chains and levels, "
+            "the mix or master measured against the user's reference song, a checklist for this stage, what happens next, how to "
+            "write a change (how_to_change) and every effect's settings (effect_types). Follow the checklist. Be specific and practical: "
+            "name tracks, dB, frequency bands and sections. Plain words a musician uses. "
+            "Changes: only what the review found, each one small and safe (levels by 3 dB or less, an EQ band by 4 dB or less, "
+            "an existing effect adjusted before a new one is added), the most important first, at most 12. Never undo the user's own "
+            "choices: section directions, notes and the levels and effects they set by hand stay as they are. If nothing is worth "
+            "changing, changes is []. "
+            "Reply with only a JSON object, nothing else: {\"summary\": \"two or three sentences\", \"findings\": "
+            "[{\"kind\": \"issue\" or \"good\" or \"suggestion\", \"text\": \"one or two sentences\", \"track\": \"track name or empty\"}], "
+            "\"changes\": [{\"command\": \"set-track\", \"track\": \"Bass\", \"change_db\": -1.5, \"reason\": \"one short line\"}]} "
+            "with 3 to 8 findings.";
+        const juce::String what = "reviewing the " + juce::String (afterMaster ? "master" : "mix")
+                                + (afterMaster && apiRound > 1 ? " (round " + juce::String (apiRound) + ")" : juce::String());
+        apiRun (what, ctx, system, false, [this, stage, afterMaster, lastRound] (juce::var a)
+        {
+            auto changes = lastRound ? juce::var (juce::Array<juce::var>()) : a["changes"];
+            if (! changes.isArray()) changes = juce::Array<juce::var>();
+            auto r = control.run ("review", obj ({ { "action", "post" }, { "stage", stage }, { "summary", a["summary"] },
+                                                   { "findings", a["findings"] }, { "changes", changes } }));
+            const int made = (int) r["made"];
+            const int skipped = r["skipped"].getArray() != nullptr ? r["skipped"].getArray()->size() : 0;
+            const juce::String madeWords = juce::String (made) + (made == 1 ? " change" : " changes")
+                                         + (skipped > 0 ? " (" + juce::String (skipped) + " couldn't be made)" : juce::String());
+            if (afterMaster && made > 0 && ! lastRound)
+            {   // the next round: REFINE keeps Claude's changes and fits the rest; MASTER follows (revealWhatWasMade)
+                try
+                {
+                    control.run ("refine", {});
+                    apiLoop = true;
+                    showActivity ("Claude made " + madeWords + ": refining, then mastering again", true);
+                    stageBar.refresh();
+                    return;
+                }
+                catch (const std::exception& e) { showActivity (juce::String ("REFINE couldn't start: ") + e.what(), false); }
+            }
+            const bool wasLooping = apiLoop || apiRound > 1;
+            apiLoop = false;
+            if (afterMaster && wasLooping)
+            {   // the rounds are over: the last master is the one to hear
+                if (auto mf = autoMix.masterFileNow(); mf.existsAsFile() && revealFiles) mf.revealToUser();
+                showActivity (made == 0 && ! lastRound ? "Claude's review: nothing more to change after " + juce::String (apiRound) + " rounds"
+                                                       : "Claude's review rounds done (" + juce::String (apiRound) + ")", true);
+            }
+            else if (made > 0)
+                showActivity ("Claude made " + madeWords + juce::String (stage == "after_mix" ? ": REFINE keeps them" : stage == "before_mix" ? ": ready for MIX" : ""), true);
+            apiRound = 0;
+        }, 8000);
     }
     void apiSuggest()
     {
@@ -2528,7 +2588,7 @@ private:
     {
         auto* w = new juce::AlertWindow ("API Mode",
             "With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, REVIEW and SUGGEST answer "
-            "right here, no pasting. Use is billed to your API account by Anthropic. The key is kept in Crucible's settings on this "
+            "right here, no pasting, and reviews make their own changes (after MASTER: REFINE, MASTER and review again, up to 3 rounds). Use is billed to your API account by Anthropic. The key is kept in Crucible's settings on this "
             "computer. Mix > Claude switches between API Mode and Desktop Mode (requests copied to paste into the Claude app) "
             "without clearing the key.",
             juce::MessageBoxIconType::NoIcon, this);
@@ -2764,8 +2824,19 @@ private:
     void revealWhatWasMade()
     {
         const auto kind = autoMix.kind();
-        if (! revealFiles || (kind != "master" && kind != "export" && kind != "refine") || autoMix.lastError().isNotEmpty()
-            || autoMix.status()["doing"].toString() == "Stopped") return;
+        const bool failed = autoMix.lastError().isNotEmpty() || autoMix.status()["doing"].toString() == "Stopped";
+        if (apiLoop)
+        {   // a review round (API Mode): REFINE goes on to MASTER, MASTER to the next review; STOP or an error ends the rounds
+            if (failed || ! ClaudeApi::on()) { apiLoop = false; apiRound = 0; }
+            else if (kind == "refine")
+            {
+                try { control.run ("master", {}); stageBar.refresh(); }
+                catch (const std::exception& e) { apiLoop = false; apiRound = 0; showActivity (juce::String ("MASTER couldn't start: ") + e.what(), false); }
+                return;
+            }
+            else if (kind == "master" && autoMix.masterFileNow().existsAsFile()) { apiReview ("after_master", true); return; }
+        }
+        if (! revealFiles || (kind != "master" && kind != "export" && kind != "refine") || failed) return;
         juce::File made = autoMix.exportedFiles().isEmpty() ? autoMix.masterFileNow() : juce::File (autoMix.exportedFiles()[0]);
         if (made.existsAsFile()) made.revealToUser();
         if (kind == "master" && made.existsAsFile() && ClaudeApi::on()) { apiReview ("after_master"); return; }   // API Mode: Claude reviews it now

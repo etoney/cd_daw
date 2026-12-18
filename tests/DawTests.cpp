@@ -2111,6 +2111,29 @@ int main (int argc, char** argv)
             bool threw = false;
             try { c.run ("review", cdd::obj ({ { "action", "post" } })); } catch (const std::exception&) { threw = true; }
             check (threw, "a review with nothing in it is refused");
+
+            // API Mode: the review comes with its changes, and Crucible makes them
+            auto guided = c.run ("review", cdd::obj ({ { "stage", "after_mix" }, { "with_edit_guide", true } }));
+            check (guided["how_to_change"].toString().contains ("set-track") && guided["effect_types"].isObject(),
+                   "API Mode's review context says how to write a change and lists every effect's settings");
+            auto bassDb = [&c] { for (auto& t : *c.run ("session", {})["tracks"].getArray()) if (t["name"] == "Bass") return (double) t["volume_db"]; return -999.0; };
+            const double bassBefore = bassDb();
+            const int masterFxBefore = s.masterChain().size();
+            const int changesBefore = s.changes.size();
+            auto r = c.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_mix" }, { "summary", "The bass is too loud." },
+                { "changes", juce::Array<juce::var> {
+                    cdd::obj ({ { "command", "set-track" }, { "track", "Bass" }, { "change_db", -2.0 }, { "reason", "2 dB over the reference's low end" } }),
+                    cdd::obj ({ { "command", "set-track" }, { "track", "No Such Track" }, { "change_db", -1.0 } }),
+                    cdd::obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "limiter" } }),
+                    cdd::obj ({ { "command", "delete-track" }, { "track", "Bass" } }) } } }));
+            const double bassAfter = bassDb();
+            check ((int) r["made"] == 1 && r["skipped"].getArray()->size() == 3 && std::abs (bassAfter - bassBefore + 2.0) < 0.01,
+                   "the review's good change is made; one Crucible can't make, the master bus and a deleted track are skipped");
+            check (s.changes.size() == changesBefore + 1 && s.changes.getLast().reason == "2 dB over the reference's low end"
+                   && s.masterChain().size() == masterFxBefore && bassAfter > -999.0,
+                   "it's in CLAUDE'S CHANGES with its reason; the master bus and the tracks are untouched");
+            check (s.edit().state.getChildWithName ("CDREVIEW")["summary"].toString().contains ("Claude made 1 change"),
+                   "the review says what Claude changed");
         }
 
         // several tracks moved together

@@ -370,6 +370,12 @@
 <section id="api">
   <h2>API Mode</h2>
   <p>With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, the reviews you ask for and SUGGEST answer right inside Crucible, no pasting. While Claude works, the CLAUDE light says <i>CLAUDE IS WORKING</i>.</p>
+  <p><b>Reviews make their own changes.</b> In API Mode, Claude doesn't just list what to change: it makes the changes itself, small and safe ones on the tracks, their effects and the buses, never the master bus. Each shows in CLAUDE'S CHANGES with its reason, and Undo takes them back. Your section directions, notes and your own changes are left as they are.</p>
+  <ul>
+    <li><b>After MASTER</b>, the review rounds run by themselves: Claude reviews the master and makes its changes, Crucible runs REFINE (keeping them) and MASTER again, and Claude reviews the new master. This repeats until Claude finds nothing worth changing, at most 3 reviews (the third only reports). The master's folder opens when the rounds are done. STOP ends the rounds.</li>
+    <li><b>A review after MIX</b> makes its changes; REFINE keeps them when you press it.</li>
+    <li><b>A review before MIX</b> fixes the setup (track types, mutes, levels); then press MIX.</li>
+  </ul>
   <ol class="steps">
     <li>Mix › Claude › <b>API Key and Model…</b></li>
     <li>Paste your API key and pick the model: Claude Opus 5.5 (best, the default), Sonnet 5.5, or Haiku 5.5 (quickest).</li>
