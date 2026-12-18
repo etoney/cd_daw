@@ -1489,6 +1489,7 @@ private:
     std::shared_ptr<const Plan> plan;
     std::array<float, 4> planFor { -1, -1, -1, -1 };   // range, speed, gate, sections the plan was made with
     std::atomic<bool> reading { false };
+    juce::CriticalSection takesLock;   // takes are set on a render's thread or the message thread
 
     flat::Params riderParams (bool ride) const
     {
@@ -1550,6 +1551,7 @@ private:
     {
         const PlanSettings st { stored (indexOf ("range_db")), stored (indexOf ("speed")), stored (indexOf ("gate_db")) };
         planFor = { st.rangeDb, st.speed, st.gateDb, stored (indexOf ("sections")) };
+        const juce::ScopedLock sl (takesLock);
         double end = 0; for (auto& t : takes) end = juce::jmax (end, t.start + t.length);
         std::shared_ptr<Plan> pl;
         if (! takes.empty() && end > 0)
@@ -1568,11 +1570,12 @@ private:
             pl->fader = planFader (level, st);
         }
         std::atomic_store (&plan, std::shared_ptr<const Plan> (pl));
+        trace ("rider: planned " + juce::String (takes.size()) + " takes, " + juce::String (pl != nullptr ? (int) pl->fader.size() : -1) + " frames");
     }
     void startReading (bool now)
     {
         auto list = takeList();
-        if (now || allRead (list)) { takes = readLevels (std::move (list)); refresh(); return; }
+        if (now || allRead (list)) { { auto read = readLevels (std::move (list)); const juce::ScopedLock sl (takesLock); takes = std::move (read); } refresh(); return; }
         if (reading.exchange (true)) return;
         te::Plugin::Ptr self (this);
         juce::Thread::launch ([self, list]
@@ -1580,7 +1583,7 @@ private:
             auto read = readLevels (list);
             juce::MessageManager::callAsync ([self, read]
             {
-                if (auto* me = dynamic_cast<RiderEffect*> (self.get())) { me->takes = read; me->reading = false; me->refresh(); }
+                if (auto* me = dynamic_cast<RiderEffect*> (self.get())) { { const juce::ScopedLock sl (me->takesLock); me->takes = read; } me->reading = false; me->refresh(); }
             });
         });
     }
@@ -1595,6 +1598,7 @@ private:
         engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
         engine.setParams (riderParams (true), true);
         lat = engine.getLatency();
+        trace ("rider: prepare, offline " + juce::String (offlineRenders().load()) + ", message thread " + juce::String ((int) juce::MessageManager::existsAndIsCurrentThread()));
         startReading (offlineRenders().load() > 0 || ! juce::MessageManager::existsAndIsCurrentThread());
     }
     void resetState() override { engine.prepare (sampleRate, maxBlock); engine.setParams (riderParams (true), true); }
