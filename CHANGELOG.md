@@ -6,6 +6,12 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 63 - 2026-12-18
+- A new Castle Danger Chorus: up to eight voices spread across the stereo field, each swaying on its own, with four modes (Lush, Ensemble, Dimension, Vintage). The bass stays out of it. Your older sessions keep their chorus.
+- The Flanger is no longer offered (sessions that use it still open and play).
+- Click an effect's tag on part of a track to open that effect in the chain.
+- Adding an effect no longer jumps the track list back to the top.
+
 ## 0.1.0 build 62 - 2026-12-18
 - MIX now spreads wide stereo synths and pads too: each is narrowed to about half its width (low end kept mono) and moved to its own side, so several synths sit side by side instead of stacking into one wash. The most prominent one stays in the middle.
 - Fixed a crash that could happen near the end of MASTER, while it wrote the master file.

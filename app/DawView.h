@@ -33,6 +33,9 @@ struct View
     juce::String selectedMarker;   // a section marker picked in the ruler: Left/Right nudge it, Delete removes it
     std::function<void()> changed;
     std::function<void (te::AudioTrack*, double, double)> onHighlightMenu;   // right-click on the highlight
+    // the effect labels on parts of tracks: a click on one (in the lanes' coordinates) opens that effect in the chain
+    std::function<bool (juce::Point<int>)> effectLabelClick;
+    std::function<void (te::AudioTrack*, CDEffect*)> showEffect;
 
     /** The rows, top to bottom: folders (a slim row) and the tracks in them (hidden while the folder is closed). */
     struct Row { te::Track* track = nullptr; bool folder = false; int y = 0, h = 0; };
@@ -179,6 +182,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (! e.mods.isPopupMenu() && view.effectLabelClick
+            && view.effectLabelClick (e.getEventRelativeTo (getParentComponent()).getPosition())) { labelClicked = true; return; }
+        labelClicked = false;
         if (! e.mods.isPopupMenu() || ! view.hasHighlight()) { grabKeyboardFocus(); view.select (clip.get()); }
         forwarding = forward && forward (e.getEventRelativeTo (getParentComponent()), 0);   // a plain drag highlights; Cmd/Ctrl-drag moves it
         if (forwarding) return;
@@ -190,6 +196,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (labelClicked) return;
         if (forwarding) { forward (e.getEventRelativeTo (getParentComponent()), 1); return; }
         if (e.mods.isPopupMenu()) return;
         if (! dragging && e.getDistanceFromDragStart() < 3) return;
@@ -220,6 +227,7 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (labelClicked) { labelClicked = false; return; }
         if (forwarding) { forward (e.getEventRelativeTo (getParentComponent()), 2); forwarding = false; return; }
         dragging = false; snappedNow = false; repaint();
     }
@@ -297,7 +305,7 @@ private:
     std::function<te::AudioTrack*(int)> findTrack;
     std::unique_ptr<te::SmartThumbnail> thumb;
     double dragStart = 0.0;
-    bool dragging = false, snappedNow = false, forwarding = false;
+    bool dragging = false, snappedNow = false, forwarding = false, labelClicked = false;
 };
 
 //==============================================================================
@@ -566,7 +574,11 @@ private:
 class Lanes : public juce::Component
 {
 public:
-    Lanes (Session& s, View& v) : session (s), view (v) {}
+    Lanes (Session& s, View& v) : session (s), view (v)
+    {
+        view.effectLabelClick = [this] (juce::Point<int> p) { return clickEffectLabel (p); };
+    }
+    ~Lanes() override { view.effectLabelClick = nullptr; }
 
     void rebuild()
     {
@@ -669,7 +681,8 @@ public:
                 g.drawText (timeString (view.hlStart, false) + " - " + timeString (view.hlEnd, false) + "   RIGHT-CLICK FOR EFFECTS, SECTION, NOTE",
                             band.reduced (6, 4).toNearestInt(), juce::Justification::topLeft, true);
             }
-        // effects on part of a track: where each one works, marked along the bottom of its track
+        // effects on part of a track: where each one works, marked along the bottom of its track (a click opens it)
+        labelHits.clear();
         for (auto* t : session.tracks())
             if (auto* r = view.rowOf (t))
             {
@@ -692,6 +705,7 @@ public:
                         g.setColour (neo::amber.withAlpha (on ? 0.9f : 0.35f)); g.drawRoundedRectangle (band, 3.0f, 1.0f);
                         g.setFont (neo::caps (8.0f));
                         g.drawText (label, band.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
+                        labelHits.push_back ({ band.toNearestInt(), t, fx });
                     }
                 }
             }
@@ -771,8 +785,29 @@ public:
         repaint();
         return true;
     }
+    /** A click on the label of an effect on part of a track: that effect opens in the chain. */
+    bool clickEffectLabel (juce::Point<int> p)
+    {
+        for (auto it = labelHits.rbegin(); it != labelHits.rend(); ++it)
+            if (it->area.expanded (0, 1).contains (p))
+            {
+                auto* t = it->track; auto* fx = it->fx;
+                bool stillThere = false;   // (the chain may have changed since the paint)
+                for (auto* f : Session::chain (*t)) stillThere = stillThere || f == fx;
+                if (stillThere && view.showEffect) view.showEffect (t, fx);
+                return stillThere;
+            }
+        return false;
+    }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        bool over = false;
+        for (auto& h : labelHits) over = over || h.area.contains (e.getPosition());
+        setMouseCursor (over ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (! e.mods.isPopupMenu() && clickEffectLabel (e.getPosition())) return;
         if (! e.mods.isPopupMenu() && ! e.mods.isCommandDown())
         {   // a click puts the playhead there (and the old highlight away); a drag from here highlights
             view.select (nullptr);
@@ -792,6 +827,8 @@ private:
     View& view;
     juce::OwnedArray<ClipView> clips;
     bool highlighting = false;
+    struct LabelHit { juce::Rectangle<int> area; te::AudioTrack* track; CDEffect* fx; };
+    std::vector<LabelHit> labelHits;
     double snapBeat (double t) const
     {
         t = juce::jmax (0.0, t);
@@ -1630,6 +1667,7 @@ public:
         area.onLayoutChanged = [this] { layoutArea(); };
         area.onUngroup = [this] { if (! session.folders().isEmpty()) toggleFolders(); };
         view.onHighlightMenu = [this] (te::AudioTrack* t, double a, double b) { highlightMenu (t, a, b); };
+        view.showEffect = [this] (te::AudioTrack* t, CDEffect* fx) { side.show (false); selectTrack (t); chainPanel.reveal (fx); };   // the CHAIN tab, that track, that card
         ruler.onRangeMenu = [this] (double a, double b) { spanMenu (a, b); };
         ruler.onSectionMenu = [this] (juce::ValueTree v) { sectionMenu (v); };
         ruler.onNoteMenu = [this] (juce::ValueTree v) { noteMenu (v); };
@@ -2029,6 +2067,7 @@ public:
     void testToggleFolders() { toggleFolders(); }
     Session& getSession() { return session; }
     View& getView() { return view; }
+    juce::Viewport& tracksViewport() { return viewport; }
     void selectTrack (te::AudioTrack* t)
     {
         if (t != nullptr && ! view.selection.contains (t)) { view.selection.clearQuick(); view.selection.add (t); view.anchor = t; }
@@ -2060,6 +2099,8 @@ public:
     }
     void rebuild()
     {
+        // the list stays where it was scrolled (adding an effect rebuilds everything, and that used to jump to the top)
+        const auto keepScroll = viewport.getViewPosition();
         auto all = session.tracks();
         for (int i = view.selection.size(); --i >= 0;) if (! all.contains (view.selection[i])) view.selection.remove (i);
         if (! all.contains (view.anchor)) view.anchor = nullptr;
@@ -2078,6 +2119,7 @@ public:
         side.refreshChanges();
         viewport.setVisible (! session.tracks().isEmpty());   // empty: the drop hint shows instead
         layoutArea();
+        viewport.setViewPosition (keepScroll);   // (clamped to what's there now)
         repaintAll();
     }
 
@@ -2887,6 +2929,7 @@ private:
             safe->repaintAll();
         });
     }
+public:
     /** An effect on part of a track: only that part feeds it (a reverb's or echo's tail rings on after it). */
     void addSectionEffect (te::AudioTrack& t, const juce::String& kind, double a, double b)
     {
@@ -2901,6 +2944,7 @@ private:
         needsRefresh = true;
         repaintAll();
     }
+private:
     void sectionMenu (juce::ValueTree sec)
     {
         juce::PopupMenu m;

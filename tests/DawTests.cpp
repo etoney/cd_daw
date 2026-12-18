@@ -406,7 +406,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 27, "27 effect types to choose from (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 26, "26 effect types to choose from (the flanger is no longer offered) (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -2585,6 +2585,138 @@ int main (int argc, char** argv)
                "synths: the wide pad is narrowed (" + juce::String (w != nullptr ? w->stored (w->indexOf ("width")) : -1.0f) + "%) with its low end mono");
         check (cdd::Session::firstOfKind (byName ("Synth Lead"), "width") == nullptr && cdd::Session::firstOfKind (byName ("Synth Arp"), "width") == nullptr,
                "synths: parts that aren't wide, or stay in the middle, aren't narrowed");
+    }
+    if (only.isEmpty() || only == "scrollkeep")
+    {   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
+        auto enginePtr = cdd::makeEngine ("DawTestsScroll");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        auto sd = dir.getChildFile ("scrollkeep"); sd.createDirectory();
+        juce::Array<juce::File> stems;
+        for (int i = 0; i < 14; ++i) stems.add (writeWav (sd.getChildFile ("Track " + juce::String (i + 1) + ".wav"), 4.0, 0, 0.3f, 220.0 + 20 * i));
+        s.addStems (stems);
+        cdd::DawView v (engine, s);
+        v.setSize (1400, 700);
+        pump (300);
+        auto& vp = v.tracksViewport();
+        vp.setViewPosition (0, 700);
+        pump (100);
+        const int y0 = vp.getViewPositionY();
+        auto* t = s.tracks()[10];
+        v.selectTrack (t);
+        v.addSectionEffect (*t, "reverb", 1.0, 2.0);
+        pump (400);
+        check (y0 > 300 && vp.getViewPositionY() == y0, "adding an effect to part of a track keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
+        t->edit.getUndoManager().beginNewTransaction ("Add effect");
+        cdd::Session::addEffect (*t, "eq");
+        pump (400);
+        check (vp.getViewPositionY() == y0, "adding an effect to a track keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
+        // a click on the label of an effect on part of a track opens that effect in the chain
+        {
+            auto* other = s.tracks()[11];
+            v.selectTrack (other);
+            pump (100);
+            v.repaint(); pump (100);
+            auto snapImg = v.createComponentSnapshot (v.getLocalBounds());   // paints the lanes, which places the labels
+            juce::ignoreUnused (snapImg);
+            auto* row = v.getView().rowOf (t);
+            const double mid = 1.5;
+            const juce::Point<int> p (v.getView().x (mid), row->y + row->h - 10);
+            const bool opened = v.getView().effectLabelClick && v.getView().effectLabelClick (p);
+            pump (200);
+            check (opened && v.getView().selectedTrack == t, "a click on a part effect's label selects its track");
+            bool shown = false;
+            for (auto* fx : cdd::Session::chain (*t))
+                if (fx->isSectionEffect()) shown = cdd::EffectCard::openIds().count (fx->itemID.toString()) > 0;
+            check (shown, "and opens that effect's card in the chain");
+            check (vp.getViewPositionY() == y0, "and the track list stays where it was");
+            if (shots != juce::File()) snapshot (v, shots.getChildFile ("label_opens_effect.png"));
+        }
+    }
+    if (only.isEmpty() || only == "chorus")
+    {   // the Castle Danger chorus: wide, as loud as it came in, no bass in the voices, untouched at MIX 0, no clicks
+        auto enginePtr = cdd::makeEngine ("DawTestsChorus");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        auto cd = dir.getChildFile ("chorus"); cd.createDirectory();
+        const double sr = 44100.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const char* name, std::function<float (double)> gen, double seconds)
+        {
+            juce::AudioBuffer<float> b (1, (int) (seconds * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = cd.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (32));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        // a mono "synth": a saw-ish tone at 330 Hz, plus a separate 60 Hz bass tone on its own track
+        auto tone = write ("Synth.wav", [&] (double t) { double v = 0; for (int h = 1; h <= 6; ++h) v += std::sin (twoPi * 330 * h * t) / h; return (float) (0.2 * v); }, 4.0);
+        auto bass = write ("Bass.wav", [&] (double t) { return (float) (0.4 * std::sin (twoPi * 60 * t)); }, 4.0);
+        s.addStems ({ tone, bass });
+        auto mixOf = [&] (const char* name) { auto f = cd.getChildFile (name); s.renderMix (f, 32); return readWav (f); };
+        auto rmsOf = [] (const Rendered& r, int c, double a, double b)
+        {
+            double sum = 0; int n = 0;
+            for (int i = (int) (a * r.sr); i < (int) (b * r.sr) && i < r.buf.getNumSamples(); ++i) { const double x = r.buf.getSample (juce::jmin (c, r.buf.getNumChannels() - 1), i); sum += x * x; ++n; }
+            return n > 0 ? 10.0 * std::log10 (sum / n + 1e-20) : -200.0;
+        };
+        auto corr = [] (const Rendered& r, double a, double b)
+        {
+            double lr = 0, ll = 0, rr = 0;
+            for (int i = (int) (a * r.sr); i < (int) (b * r.sr) && i < r.buf.getNumSamples(); ++i)
+            { const double l = r.buf.getSample (0, i), x = r.buf.getSample (1, i); lr += l * x; ll += l * l; rr += x * x; }
+            return lr / std::sqrt (ll * rr + 1e-20);
+        };
+        ai.run ("set-track", cdd::obj ({ { "track", "Bass" }, { "mute", true } }));
+        auto dry = mixOf ("dry.wav");
+        auto r = ai.run ("add-effect", cdd::obj ({ { "track", "Synth" }, { "type", "chorus" }, { "settings", cdd::obj ({ { "mix", 1.0 } }) } }));
+        const auto fxId = r["effect"].toString().isNotEmpty() ? r["effect"] : r["id"];
+        auto wet = mixOf ("wet.wav");
+        const double cDry = corr (dry, 0.5, 3.5), cWet = corr (wet, 0.5, 3.5);
+        std::printf ("    left-right likeness: dry %.2f, chorus %.2f\n", cDry, cWet);
+        check (cDry > 0.99 && cWet < 0.6, "chorus: a mono part comes out wide (left-right likeness " + juce::String (cWet, 2) + ")");
+        const double lvlDry = 0.5 * (rmsOf (dry, 0, 0.5, 3.5) + rmsOf (dry, 1, 0.5, 3.5)), lvlWet = 0.5 * (rmsOf (wet, 0, 0.5, 3.5) + rmsOf (wet, 1, 0.5, 3.5));
+        check (std::abs (lvlWet - lvlDry) < 3.0, "chorus: about as loud as it came in (" + juce::String (lvlWet - lvlDry, 1) + " dB)");
+        // the sound moves: its level in 50 ms windows wavers (voices drifting against each other)
+        {
+            juce::Array<double> w;
+            for (double t = 0.5; t < 3.5; t += 0.05) w.add (rmsOf (wet, 0, t, t + 0.05));
+            double mn = 1e9, mx = -1e9; for (auto x : w) { mn = juce::jmin (mn, x); mx = juce::jmax (mx, x); }
+            check (mx - mn > 0.5, "chorus: the voices move against each other (" + juce::String (mx - mn, 1) + " dB of shimmer)");
+        }
+        // no clicks: no sample-to-sample jump far bigger than the dry sound has
+        {
+            auto maxStep = [] (const Rendered& x) { float m = 0; for (int c = 0; c < x.buf.getNumChannels(); ++c) for (int i = (int) (0.2 * x.sr); i + 1 < x.buf.getNumSamples(); ++i) m = juce::jmax (m, std::abs (x.buf.getSample (c, i + 1) - x.buf.getSample (c, i))); return m; };
+            check (maxStep (wet) < 1.5f * maxStep (dry) + 0.01f, "chorus: no clicks (largest step " + juce::String (maxStep (wet), 3) + " against " + juce::String (maxStep (dry), 3) + ")");
+        }
+        // every mode, and eight voices with feedback: still sound, still finite
+        for (int mode = 0; mode < 4; ++mode)
+        {
+            ai.run ("set-effect", cdd::obj ({ { "track", "Synth" }, { "effect", fxId }, { "settings", cdd::obj ({ { "mode", mode }, { "voices", 8 }, { "feedback", 0.6 } }) } }));
+            auto m = mixOf ("mode.wav");
+            const double lv = rmsOf (m, 0, 0.5, 3.5);
+            check (std::isfinite (lv) && lv > lvlDry - 9.0 && lv < lvlDry + 6.0, "chorus: mode " + juce::String (mode) + " with 8 voices and feedback stays in range (" + juce::String (lv - lvlDry, 1) + " dB)");
+        }
+        // MIX 0: the sound untouched
+        ai.run ("set-effect", cdd::obj ({ { "track", "Synth" }, { "effect", fxId }, { "settings", cdd::obj ({ { "mix", 0.0 } }) } }));
+        {
+            auto z = mixOf ("mix0.wav");
+            double d = 0; for (int i = 0; i < juce::jmin (z.buf.getNumSamples(), dry.buf.getNumSamples()); ++i) d = juce::jmax (d, (double) std::abs (z.buf.getSample (0, i) - dry.buf.getSample (0, i)));
+            check (d < 1e-4, "chorus: at MIX 0 the sound is untouched (" + juce::String (d, 6) + ")");
+        }
+        // the low end stays out of the voices: a bass tone through the chorus alone (MIX 100%) comes out far quieter
+        ai.run ("set-track", cdd::obj ({ { "track", "Synth" }, { "mute", true } }));
+        ai.run ("set-track", cdd::obj ({ { "track", "Bass" }, { "mute", false } }));
+        auto bassDry = mixOf ("bass dry.wav");
+        ai.run ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "chorus" }, { "settings", cdd::obj ({ { "mix", 1.0 } }) } }));
+        auto bassWet = mixOf ("bass wet.wav");
+        const double bassDrop = 0.5 * (rmsOf (bassWet, 0, 0.5, 3.5) + rmsOf (bassWet, 1, 0.5, 3.5)) - 0.5 * (rmsOf (bassDry, 0, 0.5, 3.5) + rmsOf (bassDry, 1, 0.5, 3.5));
+        check (bassDrop < -10.0, "chorus: the low end stays out of the voices (60 Hz " + juce::String (bassDrop, 1) + " dB in them)");
+        // the flanger is no longer offered
+        bool offered = false; for (auto& et : cdd::effectTypes()) if (juce::String (et.kind) == "flanger") offered = true;
+        check (! offered, "the flanger is no longer offered");
     }
     if (only.isEmpty() || only == "pitchmix")
     {   // MIX adds Pitch only to a vocal with held notes clearly off, ahead of its compressor, and says where
