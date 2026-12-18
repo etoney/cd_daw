@@ -5,6 +5,7 @@
 #include <cstdio>
 #include "DawLink.h"
 #include "ReferencePlayer.h"
+#include "ClaudeConnect.h"
 
 namespace te = tracktion;
 using namespace std::literals;
@@ -136,6 +137,28 @@ int main (int argc, char** argv)
     dir.deleteRecursively(); dir.createDirectory();
     const juce::String only = std::getenv ("CDD_ONLY") != nullptr ? std::getenv ("CDD_ONLY") : "";   // run one part: stages, limiter   // run one part: stages, limiter
 
+    if (only.isEmpty() || only == "basics")
+    {   // Crucible is put back into a copy of Claude's settings that lacks it, only if another copy has it
+        auto d = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_claude_connect");
+        d.deleteRecursively(); d.createDirectory();
+        auto plain = d.getChildFile ("plain.json"), packaged = d.getChildFile ("packaged.json"), broken = d.getChildFile ("broken.json");
+        plain.replaceWithText (R"({ "mcpServers": { "crucible": { "command": "C:\\Program Files\\uv.exe", "args": ["run"] }, "other": { "command": "echo" } }, "keepMe": true })");
+        packaged.replaceWithText (R"({ "mcpServers": { "packagedOther": { "command": "echo" } }, "theme": "dark" })");
+        broken.replaceWithText ("{ not json");
+        auto changed = cdd::claudeconnect::repair ({ plain, packaged, broken });
+        auto pk = cdd::claudeconnect::read (packaged);
+        check (changed.size() == 1 && changed[0] == packaged, "claude connect: only the copy without Crucible is changed (" + juce::String (changed.size()) + ")");
+        check (pk["mcpServers"]["crucible"]["command"].toString() == "C:\\Program Files\\uv.exe", "claude connect: the same Crucible entry is copied in");
+        check (pk["mcpServers"].getDynamicObject()->hasProperty ("packagedOther") && pk["theme"].toString() == "dark", "claude connect: the rest of that copy is kept");
+        check (d.getChildFile ("packaged.json.before-crucible").existsAsFile(), "claude connect: a copy of it as it was is kept");
+        check (broken.loadFileAsString() == "{ not json", "claude connect: a copy that isn't valid JSON is left alone");
+        check (cdd::claudeconnect::repair ({ plain, packaged }).isEmpty(), "claude connect: nothing to do the second time");
+        // never connected (the person left it unticked): nothing added
+        auto a = d.getChildFile ("a.json"), b = d.getChildFile ("b.json");
+        a.replaceWithText (R"({ "mcpServers": { "other": { "command": "echo" } } })"); b.replaceWithText ("{}");
+        check (cdd::claudeconnect::repair ({ a, b }).isEmpty() && ! cdd::claudeconnect::read (b)["mcpServers"].getDynamicObject(), "claude connect: if no copy has Crucible, none gets it");
+        d.deleteRecursively();
+    }
     if (only.isEmpty() || only == "basics")
     {
         auto enginePtr = cdd::makeEngine ("DawTests");

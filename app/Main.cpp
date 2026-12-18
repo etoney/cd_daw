@@ -1,6 +1,7 @@
 // CDMC Crucible. Built on Tracktion Engine (GPLv3) and JUCE.
 #include "DawView.h"
 #include "DawLink.h"
+#include "ClaudeConnect.h"
 
 class DawApp : public juce::JUCEApplication
 {
@@ -27,6 +28,12 @@ public:
         const bool opened = args.isNotEmpty() && cdd::isSessionFile (f) && session->open (f);
         root.showProjects (! opened);   // it opens to the Projects screen
         if (crashed.any()) offerRecovery (crashed);
+        // Claude for Windows keeps its own copy of its settings: if Crucible is connected in one copy but missing
+        // from another, it's put back (see ClaudeConnect.h), and the person is told to restart Claude
+        if (! cdd::claudeconnect::repair (cdd::claudeconnect::settingsFiles()).isEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Crucible reconnected to Claude",
+                "The Claude app's settings were missing Crucible, so Crucible put itself back.\n\n"
+                "Quit Claude completely (on Windows, from the system tray too) and open it again. Then Claude can work in Crucible.", "OK");
     }
     void anotherInstanceStarted (const juce::String& args) override
     {
