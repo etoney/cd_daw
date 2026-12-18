@@ -953,6 +953,16 @@ public:
                 d[(size_t) t] = run > 0 ? acc * t / run : 1.0;
                 if (tau < 0 && t >= minTau && t > 2 && d[(size_t) t - 1] < 0.15 && d[(size_t) t - 1] <= d[(size_t) t]) tau = t - 1;
             }
+            if (tau < 0)
+            {   // no dip under 0.15 (a gritty or breathy note): the deepest dip, if it's still clearly one (under 0.35),
+                // or the first dip nearly as deep (the period, not a multiple of it)
+                double lo = 0.35;
+                for (int t = juce::jmax (minTau, 3); t < maxTau; ++t)
+                    if (d[(size_t) t] < lo && d[(size_t) t] <= d[(size_t) t - 1] && d[(size_t) t] <= d[(size_t) t + 1]) { lo = d[(size_t) t]; tau = t; }
+                if (tau > 0)
+                    for (int t = juce::jmax (minTau, 3); t < tau; ++t)
+                        if (d[(size_t) t] < lo + 0.1 && d[(size_t) t] <= d[(size_t) t - 1] && d[(size_t) t] <= d[(size_t) t + 1]) { tau = t; break; }
+            }
             if (tau < 0) continue;   // no clear pitch: breath, consonant, noise
             const double a = d[(size_t) tau - 1], b = d[(size_t) tau], c = d[(size_t) tau + 1], den = a - 2 * b + c;
             const double t = tau + (std::abs (den) > 1e-12 ? juce::jlimit (-0.5, 0.5, 0.5 * (a - c) / den) : 0.0);
@@ -967,6 +977,15 @@ public:
             std::nth_element (w.begin(), w.begin() + (long) w.size() / 2, w.end());
             const float med = w[w.size() / 2];
             if (std::abs (std::log2 (f0[f] / med)) > 0.5) out[f] = med;
+        }
+        // a gap of up to 80 ms inside a note (the reading slipped, the voice didn't) is filled in from both sides
+        for (size_t f = 1; f < out.size(); ++f)
+        {
+            if (out[f] > 0 || out[f - 1] <= 0) continue;
+            size_t g = f; while (g < out.size() && out[g] <= 0) ++g;
+            if (g < out.size() && g - f <= 8 && std::abs (std::log2 (out[g] / out[f - 1])) < 1.0 / 12.0)
+                for (size_t j = f; j < g; ++j) out[j] = out[f - 1] * std::pow (out[g] / out[f - 1], (float) (j - f + 1) / (float) (g - f + 1));
+            f = g;
         }
         return out;
     }
@@ -1324,7 +1343,9 @@ private:
                 const juce::int64 prev = nearest > 0 ? epoch (nearest - 1) : c - dflt, next = epoch (nearest + 1);
                 const int T = juce::jlimit (8, tMax, (int) juce::jmax (c - prev, next - c));   // the slice covers both neighbours
                 const float cents = cv != nullptr ? at (cv->cents, timeOf (c)) : 0.0f;
-                const bool active = cv != nullptr && [&] { const auto fi = (long) std::lround (timeOf (c) / hop); return fi >= 0 && fi < (long) cv->active.size() && cv->active[(size_t) fi]; }();
+                // corrects only where a note is sung: in breaths and consonants the marks stay on the epochs (shifting
+                // noise on a fixed grid of slices is what makes it buzz)
+                const bool active = cv != nullptr && [&] { const auto fi = (long) std::lround (timeOf (c) / hop); return fi >= 0 && fi < (long) cv->active.size() && cv->active[(size_t) fi] && cv->sung[(size_t) fi] > 0; }();
                 for (int j = -T; j <= T; ++j)
                 {
                     const float h = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) j / (float) T);
@@ -1341,8 +1362,11 @@ private:
                 else
                 {
                     const double r = std::pow (2.0, cents / 1200.0);
-                    const float sung = at (cv->sung, timeOf (c));   // the sung period, between samples (epochs land on whole samples)
-                    const double Tx = sung > 0 ? juce::jlimit (8.0, (double) tMax, sampleRate / (440.0 * std::pow (2.0, (sung - 69.0) / 12.0))) : (double) (next - c);
+                    // the length of the very cycle this slice copies (its epoch to the next). Not the 10 ms pitch
+                    // reading: that one is coarse and slips on gritty notes, and spacing the marks by it stamps its
+                    // steps and slips onto the voice (the robot sound and the jumps). Cycle by cycle, a rough voice
+                    // keeps its roughness: only its pitch moves
+                    const double Tx = juce::jlimit (8.0, (double) tMax, (double) (next - c));
                     markAt += juce::jmax (4.0, Tx / r);
                     outMark = juce::jmax (outMark + 1, (juce::int64) std::lround (markAt));
                 }

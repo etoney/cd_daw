@@ -2339,6 +2339,54 @@ int main (int argc, char** argv)
         check (os < 0.5 * is, "pitch: Hard flattens the vibrato (" + juce::String (os, 1) + " against " + juce::String (is, 1) + " cents)");
         run ("chromatic", -40.0, 0.0, cdd::obj ({ { "amount", 0.5 }, { "tolerance_cents", 10 } }), im, is, om, os, lv);
         check (std::abs (om + 20.0) < 6.0, "pitch: Amount 50% closes half the gap (" + juce::String (om, 1) + " cents)");
+        {   // a gritty voice: every cycle a little longer or shorter than the last (3%), 40 cents flat. It's pulled onto
+            // the note and keeps its grit; the corrected cycles aren't evened out (that's the robot sound)
+            juce::Random rnd (7);
+            juce::AudioBuffer<float> b (1, (int) (len * sr)); b.clear();
+            const double per = sr / (220.0 * std::pow (2.0, -40.0 / 1200.0));
+            for (double t = 0; t < b.getNumSamples() - 1; t += per * (1.0 + 0.03 * (rnd.nextDouble() + rnd.nextDouble() + rnd.nextDouble() - 1.5) * 2.0))
+                if (std::fmod (t / sr, 2.0) < 1.7) b.setSample (0, (int) t, 1.0f);
+            const double rr = 0.97, w0 = twoPi * 700.0 / sr; double y1 = 0, y2 = 0, peak = 0;   // a formant: a voice-like wave, peaked at each pulse
+            for (int i = 0; i < b.getNumSamples(); ++i) { const double y = b.getSample (0, i) + 2 * rr * std::cos (w0) * y1 - rr * rr * y2; y2 = y1; y1 = y; b.setSample (0, i, (float) y); peak = juce::jmax (peak, std::abs (y)); }
+            b.applyGain ((float) (0.4 / peak));
+            auto f = pd.getChildFile ("gritty.wav"); f.deleteFile();
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                if (auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24))) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            }
+            // cycle lengths from the pulses' peaks; the roughness is how much each differs from the last (% of a cycle)
+            auto rough = [&] (const juce::File& file, double& cents)
+            {
+                auto r = readWav (file); const int n = r.buf.getNumSamples(); const float* x = r.buf.getReadPointer (0);
+                float top = 0; for (int i = 0; i < n; ++i) top = juce::jmax (top, x[i]);
+                std::vector<int> pk; const int gap = (int) (r.sr / 300.0);
+                for (int i = 1; i + 1 < n; ++i) if (x[i] > 0.5f * top && x[i] >= x[i - 1] && x[i] > x[i + 1] && (pk.empty() || i - pk.back() >= gap)) pk.push_back (i);
+                std::vector<double> d; for (size_t k = 1; k < pk.size(); ++k) { const int v = pk[k] - pk[k - 1]; if (v > r.sr / 300 && v < r.sr / 150) d.push_back (v); }
+                std::vector<double> dd; for (size_t k = 1; k < d.size(); ++k) dd.push_back (d[k] - d[k - 1]);
+                double m = 0; for (auto v : d) m += v; m /= juce::jmax ((size_t) 1, d.size());
+                double q = 0; for (auto v : dd) q += v * v; q = std::sqrt (q / juce::jmax ((size_t) 1, dd.size()));
+                auto sorted = d; std::nth_element (sorted.begin(), sorted.begin() + (long) sorted.size() / 2, sorted.end());
+                cents = sorted.empty() ? -999.0 : 1200.0 * std::log2 (r.sr / sorted[sorted.size() / 2] / 220.0);
+                return 100.0 * q / juce::jmax (1.0, m);
+            };
+            double inCents = 0, outCents = 0;
+            const double inRough = rough (f, inCents);
+            for (int style : { 0, 1 })
+            {
+                s.addStems ({ f });
+                auto* t = s.tracks().getLast();
+                ai.run ("add-effect", cdd::obj ({ { "track", t->itemID.toString() }, { "type", "pitch" }, { "settings", cdd::obj ({ { "amount", 1.0 }, { "tolerance_cents", 15 }, { "style", style }, { "speed_ms", style == 1 ? 10 : 60 } }) } }));
+                auto out = pd.getChildFile (juce::String ("gritty out ") + (style == 1 ? "hard" : "natural") + ".wav");
+                s.renderTrack (*t, out, 32, {}, false);
+                const double outRough = rough (out, outCents);
+                const juce::String nm = style == 1 ? "Hard" : "Natural";
+                std::printf ("    gritty %s: sung %.1f cents, roughness %.2f%%; out %.1f cents, roughness %.2f%%\n", nm.toRawUTF8(), inCents, inRough, outCents, outRough);
+                check (std::abs (outCents) < 15.0, "pitch: " + nm + " pulls a gritty note 40 cents flat onto the note (" + juce::String (outCents, 1) + " cents)");
+                check (outRough > 0.85 * inRough && outRough < 1.15 * inRough, "pitch: " + nm + " keeps a gritty voice's roughness (" + juce::String (outRough, 2) + "% against " + juce::String (inRough, 2) + "%)");
+                ai.run ("delete-track", cdd::obj ({ { "track", t->itemID.toString() } }));
+            }
+        }
         // on a lead-in: the take moved on the timeline is still corrected where it is
         s.setKey ("C");
         {
