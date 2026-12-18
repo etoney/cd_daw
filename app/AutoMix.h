@@ -90,12 +90,16 @@ public:
             if (! o.stems && ! o.mix && o.masters.isEmpty()) throw CommandError ("nothing to export: stems, mix and/or masters");
             exportOpts = o;
         }
+        if (cmd == "mix") withPitch = (bool) args.getProperty ("pitch", false);
         if ((bool) args.getProperty ("wait", false)) return runNow (cmd);
         return start (cmd);
     }
 
     /** Lazy Mode: START MIX goes on through MASTER by itself (the session remembers it). */
     bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
+    /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). Off unless
+        asked for: MIX then adds no Pitch anywhere. */
+    bool withPitch = false;
     void setLazyMode (bool on) { session.edit().state.setProperty ("cdLazy", on, nullptr); }
     bool isRunning() const { return inStep || ! tasks.empty(); }   // the step in progress counts: MIX isn't done until it ends
     bool inAStep() const { return inStep; }
@@ -921,8 +925,9 @@ private:
         applyAll (steps); steps.clear();
         if (added > 0) summary.add ("Built starting chains (" + juce::String (added) + " effects) for what's on each track.");
 
-        // pitch: a vocal gets Pitch (Natural, the song's key) only where held notes are clearly off
-        addPitchWhereNeeded (heard);
+        // pitch: only if the user asked for it when starting MIX; then a vocal gets Pitch (Natural, the song's key)
+        // only where held notes are clearly off
+        if (withPitch) addPitchWhereNeeded (heard);
 
         // the folders as buses: each family summed through its own chain
         if (session.folders().isEmpty()) control.run ("folders", obj ({ { "action", "group" } }));

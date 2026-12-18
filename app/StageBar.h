@@ -116,10 +116,28 @@ public:
             juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Mix again from the start?",
                 "START MIX mixes the stems again from the start: what MIX did before is replaced, and so are your changes since. "
                 "To keep your changes and fit the rest around them, use START REFINE instead.", "MIX AGAIN", "CANCEL", nullptr,
-                juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr && r == 1) safe->go ("mix"); }));
+                juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr && r == 1) safe->askPitchThenMix(); }));
             return;
         }
+        if (what == "mix") { askPitchThenMix(); return; }
         go (what);
+    }
+    /** Before MIX: pitch correction or not. Without a yes, MIX adds no Pitch anywhere. */
+    void askPitchThenMix()
+    {
+        juce::Component::SafePointer<StageBar> safe (this);
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Pitch correction?",
+            "MIX can add pitch correction to vocals with notes clearly off.\n\n"
+            "If you use it, listen to the result closely for artifacts (a warbly, robotic or jumpy voice). If you hear any, "
+            "you may want to tune the vocals in a more advanced tool before mixing them in Crucible.\n\n"
+            "Without it, MIX leaves the vocals' pitch as they are.",
+            "USE PITCH CORRECTION", "NO PITCH CORRECTION", "CANCEL", nullptr,
+            juce::ModalCallbackFunction::create ([safe] (int r)
+            {
+                if (safe == nullptr || r == 0) return;   // CANCEL: nothing starts
+                safe->autoMix.withPitch = r == 1;
+                safe->go ("mix");
+            }));
     }
 
     void paint (juce::Graphics& g) override
