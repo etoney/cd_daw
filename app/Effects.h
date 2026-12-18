@@ -1296,7 +1296,10 @@ private:
         const Curve* cv = cvp.get();
         const int n = (int) blk.getNumSamples();
         const double gap = blockTime - expectTime;
-        if (! running || std::abs (gap) > 0.05) { if (traceOn().load()) trace ("pitch: jump " + juce::String (gap, 6) + " at " + juce::String (blockTime, 4)); resetState(); timeAt0 = blockTime; }   // a jump (start, a new position, a loop)
+        // the engine makes up for this effect's latency by handing it the audio that much early: the input that
+        // arrives with a block's time is from `lat` samples later on the timeline (without this, every correction
+        // landed 43 ms late, and the start of each note got the last note's correction)
+        if (! running || std::abs (gap) > 0.05) { if (traceOn().load()) trace ("pitch: jump " + juce::String (gap, 6) + " at " + juce::String (blockTime, 4)); resetState(); timeAt0 = blockTime + lat / sampleRate; }   // a jump (start, a new position, a loop)
         else if (std::abs (gap) > 1.0e-6) { if (traceOn().load()) trace ("pitch: hair " + juce::String (gap, 7) + " at " + juce::String (blockTime, 4) + " n " + juce::String (n)); timeAt0 += gap; }   // a hair off: keep going, keep the times right
         expectTime = blockTime + n / sampleRate;
         running = true;
