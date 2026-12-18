@@ -1294,7 +1294,8 @@ private:
         };
         auto lower = [] (const juce::var& t) { return " " + t["name"].toString().toLowerCase().replaceCharacters ("_-.()[]", "       ") + " "; };
         auto has = [&] (const juce::var& t, std::initializer_list<const char*> words) { auto n = lower (t); for (auto* w : words) if (n.contains (w)) return true; return false; };
-        juce::Array<juce::var> toms, ohs, rooms, family[4];   // family: rhythm/acoustic guitars, lead guitars, backing vocals, synths and keys
+        juce::Array<juce::var> toms, ohs, rooms, family[4];
+        std::map<juce::String, double> wideSynths;   // id -> its width (sides against middle, dB): narrowed before it's spread   // family: rhythm/acoustic guitars, lead guitars, backing vocals, synths and keys
         // double tracks named as such (Vox, Vox DT1, Vox DT2): the original stays in the middle, the doubles go either side
         juce::StringArray handled;
         {
@@ -1346,13 +1347,15 @@ private:
             else if (role == "Lead Guitar") family[1].add (t);
             else if (role == "Backing Vocal") family[2].add (t);
             else if (juce::StringArray { "Synth", "Keys", "Piano", "Strings" }.contains (role))
-            {   // a synth or keys part that's already wide (a stereo pad), or that's mostly low end (a sub, a synth bass),
-                // stays in the middle; the rest are spread
+            {   // a synth or keys part that's mostly low end (a sub, a synth bass) stays in the middle; the rest are spread.
+                // One that's already wide (a stereo pad) is narrowed first if it's moved, so several wide parts sit side
+                // by side instead of all filling left to right on top of each other
                 auto tm = trackM.find (t["id"].toString());
                 const bool wide = tm != trackM.end() && tm->second.ok && tm->second.sideToMidDb > -15.0;
                 const bool low = tm != trackM.end() && tm->second.ok
                                  && 10.0 * std::log10 (std::pow (10.0, tm->second.share[0] / 10.0) + std::pow (10.0, tm->second.share[1] / 10.0)) > -3.0;
-                if (! wide && ! low) family[3].add (t);
+                if (! low) family[3].add (t);
+                if (wide && ! low) wideSynths[t["id"].toString()] = tm->second.sideToMidDb;
             }
         }
         // toms: high on the left to floor on the right, as the drummer sits
@@ -1448,6 +1451,34 @@ private:
                     for (int m : members (g)) pan (ts[m], v, juce::String ("one of several ") + what[f] + " parts: spread a little to one side so they don't pile up in the centre");
                 }
         }
+        // the wide synths that were moved to a side: narrowed so each holds its own place (the low end mono, below 150 Hz)
+        int narrowed = 0;
+        if (! wideSynths.empty())
+        {
+            std::map<juce::String, double> movedTo;
+            for (auto& st : steps)
+                if (st["command"].toString() == "set-track" && st.hasProperty ("pan")) movedTo[st["track"].toString()] = (double) st["pan"];
+            auto sess = control.run ("session", {});
+            for (auto& [id, s2m] : wideSynths)
+            {
+                auto mv = movedTo.find (id);
+                if (mv == movedTo.end() || std::abs (mv->second) < 0.05 || removedByUser (id, "width")) continue;
+                // about half as wide as a stereo pad usually is (sides 9 dB under the middle), at least 35%
+                const int w = (int) std::round (juce::jlimit (35.0, 80.0, 100.0 * std::pow (10.0, (-9.0 - s2m) / 20.0)));
+                juce::var t;
+                if (auto* ts = sess["tracks"].getArray()) for (auto& x : *ts) if (x["id"].toString() == id) t = x;
+                const juce::String name = t["name"].toString();
+                const juce::String why = name + " is a wide stereo part (its sides " + juce::String (s2m, 1) + " dB against its middle"
+                                         + (s2m > 0 ? ", wider than it is centred: parts of it cancel in mono" : "")
+                                         + "): narrowed to " + juce::String (w) + "% so it holds its own side of the mix next to the other synths, with its low end mono";
+                auto settings = obj ({ { "width", w }, { "mono_below_hz", 150 } });
+                auto e = fxOf (t, "width");
+                if (e.isVoid()) steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "width" }, { "settings", settings }, { "reason", why } }));
+                else steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", e["id"] }, { "settings", settings }, { "reason", why } }));
+                ++narrowed;
+            }
+        }
+        if (narrowed > 0) found.add ("narrowed " + juce::String (narrowed) + " wide synth" + (narrowed == 1 ? "" : "s") + " so they sit side by side");
         if (panned > 0) found.add ("panned " + juce::String (panned) + " track" + (panned == 1 ? "" : "s")
                                    + (doubles > 0 ? " (" + juce::String (doubles) + " double" + (doubles == 1 ? "" : "s") + " found)" : juce::String()));
     }
