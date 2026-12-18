@@ -49,7 +49,7 @@ call; give every change a "reason", it shows in the DAW's CLAUDE'S CHANGES panel
 where the user sees each one with its reason): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
 on a track (role), and build each track's chain of separate effects (EQ, compressor,
 gate, saturation, reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus, flanger, phaser, dynamic EQ, ducker,
-de-esser, resonance suppressor, transient shaper, multiband compressor, Mid/Side EQ (ms-eq: separate EQ for the centre and the sides; side_cut_hz keeps the low end mono), pitch (pitch correction for a vocal: reads the take, pulls each note to the nearest note of the key; style 0 Natural keeps vibrato and slides, 1 Hard snaps; speed_ms, amount 0-1, tolerance_cents, key 0 = the song's or 1-12 = C..B, scale 0 the song's, 1 major, 2 minor, 3 chromatic; its "did" says how many notes it moved; MIX adds it (Natural) to a vocal with held notes 30+ cents off and says where; on part of a track with section), phase, stereo
+de-esser, resonance suppressor, transient shaper, multiband compressor, Mid/Side EQ (ms-eq: separate EQ for the centre and the sides; side_cut_hz keeps the low end mono), pitch (pitch correction for a vocal: reads the take, pulls each note to the nearest note of the key; style 0 Natural keeps vibrato and slides, 1 Hard snaps; speed_ms, amount 0-1, tolerance_cents, key 0 = the song's or 1-12 = C..B, scale 0 the song's, 1 major, 2 minor, 3 chromatic; its "did" says how many notes it moved; MIX adds it (Natural) to a vocal with held notes 30+ cents off and says where, only when started with pitch=true; on part of a track with section), phase, stereo
 width, leveler (Flatliner: rides the level phrase by phrase; SECTIONS keeps a louder chorus louder), dead air (the guitar gate: untouched while playing, shuts the amp noise between notes; it reads the take first and learns the noise from its quiet stretches), noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
 high/low-pass, low/high shelves and four mid bands. The master has its own chain
 (track "master" in daw_edit: glue compression, width with mono_below_hz for the low end);
@@ -306,11 +306,17 @@ def build_server():
         "status: what it's doing, the stage, and the report of what it did and why; after master it shows "
         "review_request: review it then (daw_review) without being asked. wait=true returns when it's done "
         "(minutes on a long song); otherwise it starts and you can poll status. lazy=true turns on Lazy Mode (the user's LAZY "
-        "button): mix then carries straight on through master with no stop for the user's changes; lazy=false turns it off."))
+        "button): mix then carries straight on through master with no stop for the user's changes; lazy=false turns it off. "
+        "pitch (mix only): the user's answer to Crucible's question when MIX starts. Ask them before starting mix, and "
+        "tell them to listen closely for artifacts (jumps, warbles, a robotic sound) and that a more advanced pitch tool "
+        "before Crucible may suit them better if they hear any. true: MIX adds Pitch (Natural) to vocals whose held notes "
+        "are clearly off. false or left out: no pitch correction, and any Pitch on the tracks comes off."))
     @_blocking
     def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False,
-                  lazy: bool | None = None) -> dict:
+                  lazy: bool | None = None, pitch: bool | None = None) -> dict:
         extra = {} if lazy is None else {"lazy": lazy}
+        if action == "mix" and pitch is not None:
+            extra["pitch"] = pitch
         if action == "status":
             return _daw("mix-status", **extra)
         started = _daw(action, **extra)   # starts it the way the user's START button does

@@ -2535,6 +2535,11 @@ int main (int argc, char** argv)
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         juce::ignoreUnused (cdd::PitchEffect::check (byName ("Lead Vox")));
         std::printf ("    checking the lead's pitch took %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - t0);
+        // asked for no pitch correction: none
+        am.setPitchWanted (false);
+        am.runNow ("mix");
+        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: no pitch correction unless asked for");
+        am.setPitchWanted (true);
         am.runNow ("mix");
         auto* lp = cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch");
         auto* bp = cdd::Session::firstOfKind (byName ("Backing Vox"), "pitch");
@@ -2558,6 +2563,11 @@ int main (int argc, char** argv)
             cdd::Session::removeOnPurpose (*lp);
             am.runNow ("refine");
             check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: once you remove it, REFINE leaves it out");
+            // a fresh MIX asked for none takes off any Pitch already there
+            cdd::Session::addEffect (byName ("Lead Vox"), "pitch", -1);
+            am.setPitchWanted (false);
+            am.runNow ("mix");
+            check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: MIX with no pitch correction takes Pitch off");
         }
     }
     if (only.isEmpty() || only == "harmonies")

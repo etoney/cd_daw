@@ -71,6 +71,7 @@ public:
     juce::var command (const juce::String& cmd, const juce::var& args)
     {
         if (args.hasProperty ("lazy")) setLazyMode ((bool) args["lazy"]);   // Lazy Mode on or off (MIX then goes on through MASTER)
+        if (cmd == "mix") pitchWanted = (bool) args.getProperty ("pitch", false);   // pitch correction only when asked for
         if (cmd == "mix-status") return status();
         if (cmd == "export")
         {
@@ -96,6 +97,9 @@ public:
 
     /** Lazy Mode: START MIX goes on through MASTER by itself (the session remembers it). */
     bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
+    /** Whether the next MIX may add pitch correction (asked when MIX starts; no unless the answer was yes). */
+    void setPitchWanted (bool on) { pitchWanted = on; }
+    bool pitchWanted = false;
     void setLazyMode (bool on) { session.edit().state.setProperty ("cdLazy", on, nullptr); }
     bool isRunning() const { return inStep || ! tasks.empty(); }   // the step in progress counts: MIX isn't done until it ends
     bool inAStep() const { return inStep; }
@@ -921,8 +925,14 @@ private:
         applyAll (steps); steps.clear();
         if (added > 0) summary.add ("Built starting chains (" + juce::String (added) + " effects) for what's on each track.");
 
-        // pitch: a vocal gets Pitch (Natural, the song's key) only where held notes are clearly off
-        addPitchWhereNeeded (heard);
+        // pitch: only when asked for as MIX started; a vocal then gets Pitch (Natural, the song's key) only where held
+        // notes are clearly off. Asked not to: no pitch correction at all. REFINE leaves Pitch as you left it.
+        if (! refine)
+        {
+            if (pitchWanted) addPitchWhereNeeded (heard);
+            else removePitch();
+            pitchWanted = false;   // asked again next time
+        }
 
         // the folders as buses: each family summed through its own chain
         if (session.folders().isEmpty()) control.run ("folders", obj ({ { "action", "group" } }));
@@ -1021,6 +1031,24 @@ private:
         say ("Adding pitch correction");
         applyAll (steps);
         summary.add ("Added Pitch (Natural) where held notes were clearly off. " + where.joinIntoString ("; ") + ".");
+    }
+    /** MIX was asked for no pitch correction: any Pitch on the tracks comes off. */
+    void removePitch()
+    {
+        juce::Array<juce::var> steps;
+        juce::StringArray names;
+        auto s = control.run ("session", {});
+        if (auto* ts = s["tracks"].getArray())
+            for (auto& t : *ts)
+                if (auto e = fxOf (t, "pitch"); ! e.isVoid())
+                {
+                    steps.add (obj ({ { "command", "remove-effect" }, { "track", t["id"] }, { "effect", e["id"] }, { "by_crucible", true },
+                                      { "reason", "No pitch correction was asked for as MIX started: " + t["name"].toString() + "'s Pitch comes off" } }));
+                    names.addIfNotAlreadyThere (t["name"].toString());
+                }
+        if (steps.isEmpty()) return;
+        applyAll (steps);
+        summary.add ("No pitch correction, as you chose: took Pitch off " + names.joinIntoString (", ") + ".");
     }
     static juce::String timeText (double t)
     {

@@ -6,6 +6,9 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 56 - 2026-12-17
+- START MIX now asks whether you want pitch correction for the vocals. It's only used if you say yes, and the question reminds you to listen closely for artifacts; a more advanced pitch tool before Crucible may suit some vocals better. Say no and any Pitch on the tracks comes off.
+
 ## 0.1.0 build 55 - 2026-12-17
 - Pitch no longer clicks, pops or sounds robotic. Where nothing needs fixing the voice passes through untouched, and switching in and out of correction is seamless.
 - MIX now adds Pitch (Natural) to a lead or backing vocal when held notes are clearly off, and says where ("2 flat notes in Chorus 1"). Vocals in tune are left alone, and if you take it out, REFINE leaves it out.
