@@ -107,6 +107,10 @@ jobs:
           # a Claude settings file that already has another server
           New-Item -ItemType Directory -Force "$env:APPDATA\Claude" | Out-Null
           Set-Content -Path "$env:APPDATA\Claude\claude_desktop_config.json" -Value '{ "mcpServers": { "other": { "command": "echo", "args": ["hi"] } }, "keepMe": true }'
+          # and a packaged Claude (the claude.ai download installs as MSIX) with its own copy of the settings
+          $pkcfg = "$env:LOCALAPPDATA\Packages\Claude_citest\LocalCache\Roaming\Claude\claude_desktop_config.json"
+          New-Item -ItemType Directory -Force (Split-Path $pkcfg) | Out-Null
+          Set-Content -Path $pkcfg -Value '{ "mcpServers": { "packagedOther": { "command": "echo", "args": ["hi"] } } }'
 
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
@@ -124,6 +128,9 @@ jobs:
           if (-not $cfg.mcpServers.crucible -or $cfg.mcpServers.crucible.command -ne "$app\Overlord\bin\uv.exe") { Write-Host "::error::Crucible isn't in the Claude settings"; Get-Content "$env:APPDATA\Claude\claude_desktop_config.json"; exit 1 }
           if (-not $cfg.mcpServers.other -or -not $cfg.keepMe) { Write-Host "::error::the other Claude settings weren't kept"; exit 1 }
           if (-not (Test-Path "$env:APPDATA\Claude\claude_desktop_config.json.before-crucible")) { Write-Host "::error::no copy of the Claude settings was kept"; exit 1 }
+          $pk = Get-Content $pkcfg -Raw | ConvertFrom-Json
+          if (-not $pk.mcpServers.crucible -or $pk.mcpServers.crucible.command -ne "$app\Overlord\bin\uv.exe") { Write-Host "::error::Crucible isn't in the packaged Claude's settings"; Get-Content $pkcfg; exit 1 }
+          if (-not $pk.mcpServers.packagedOther) { Write-Host "::error::the packaged Claude's other settings weren't kept"; exit 1 }
           Write-Host "Claude settings: ok"
           $D = "CDMC_Crucible-v$ver-b${{ github.run_number }}-Windows"
           New-Item -ItemType Directory -Force "z\$D" | Out-Null
