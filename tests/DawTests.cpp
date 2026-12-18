@@ -1317,6 +1317,17 @@ int main (int argc, char** argv)
             v.filesDropped ({ refSong.getFullPathName() }, c.x, c.y);
             check (s.tracks().size() == tracksBefore && s.activeReference().getFileName() == "Ref Song.wav",
                    "a song dropped on the REFERENCE lane is added as the reference");
+            // the waveforms outlive a session swap (open, a version, recovery): reading their pictures again afterwards
+            // must not reach into the closed session (it crashed MASTER's export on build 59)
+            pump (300);
+            s.saveVersion ("before swap");
+            check (s.loadVersion ("before swap"), "a version loads under the open screen");
+            refSong.setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5));   // the picture reads its file again
+            for (auto* t : s.tracks()) for (auto* c : t->getClips()) if (auto* w = dynamic_cast<te::WaveAudioClip*> (c))
+                w->getPlaybackFile().getFile().setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5));
+            v.resized(); v.repaint();
+            pump (1500);
+            check (true, "the waveforms read again after a session swap without touching the closed session");
         }
         {   // SUGGEST: Claude gets the song's profile and posts songs in the stems' genre; they show in CLAUDE'S CHANGES
             cdd::DawControl sc (s);
