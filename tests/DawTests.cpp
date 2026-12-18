@@ -2255,6 +2255,88 @@ int main (int argc, char** argv)
         }
     }
 
+    if (only.isEmpty() || only == "tonecap")
+    {   // the tone pass never turns one track harsh: a band far short of the reference is boosted at most +6 dB on any one
+        // track, the next tracks take the rest, and a band at its limit isn't "changed" again to the same value
+        // (from "Skin to Skin": 3 kHz at +9 dB on a guitar and the lead vocal, re-set to 9 dB on every pass)
+        auto enginePtr = cdd::makeEngine ("DawTestsToneCap");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto td = dir.getChildFile ("tonecap"); td.createDirectory();
+        const double sr = 44100.0, len = 8.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (33);
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = td.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        // dull stems: almost nothing around 3 kHz
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.8 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x); };
+        auto bass = [&] (double t) { return 0.3 * std::sin (twoPi * 55 * t); };
+        auto gtrA = [&] (double t) { return 0.25 * (std::sin (twoPi * 110 * t) + 0.3 * std::sin (twoPi * 330 * t) + 0.02 * std::sin (twoPi * 2900 * t)); };
+        auto gtrB = [&] (double t) { return 0.25 * (std::sin (twoPi * 147 * t) + 0.3 * std::sin (twoPi * 441 * t) + 0.015 * std::sin (twoPi * 3100 * t)); };
+        auto vox = [&] (double t) { return 0.12 * (std::sin (twoPi * 330 * t) + 0.4 * std::sin (twoPi * 660 * t) + 0.02 * std::sin (twoPi * 3300 * t)); };
+        auto keys = [&] (double t) { return 0.1 * (std::sin (twoPi * 262 * t) + 0.01 * std::sin (twoPi * 2700 * t)); };
+        auto fk = write ("Kick.wav", [&] (double t) { return (float) kick (t); });
+        auto fb = write ("Bass.wav", [&] (double t) { return (float) bass (t); });
+        auto fa = write ("Rhythm Gtr.wav", [&] (double t) { return (float) gtrA (t); });
+        auto fl = write ("Lead Gtr.wav", [&] (double t) { return (float) gtrB (t); });
+        auto fv = write ("Lead Vox.wav", [&] (double t) { return (float) vox (t); });
+        auto fs = write ("Synth.wav", [&] (double t) { return (float) keys (t); });
+        // the reference: the same song, much brighter (strong upper mids)
+        auto ref = write ("Reference.wav", [&] (double t)
+        {
+            const double bright = 0.12 * (std::sin (twoPi * 2900 * t) + std::sin (twoPi * 3100 * t) + std::sin (twoPi * 3300 * t));
+            return (float) std::tanh (1.5 * (kick (t) + bass (t) + gtrA (t) + gtrB (t) + vox (t) + keys (t) + bright));
+        });
+        s.addStems ({ fk, fb, fa, fl, fv, fs });
+        s.addReference (ref);
+        auto st = am.runNow ("mix");
+        check (st["stage"] == "mixed", "tone cap: MIX runs (" + st["stage"].toString() + ")");
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        // every track's EQ: no band boosted past +6 dB
+        double most = -100; juce::String where;
+        auto ses = ai.run ("session", {});
+        for (auto& t : *ses["tracks"].getArray())
+            if (auto* ch = t["chain"].getArray())
+                for (auto& fx : *ch)
+                    if (fx["type"] == "eq")
+                        for (auto key : { "low_db", "mid1_db", "mid2_db", "high_db" })
+                        {
+                            const double g = (double) fx["settings"].getProperty (key, 0.0);
+                            if (g > most) { most = g; where = t["name"].toString() + " " + key; }
+                        }
+        check (most <= 6.05, "tone cap: no track's EQ boosted past +6 dB (most " + juce::String (most, 1) + " dB, " + where + ")");
+        // more than two tracks share the upper-mid boost once the first two reach their limit
+        int boosted = 0;
+        for (auto& t : *ses["tracks"].getArray())
+            if (auto* ch = t["chain"].getArray())
+                for (auto& fx : *ch)
+                    if (fx["type"] == "eq" && (double) fx["settings"].getProperty ("mid2_db", 0.0) > 0.5) { ++boosted; break; }
+        check (boosted >= 2, "tone cap: the upper mids come up on several tracks, not piled on one (" + juce::String (boosted) + ")");
+        // no change that only repeats a setting a track already has
+        int repeats = 0;
+        std::map<juce::String, juce::String> lastEq;   // track -> its last tone-EQ change
+        for (auto& c : s.changes)
+        {
+            if (! c.reason.contains ("than the reference (")) continue;
+            const auto trackName = c.what.upToFirstOccurrenceOf (":", false, false);
+            if (lastEq[trackName] == c.what) ++repeats;
+            lastEq[trackName] = c.what;
+        }
+        check (repeats == 0, "tone cap: no change that sets a track's EQ to what it already was (" + juce::String (repeats) + ")");
+    }
+
     if (only.isEmpty() || only == "vocals")
     {   // the vocals, like the kit: the lead on top; its double and the backing vocals tucked under it, however hot they came in
         auto enginePtr = cdd::makeEngine ("DawTestsVocals");

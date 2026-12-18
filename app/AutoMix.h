@@ -1686,7 +1686,30 @@ private:
             }
         }
 
-        // 2. tone: each band that's off moves on the tracks that carry most of it
+        // 2. tone: each band that's off moves on the tracks that carry most of it. A boost stops at +6 dB on any one
+        //    track (a cut at -9): when the biggest carriers have no room left, the next ones take it, so the mix gets
+        //    there without one track turned harsh (from "Skin to Skin": 3 kHz at +9 dB on a guitar and the lead vocal,
+        //    and every pass after that "boosting" them again to the same 9 dB).
+        static constexpr double toneBoostMax = 6.0, toneCutMax = -9.0;
+        // what a track's tone EQ already has in this band: kept only if the band sits at this frequency
+        // (a cut made at 300 Hz isn't carried to 1 kHz); samePlace says whether it does
+        auto toneNow = [this] (const juce::var& t, int band, bool* samePlace = nullptr)
+        {
+            const auto key = juce::Identifier (bandEq (band).first);
+            const auto placement = bandEq (band).second;
+            auto eq = fxOf (t, "eq");
+            if (samePlace != nullptr) *samePlace = eq.isObject();
+            if (! eq.isObject()) return 0.0;
+            double current = (double) eq["settings"].getProperty (key, 0.0);
+            if (auto* pl = placement.getDynamicObject())
+                for (auto& nv : pl->getProperties())
+                    if (nv.name.toString().endsWith ("_hz") && std::abs ((double) eq["settings"].getProperty (nv.name, 0.0) - (double) nv.value) > 0.02 * (double) nv.value)
+                    {
+                        if (samePlace != nullptr) *samePlace = false;
+                        return 0.0;
+                    }
+            return current;
+        };
         double toneErr = 0;
         std::map<juce::String, std::map<juce::String, std::tuple<double, int, juce::String>>> eqMoves;   // track -> gain key -> (move, band, why)
         juce::String worst; double worstD = 0;
@@ -1710,18 +1733,34 @@ private:
             double total = 0; for (auto& p : powers) total += p.first;
             double covered = 0;
             const double move = juce::jlimit (-6.0, 6.0, -d * 0.7);
-            for (size_t k = 0; k < juce::jmin ((size_t) 2, powers.size()); ++k)
+            int picked = 0;
+            for (size_t k = 0; k < powers.size() && picked < 2; ++k)
             {
                 auto& t = powers[k].second;
                 const auto key = juce::String (bandEq (band).first);
+                // a track already at the limit in this direction has no room: the next carrier takes it
+                const double now = toneNow (t, band);
+                if (move > 0 ? now >= toneBoostMax - 0.05 : now <= toneCutMax + 0.05)
+                {
+                    covered += powers[k].first;   // it still carries its share; it just can't move
+                    if (move > 0 && now > toneBoostMax + 0.05)   // past the limit from before: back to it, the next tracks take the rest
+                        eqMoves[t["id"].toString()][key] = { toneBoostMax - now, band,
+                            "A boost stops at +6 dB on one track: " + t["name"].toString() + "'s " + Measure::bandWords[band]
+                            + " comes back from " + juce::String (now, 1) + " dB to it, and the next tracks that carry the " + Measure::bandWords[band] + " take the rest" };
+                    continue;
+                }
+                ++picked;
                 const juce::String why = "The mix has " + juce::String (std::abs (d), 1) + " dB " + (d > 0 ? "more " : "less ") + Measure::bandWords[band]
                                          + " than the reference (" + Measure::bandHints[band] + "); " + t["name"].toString() + " carries most of it, so "
                                          + (move < 0 ? "cut " : "boost ") + juce::String (std::abs (move), 1) + " dB there";
                 auto& slots = eqMoves[t["id"].toString()];
                 if (slots.count (key) == 0 || std::abs (move) > std::abs (std::get<0> (slots[key]))) slots[key] = { move, band, why };
                 covered += powers[k].first;
-                if (covered >= 0.6 * total) break;
+                if (covered >= 0.6 * total && picked > 0) break;
             }
+            if (picked == 0)
+                found.add (juce::String (Measure::bandWords[band]) + ": no track has room left to " + (move > 0 ? "boost (+6 dB at most on one track)" : "cut")
+                           + "; MASTER's tone stages take the rest");
         }
         for (auto& [id, slots] : eqMoves)
         {
@@ -1733,18 +1772,18 @@ private:
             for (auto& [key, mv] : slots)
             {
                 const auto placement = bandEq (std::get<1> (mv)).second;
-                // what the band has already is kept only if it's at this frequency: a cut made at 300 Hz isn't carried to 1 kHz
-                double current = eq.isObject() ? (double) eq["settings"].getProperty (juce::Identifier (key), 0.0) : 0.0;
-                if (eq.isObject())
-                    if (auto* pl = placement.getDynamicObject())
-                        for (auto& nv : pl->getProperties())
-                            if (nv.name.toString().endsWith ("_hz") && std::abs ((double) eq["settings"].getProperty (nv.name, 0.0) - (double) nv.value) > 0.02 * (double) nv.value)
-                                current = 0.0;
-                settings->setProperty (key, std::round (juce::jlimit (-9.0, 9.0, current + std::get<0> (mv)) * 10.0) / 10.0);
+                bool samePlace = false;
+                const double current = toneNow (t, std::get<1> (mv), &samePlace);
+                // a boost stops at +6 dB (one already past it, from before, comes back to it), a cut at -9
+                const double target = std::round (juce::jlimit (toneCutMax, toneBoostMax, current + std::get<0> (mv)) * 10.0) / 10.0;
+                if (samePlace && std::abs (target - current) < 0.05) continue;   // nothing would change: no step
+                settings->setProperty (key, target);
                 if (auto* pl = placement.getDynamicObject())
                     for (auto& nv : pl->getProperties()) settings->setProperty (nv.name, nv.value);
-                whys.add (std::get<2> (mv));
+                whys.add (std::get<2> (mv).replace (" dB there", " dB there (to " + juce::String (target, 1) + " dB)")
+                          + (current > toneBoostMax + 0.05 && target < current && ! std::get<2> (mv).contains ("stops at +6") ? "; a boost stops at +6 dB on one track" : ""));
             }
+            if (whys.isEmpty()) { delete settings; continue; }
             if (eq.isObject())
                 steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", eq["id"] }, { "settings", juce::var (settings) },
                                   { "reason", whys.joinIntoString (". ") } }));
