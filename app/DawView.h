@@ -40,18 +40,24 @@ struct View
     /** The rows, top to bottom: folders (a slim row) and the tracks in them (hidden while the folder is closed). */
     struct Row { te::Track* track = nullptr; bool folder = false; int y = 0, h = 0; };
     static constexpr int trackH = 100, folderH = 46;
+    /** BUS off: the tracks listed on their own, the bus rows hidden. Only the view: the buses still sum their tracks
+        through their chains, so the mix sounds exactly the same either way. Kept with the session (not an undo step). */
+    static inline const juce::Identifier busViewId { "cdBusView" };
+    static bool busView (Session& s) { return (bool) s.edit().state.getProperty (busViewId, true); }
+    static void setBusView (Session& s, bool on) { s.edit().state.setProperty (busViewId, on, nullptr); }
     std::vector<Row> rows;
     int totalH = 0;
     void layout (Session& s)
     {
         rows.clear();
         int y = 0;
+        const bool buses = busView (s);
         std::function<void (te::Track&, bool)> add = [&] (te::Track& t, bool shown)
         {
             if (auto* f = dynamic_cast<te::FolderTrack*> (&t))
             {
-                if (shown) { rows.push_back ({ f, true, y, folderH }); y += folderH; }
-                const bool open = shown && ! Session::folderCollapsed (*f);
+                if (shown && buses) { rows.push_back ({ f, true, y, folderH }); y += folderH; }
+                const bool open = shown && (! buses || ! Session::folderCollapsed (*f));
                 for (auto* sub : f->getAllSubTracks (false)) add (*sub, open);
             }
             else if (auto* a = dynamic_cast<te::AudioTrack*> (&t))
@@ -1295,7 +1301,7 @@ public:
             juce::PopupMenu m;
             m.addItem (1, Session::folderCollapsed (*folder) ? "Open the bus" : "Close the bus");
             m.addItem (3, "Show the bus's chain");
-            m.addItem (2, "Take the tracks out of their buses");
+            m.addItem (2, "Take the tracks out of their buses (their bus effects and levels stop)");
             juce::Component::SafePointer<FolderHeader> safe (this);
             m.showMenuAsync ({}, [safe] (int r)
             {
@@ -1791,8 +1797,8 @@ public:
         addAndMakeVisible (masterBtn);
         addAndMakeVisible (foldersBtn);
         foldersBtn.setTooltip ("Group the tracks into buses by instrument (drums, bass, guitars, keys and synths, vocals, FX): each sums its "
-                               "tracks through its own chain, with its own level, mute and solo. Click a bus to see its chain. Click BUS again to take the tracks back out.");
-        foldersBtn.onClick = [this] { toggleFolders(); };
+                               "tracks through its own chain, with its own level, mute and solo. Click a bus to see its chain. Click BUS again to list the tracks on their own: only the view changes, the buses still work, so the mix sounds the same.");
+        foldersBtn.onClick = [this] { toggleBuses(); };
         area.onLayoutChanged = [this] { layoutArea(); };
         area.onUngroup = [this] { if (! session.folders().isEmpty()) toggleFolders(); };
         view.onHighlightMenu = [this] (te::AudioTrack* t, double a, double b) { highlightMenu (t, a, b); };
@@ -2201,6 +2207,8 @@ public:
     UpdateLamp& getUpdateLamp() { return updateLamp; }
     TracksArea& getArea() { return area; }
     void testToggleFolders() { toggleFolders(); }
+    void testToggleBuses() { toggleBuses(); }
+    bool testBusesShown() { return busesShown(); }
     Session& getSession() { return session; }
     View& getView() { return view; }
     juce::Viewport& tracksViewport() { return viewport; }
@@ -2241,7 +2249,7 @@ public:
         for (int i = view.selection.size(); --i >= 0;) if (! all.contains (view.selection[i])) view.selection.remove (i);
         if (! all.contains (view.anchor)) view.anchor = nullptr;
         if (! all.contains (view.hlTrack)) view.hlTrack = nullptr;
-        foldersBtn.setToggleState (! session.folders().isEmpty(), juce::dontSendNotification);
+        foldersBtn.setToggleState (busesShown(), juce::dontSendNotification);
         area.rebuild();
         if (chainPanel.showingMaster()) chainPanel.showMaster (session);
         else if (chainPanel.getFolder() != nullptr && session.folders().contains (chainPanel.getFolder())) selectFolder (chainPanel.getFolder());
@@ -2871,7 +2879,7 @@ private:
                 }
                 break;
             case 4:
-                m.addItem (item (501, "Buses", {}, true, ! session.folders().isEmpty()));
+                m.addItem (item (501, "Show Buses", {}, true, busesShown()));
                 m.addItem (item (502, "Chain"));
                 m.addItem (item (503, "Claude's Changes"));
                 m.addItem (item (504, "Mastering Page", cmd + "E", any));
@@ -2944,7 +2952,7 @@ private:
             case 410: apiSettings(); break;
             case 411: ClaudeApi::setMode (false); showActivity ("Desktop Mode: requests go to the Claude app", true); break;
             case 412: ClaudeApi::setMode (true); showActivity ("API Mode: Crucible asks Claude itself", true); break;
-            case 501: toggleFolders(); break;
+            case 501: toggleBuses(); break;
             case 502: side.show (false); break;
             case 503: side.show (true); break;
             case 505: setZoom (view.pps * 1.5, area.getLanes().getWidth() / 2); break;
@@ -3057,7 +3065,23 @@ private:
         session.edit().getUndoManager().beginNewTransaction (session.folders().isEmpty() ? "Folders" : "No folders");
         if (session.folders().isEmpty()) session.placeInFolders();
         else session.removeFolders();
-        foldersBtn.setToggleState (! session.folders().isEmpty(), juce::dontSendNotification);
+        foldersBtn.setToggleState (busesShown(), juce::dontSendNotification);
+        rebuild();
+    }
+    bool busesShown() { return ! session.folders().isEmpty() && View::busView (session); }
+    /** The BUS button: groups the tracks into buses the first time; after that it only shows or hides the bus rows.
+        The buses keep summing their tracks through their chains either way, so the mix sounds exactly the same.
+        (Taking the tracks out of the buses for good is the bus row's own menu.) */
+    void toggleBuses()
+    {
+        if (session.folders().isEmpty())
+        {
+            session.edit().getUndoManager().beginNewTransaction ("Folders");
+            session.placeInFolders();
+            View::setBusView (session, true);
+        }
+        else View::setBusView (session, ! View::busView (session));
+        foldersBtn.setToggleState (busesShown(), juce::dontSendNotification);
         rebuild();
     }
     static juce::StringArray sectionNames() { return { "Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Solo", "Breakdown", "Outro" }; }

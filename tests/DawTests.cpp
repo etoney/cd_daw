@@ -529,12 +529,12 @@ int main (int argc, char** argv)
         const int bassChange = (int) byReason ("too much bass vs the reference")["id"];
         r = runOk ("reject", cdd::obj ({ { "change", juce::String (bassChange) } }));
         check (std::abs (cdd::Session::volumeDb (*s.tracks()[0])) < 0.01 && cdd::Session::chain (*s.tracks()[1]).size() == 1
-                 && std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (1) - 6.0f) < 0.01f,
+                 && std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (cdd::Session::chain (*s.tracks()[1])[0]->indexOf ("ratio")) - 6.0f) < 0.01f,
                "rejecting one change takes back only that one (bass level back, the compressor stays)");
         check ((int) r["pending"] == 4 && s.findChange (bassChange) != nullptr && s.findChange (bassChange)->status == cdd::Change::rejected, "a rejected change is marked rejected");
         const int ratioChange = (int) byReason ("still too dynamic")["id"];
         runOk ("reject", cdd::obj ({ { "change", juce::String (ratioChange) } }));
-        check (std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (1) - 4.0f) < 0.01f, "rejecting a setting puts the old value back");
+        check (std::abs (cdd::Session::chain (*s.tracks()[1])[0]->stored (cdd::Session::chain (*s.tracks()[1])[0]->indexOf ("ratio")) - 4.0f) < 0.01f, "rejecting a setting puts the old value back");
         runOk ("keep", cdd::obj ({ { "change", "all" } }));
         check (s.pendingChanges() == 0 && s.changes[0].status == cdd::Change::kept, "keep all");
         runOk ("add-effect", cdd::obj ({ { "track", "Bass" }, { "type", "eq" }, { "reason", "try" } }));
@@ -1402,6 +1402,37 @@ int main (int argc, char** argv)
                 cdd::Session::setFades (*lg, 0.0, 0.0);
             }
         }
+        {   // the BUS button only changes the view: the buses keep working, so the mix sounds exactly the same
+            const bool hadBuses = ! s.folders().isEmpty();
+            const auto order = s.tracks();   // grouping reorders the tracks: put back after, as the checks after this expect
+            if (! hadBuses) v.testToggleBuses();
+            check (! s.folders().isEmpty() && v.testBusesShown(), "BUS groups the tracks into buses");
+            cdd::DawControl bc (s);
+            const auto busName = s.folders()[0]->getName();
+            bc.run ("add-effect", cdd::obj ({ { "folder", busName }, { "type", "trim" }, { "settings", cdd::obj ({ { "gain_db", -12 } }) } }));
+            auto shown = dir.getChildFile ("buses shown.wav"), hidden = dir.getChildFile ("buses hidden.wav");
+            s.renderMix (shown, 32);
+            v.testToggleBuses(); pump (100);
+            bool busRows = false;
+            for (auto& r : v.getView().rows) busRows = busRows || r.folder;
+            check (! v.testBusesShown() && ! s.folders().isEmpty() && ! busRows, "BUS again: the bus rows are hidden, the buses still there");
+            s.renderMix (hidden, 32);
+            auto a = readWav (shown), b = readWav (hidden);
+            float worst = 0;
+            for (int i = 0; i < juce::jmin (a.buf.getNumSamples(), b.buf.getNumSamples()); ++i) worst = juce::jmax (worst, std::abs (a.buf.getSample (0, i) - b.buf.getSample (0, i)));
+            check (a.buf.getNumSamples() == b.buf.getNumSamples() && worst < 1.0e-6f,
+                   "the mix sounds exactly the same with the bus rows shown or hidden (largest difference " + juce::String (worst, 8) + ")");
+            v.testToggleBuses(); pump (100);
+            check (v.testBusesShown(), "BUS once more: the bus rows are back");
+            bc.run ("undo", {});
+            if (! hadBuses)
+            {
+                v.testToggleFolders();
+                for (int i = 0; i < order.size(); ++i)
+                    s.edit().moveTrack (order[i], te::TrackInsertPoint (nullptr, i == 0 ? nullptr : order[i - 1]));
+                v.rebuild(); pump (100);
+            }
+        }
         {   // the chain panel: folded cards with a live reading, open cards with a picture, ring knobs and buttons for choices
             auto& cp = v.getSide().getChain();
             auto* vox = s.tracks()[4];
@@ -1413,6 +1444,7 @@ int main (int argc, char** argv)
             cp.refresh();
             pump (300);
             snapshot (v, shots.getChildFile ("chain.png"));
+            std::printf ("    chain panel: %d cards:", cp.numCards()); for (int i = 0; i < cp.numCards(); ++i) std::printf (" %s%s", cp.card (i)->kind().toRawUTF8(), cp.card (i)->isOpen() ? "(open)" : ""); std::printf ("\n");
             check (cp.numCards() == 4 && cp.card (0)->isOpen() && cp.card (1)->isOpen() && ! cp.card (2)->isOpen(),
                    "the chain panel: each effect a card, the ones you opened open, the rest folded to one line");
             const int folded = cp.card (2)->getHeight();
