@@ -91,7 +91,12 @@ public:
                     auto* b = row->buttons.add (new juce::TextButton (choices[c].toUpperCase()));
                     b->setClickingTogglesState (false);
                     b->getProperties().set ("accent", (juce::int64) neo::teal.getARGB());
-                    b->onClick = [this, i, c] { undoStep(); fx->set (i, (float) c); refresh(); };
+                    b->onClick = [this, i, c]
+                    {
+                        undoStep(); fx->set (i, (float) c);
+                        if (auto* co = dynamic_cast<CompressorEffect*> (fx.get()); co != nullptr && juce::String (fx->getParamDefs()[(size_t) i].id) == "mode") co->modeChosen();
+                        refresh();
+                    };
                     addChildComponent (b);
                 }
                 continue;

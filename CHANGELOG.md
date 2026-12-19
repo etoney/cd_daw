@@ -7,6 +7,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## Next release (1.0.0)
+- The Castle Danger Compressor: five modes (Digital, Opto, FET, VCA, Vari-Mu), with knee, side-chain high-pass, colour and auto make-up. MIX picks the mode by track type. Older sessions sound as they did until a new MIX.
 - One gate: Dead Air is the gate for any track. The plain Gate is gone from the effect list (sessions that use it still open and play).
 
 ## 0.1.0 build 73 - 2026-12-19

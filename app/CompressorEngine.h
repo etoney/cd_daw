@@ -53,7 +53,7 @@ inline float reductionFor (float levelDb, const Settings& s)
     const float over = levelDb - s.thresholdDb, w = kneeOf (s);
     if (s.mode == varimu)
     {   // the ratio rises with the level: barely anything at first, the full ratio well past the threshold
-        const float x = std::max (0.0f, over + 0.3f * w);
+        const float x = std::max (0.0f, over + 0.15f * w);
         return slope * x * x / (x + w);
     }
     float gr;
@@ -159,7 +159,7 @@ private:
         const float pC = coeff (rmsMs);
         const float attMs = std::max (m == opto ? 3.0f : 0.05f, s.attackMs * (all ? 0.5f : 1.0f));
         const float aA = coeff (attMs), aR = coeff (std::max (5.0f, s.releaseMs));
-        // Opto: 60% of what it turned down lets go quickly (about half the release), the rest slowly (0.5 s to 5 s,
+        // Opto: 75% of what it turned down lets go quickly (about half the release), the rest slowly (0.4 s to 2 s,
         // longer the longer it has been working)
         const float relScale = std::max (5.0f, s.releaseMs) / 120.0f;
         const float aFast = coeff (60.0f * relScale);
@@ -185,9 +185,9 @@ private:
             const float target = reductionFor (level, s);
             if (m == opto)
             {
-                const float tf = 0.6f * target, ts = 0.4f * target;
+                const float tf = 0.75f * target, ts = 0.25f * target;
                 grFast = tf < grFast ? tf + aA * (grFast - tf) : tf + aFast * (grFast - tf);
-                const float aSlow = coeff (1000.0f * (0.5f + 4.5f * memory) * relScale);
+                const float aSlow = coeff (1000.0f * (0.4f + 1.6f * memory) * relScale);
                 grSlow = ts < grSlow ? ts + aA * (grSlow - ts) : ts + aSlow * (grSlow - ts);
                 gr = grFast + grSlow;
                 const float busy = gr < -1.0f ? 1.0f : 0.0f;

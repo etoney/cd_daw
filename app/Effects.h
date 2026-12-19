@@ -395,12 +395,17 @@ public:
         { "sc_hpf_hz", "SC high-pass", 20, 500, 20, "Hz", 100 },
         { "colour", "Colour", 0, 1, 0.5f, "%" },
         { "auto_makeup", "Auto make-up", 0, 1, 0, "Off|On" },
-        { "makeup_db", "Make-up", 0, 24, 0, "dB" } }, 1.0f) {}
+        { "makeup_db", "Make-up", 0, 24, 0, "dB" } }, 1.0f)
+    {   // opened from a session saved before the modes: its settings are there but no mode
+        if (! state.hasProperty ("mode") && (state.hasProperty ("threshold_db") || state.hasProperty ("ratio")))
+            state.setProperty (beforeModesId, true, nullptr);
+    }
     CDD_EFFECT (CompressorEffect, "cdCompressor", "Compressor", "compressor")
-    static inline const juce::Identifier modesId { "cdModes" };
-    /** Saved before the compressor had modes (so a new MIX may give it its track's mode). */
-    bool fromBeforeModes() const { return ! state.hasProperty ("mode") && ! state.hasProperty (modesId); }
-    void markModes() { state.setProperty (modesId, true, nullptr); }
+    static inline const juce::Identifier beforeModesId { "cdBeforeModes" };
+    /** Saved before the compressor had modes, and no mode picked since (a new MIX gives it its track's mode). */
+    bool fromBeforeModes() const { return (bool) state.getProperty (beforeModesId, false) && juce::roundToInt (p ("mode")) == comp::digital; }
+    /** Someone picked its mode: it's no longer the old one. */
+    void modeChosen() { state.removeProperty (beforeModesId, nullptr); }
     comp::Settings settings() const
     {
         comp::Settings s;

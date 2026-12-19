@@ -2405,6 +2405,215 @@ int main (int argc, char** argv)
         check (! voxCut, "refcheck: the lead vocal isn't cut at 60 Hz to chase the sub");
     }
 
+    if (only.isEmpty() || only == "compressor")
+    {   // the Castle Danger Compressor: five modes, each its own character; Digital is the old compressor exactly
+        namespace cm = cdd::comp;
+        const double sr = 44100.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto tone = [&] (double secs, std::function<double (double)> amp, double hz = 1000.0)
+        {
+            juce::AudioBuffer<float> b (2, (int) (secs * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const double t = i / sr;
+                const float v = (float) (amp (t) * std::sin (twoPi * hz * t));
+                b.setSample (0, i, v); b.setSample (1, i, v);
+            }
+            return b;
+        };
+        auto run = [&] (juce::AudioBuffer<float> b, const cm::Settings& st, std::vector<float>* grTrace = nullptr)
+        {
+            cm::Core c; c.prepare (sr);
+            for (int i = 0; i < b.getNumSamples(); i += 441)
+            {
+                const int n = juce::jmin (441, b.getNumSamples() - i);
+                float* ch[2] { b.getWritePointer (0, i), b.getWritePointer (1, i) };
+                c.process (ch, 2, n, st);
+                if (grTrace) grTrace->push_back (c.reductionDb());
+            }
+            return b;
+        };
+        auto rmsDb = [] (const juce::AudioBuffer<float>& b, double from, double to)
+        {
+            const int a = (int) (from * 44100), e = juce::jmin (b.getNumSamples(), (int) (to * 44100));
+            double sum = 0; for (int i = a; i < e; ++i) sum += b.getSample (0, i) * b.getSample (0, i);
+            return 10 * std::log10 (sum / juce::jmax (1, e - a) + 1e-20);
+        };
+        // 1. Digital with a hard knee is JUCE's compressor, sample for sample
+        {
+            auto in = tone (3.0, [] (double t) { return 0.05 + 0.9 * std::abs (std::sin (t * 2.3)); }, 220.0);
+            cm::Settings st; st.mode = cm::digital; st.thresholdDb = -20; st.ratio = 4; st.attackMs = 5; st.releaseMs = 120;
+            auto mine = run (in, st);
+            juce::dsp::Compressor<float> jc; jc.prepare ({ sr, 441, 2 });
+            jc.setThreshold (-20); jc.setRatio (4); jc.setAttack (5); jc.setRelease (120);
+            auto theirs = in;
+            for (int i = 0; i < theirs.getNumSamples(); i += 441)
+            {
+                juce::dsp::AudioBlock<float> blk (theirs.getArrayOfWritePointers(), 2, (size_t) i, (size_t) juce::jmin (441, theirs.getNumSamples() - i));
+                juce::dsp::ProcessContextReplacing<float> ctx (blk); jc.process (ctx);
+            }
+            float worst = 0;
+            for (int i = 0; i < in.getNumSamples(); ++i) worst = juce::jmax (worst, std::abs (mine.getSample (0, i) - theirs.getSample (0, i)));
+            std::printf ("    digital vs the old compressor: largest difference %.2g\n", worst);
+            check (worst < 1.0e-4f, "Digital with a hard knee sounds exactly like the old compressor (older sessions unchanged)");
+        }
+        // 2. under the threshold nothing happens; over it, each mode turns a steady tone down by about its ratio
+        {
+            const char* names[] { "Digital", "Opto", "FET", "VCA", "Vari-Mu" };
+            double grAt[5] {};
+            for (int m = 0; m < 5; ++m)
+            {
+                cm::Settings st; st.mode = m; st.thresholdDb = -18; st.ratio = 4; st.attackMs = 5; st.releaseMs = 100; st.colour = 0;
+                auto quiet = tone (1.0, [] (double) { return 0.02; });   // -34 dBFS
+                const double qd = rmsDb (run (quiet, st), 0.5, 1.0) - rmsDb (quiet, 0.5, 1.0);
+                auto loud = tone (3.0, [] (double) { return 0.5; });     // -6 dBFS peak, 12 dB over
+                grAt[m] = rmsDb (run (loud, st), 2.0, 3.0) - rmsDb (loud, 2.0, 3.0);
+                std::printf ("    %-8s quiet %.2f dB, 12 dB over the threshold: %.1f dB\n", names[m], qd, grAt[m]);
+                check (std::abs (qd) < (m == cm::opto || m == cm::varimu ? 0.6 : 0.1), juce::String (names[m]) + ": a quiet part goes through untouched");
+            }
+            check (std::abs (grAt[cm::digital] + 9.0) < 0.6 && std::abs (grAt[cm::vca] + 9.0) < 0.8 && std::abs (grAt[cm::fet] + 9.0) < 0.8,
+                   "Digital, VCA and FET at 4:1 take a tone 12 dB over down about 9 dB");
+            check (grAt[cm::opto] < -6.0 && grAt[cm::opto] > -10.0, "Opto takes it down too, its knee softer");
+            check (grAt[cm::varimu] > grAt[cm::digital] + 1.0 && grAt[cm::varimu] < -3.0, "Vari-Mu squeezes less at first: its ratio grows with the level");
+        }
+        // 3. Vari-Mu: the harder it's hit, the harder it squeezes (the curve's slope steepens with the level)
+        {
+            cm::Settings st; st.mode = cm::varimu; st.thresholdDb = -20; st.ratio = 6;
+            const double near = (cm::reductionFor (-17.0f, st) - cm::reductionFor (-18.0f, st)), far = (cm::reductionFor (5.0f, st) - cm::reductionFor (4.0f, st));
+            const double rNear = 1.0 / (1.0 + near), rFar = 1.0 / (1.0 + far);
+            std::printf ("    vari-mu ratio: %.2f:1 just over the threshold, %.2f:1 far over\n", rNear, rFar);
+            check (rFar > rNear * 2.0 && rFar > 3.0, "Vari-Mu's ratio rises the harder it's hit");
+        }
+        // 4. Opto lets go fast, then slowly; and slower after working a long time
+        {
+            auto recovery = [&] (double busySecs, double& half, double& rest)
+            {
+                cm::Settings st; st.mode = cm::opto; st.thresholdDb = -24; st.ratio = 4; st.attackMs = 10; st.releaseMs = 120; st.colour = 0;
+                auto b = tone (busySecs + 6.0, [busySecs] (double t) { return t < busySecs ? 0.6 : 0.01; });
+                std::vector<float> gr; run (b, st, &gr);
+                const int at = (int) (busySecs * 100);
+                const float top = gr[(size_t) at - 1];
+                half = rest = -1;
+                for (size_t i = (size_t) at; i < gr.size(); ++i)
+                {
+                    if (half < 0 && gr[i] > top * 0.5f) half = (i - at) * 0.01;
+                    if (rest < 0 && gr[i] > -0.5f) rest = (i - at) * 0.01;
+                }
+                std::printf ("    opto after %.1f s of work (%.1f dB): half back in %.2f s, all but 0.5 dB in %.2f s\n", busySecs, top, half, rest);
+            };
+            double h1, r1, h2, r2;
+            recovery (0.4, h1, r1); recovery (5.0, h2, r2);
+            check (h1 >= 0 && h1 < 0.2 && r1 > 0.4, "Opto: half of it lets go quickly, the rest slowly");
+            check (r2 > r1 * 1.5, "Opto lets go slower after working a long time");
+        }
+        // 5. FET "all buttons" crushes harder than 12:1; colour is the mode's own
+        {
+            cm::Settings a; a.mode = cm::fet; a.thresholdDb = -24; a.ratio = 12; a.attackMs = 1; a.releaseMs = 100; a.colour = 0;
+            cm::Settings b = a; b.ratio = 20;
+            auto in = tone (2.0, [] (double) { return 0.5; });
+            const double g12 = rmsDb (run (in, a), 1.0, 2.0), gAll = rmsDb (run (in, b), 1.0, 2.0);
+            std::printf ("    FET 12:1 %.1f dB, all buttons %.1f dB\n", g12, gAll);
+            check (gAll < g12 - 1.0, "FET all buttons in crushes harder than 12:1");
+            auto harmonics = [&] (int mode, double colour, double& h2, double& h3)
+            {
+                cm::Settings st; st.mode = mode; st.thresholdDb = -20; st.ratio = 4; st.attackMs = 5; st.releaseMs = 100; st.colour = (float) colour;
+                auto out = run (tone (2.0, [] (double) { return 0.5; }, 1000.0), st);
+                auto mag = [&] (double hz) { double re = 0, im = 0; for (int i = 44100; i < 88200; ++i) { const double w = twoPi * hz * i / sr; re += out.getSample (0, i) * std::cos (w); im += out.getSample (0, i) * std::sin (w); }
+                                              return 20 * std::log10 (std::sqrt (re * re + im * im) / 22050.0 + 1e-12); };
+                const double f = mag (1000); h2 = mag (2000) - f; h3 = mag (3000) - f;
+            };
+            double d2, d3, o2, o3, f2, f3;
+            harmonics (cm::digital, 1.0, d2, d3); harmonics (cm::opto, 1.0, o2, o3); harmonics (cm::fet, 1.0, f2, f3);
+            std::printf ("    harmonics (2nd / 3rd, dB under the tone): digital %.0f / %.0f, opto %.0f / %.0f, FET %.0f / %.0f\n", d2, d3, o2, o3, f2, f3);
+            double dc2, dc3; harmonics (cm::digital, 0.0, dc2, dc3);
+            check (std::abs (d2 - dc2) < 0.01 && std::abs (d3 - dc3) < 0.01, "Digital adds no colour (the same with COLOUR all the way up)");
+            check (o2 > -60 && o2 > o3, "Opto's colour is tube-like (even harmonics)");
+            check (f3 > -60 && f3 > f2, "FET's colour is transistor-like (odd harmonics)");
+        }
+        // 6. the side-chain high-pass: a loud low end no longer drives it
+        {
+            auto in = juce::AudioBuffer<float> (2, (int) (2 * sr));
+            for (int i = 0; i < in.getNumSamples(); ++i) { const double t = i / sr; const float v = (float) (0.6 * std::sin (twoPi * 50 * t) + 0.05 * std::sin (twoPi * 2000 * t)); in.setSample (0, i, v); in.setSample (1, i, v); }
+            cm::Settings st; st.mode = cm::vca; st.thresholdDb = -20; st.ratio = 4; st.attackMs = 5; st.releaseMs = 100; st.colour = 0;
+            std::vector<float> g0, g1;
+            run (in, st, &g0); st.scHpfHz = 300; run (in, st, &g1);
+            std::printf ("    50 Hz-heavy: turned down %.1f dB, with the side-chain high-pass at 300 Hz %.1f dB\n", g0.back(), g1.back());
+            check (g1.back() > g0.back() + 6.0f, "the side-chain high-pass keeps the low end from driving it");
+        }
+        // 7. auto make-up gives back about what it takes
+        {
+            cm::Settings st; st.mode = cm::digital; st.thresholdDb = -24; st.ratio = 4;
+            check (std::abs (cm::autoMakeupDb (st) - 9.0f) < 0.01f, "auto make-up: half of what a 0 dBFS peak loses (" + juce::String (cm::autoMakeupDb (st), 1) + " dB)");
+        }
+        // 8. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
+        //    and upgrades an old compressor; a mode can be set by name
+        {
+            auto enginePtr = cdd::makeEngine ("DawTestsCompressor");
+            auto& engine = *enginePtr;
+            cdd::Session s (engine);
+            cdd::DawControl ai (s);
+            cdd::AutoMix am (s, ai);
+            ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+            auto td = dir.getChildFile ("compressor"); td.createDirectory();
+            const double len = 8.0;
+            auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+            {
+                juce::AudioBuffer<float> b (1, (int) (len * sr));
+                for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+                auto f = td.getChildFile (name); f.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+                if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+                return f;
+            };
+            auto pulse = [&] (double t, double every, double hz, double decay) { const double x = std::fmod (t, every); return std::exp (-x / decay) * std::sin (twoPi * hz * x); };
+            s.addStems ({ write ("Kick.wav", [&] (double t) { return (float) (0.8 * pulse (t, 0.5, 55, 0.08)); }),
+                          write ("Bass.wav", [&] (double t) { return (float) (0.3 * std::sin (twoPi * 55 * t) * (0.6 + 0.4 * std::sin (t * 3))); }),
+                          write ("Rhythm Gtr.wav", [&] (double t) { return (float) (0.25 * (std::sin (twoPi * 110 * t) + 0.3 * std::sin (twoPi * 330 * t)) * (0.7 + 0.3 * std::sin (t * 5))); }),
+                          write ("Lead Vox.wav", [&] (double t) { return (float) (0.15 * (std::sin (twoPi * 330 * t) + 0.4 * std::sin (twoPi * 660 * t)) * (0.5 + 0.5 * std::sin (t * 2))); }),
+                          write ("Synth.wav", [&] (double t) { return (float) (0.1 * std::sin (twoPi * 262 * t) * (0.6 + 0.4 * std::sin (t))); }) });
+            s.addReference (write ("Reference.wav", [&] (double t) { return (float) std::tanh (1.2 * (0.8 * pulse (t, 0.5, 55, 0.08) + 0.3 * std::sin (twoPi * 55 * t)
+                                                                                                      + 0.25 * std::sin (twoPi * 110 * t) + 0.15 * std::sin (twoPi * 330 * t))); }));
+            auto st = am.runNow ("mix");
+            check (st["stage"] == "mixed", "compressor: MIX runs (" + st["stage"].toString() + ")");
+            std::map<juce::String, int> want { { "Kick", cm::fet }, { "Bass", cm::opto }, { "Rhythm Gtr", cm::vca }, { "Lead Vox", cm::opto }, { "Synth", cm::varimu } };
+            int right = 0; juce::String got;
+            cdd::CompressorEffect* bassComp = nullptr;
+            for (auto* t : s.tracks())
+                for (auto* fx : cdd::Session::chain (*t))
+                    if (auto* co = dynamic_cast<cdd::CompressorEffect*> (fx))
+                    {
+                        const int m = co->settings().mode;
+                        got << t->getName() << " " << cm::modeName (m) << ", ";
+                        if (want.count (t->getName()) && want[t->getName()] == m) ++right;
+                        check (! co->fromBeforeModes(), t->getName() + "'s compressor is a new one, not from before the modes");
+                        if (t->getName() == "Bass") bassComp = co;
+                    }
+            check (right == (int) want.size(), "MIX picks the mode by track type (" + got.dropLastCharacters (2) + ")");
+            if (bassComp != nullptr)
+            {   // a compressor as an older session saved it (settings, no mode) opens as Digital, from before the modes
+                juce::ValueTree old (te::IDs::PLUGIN);
+                old.setProperty (te::IDs::type, cdd::CompressorEffect::xmlTypeName, nullptr);
+                old.setProperty ("threshold_db", -20.0f, nullptr); old.setProperty ("ratio", 4.0f, nullptr);
+                auto made = s.edit().getPluginCache().createNewPlugin (old);
+                auto* oc = dynamic_cast<cdd::CompressorEffect*> (made.get());
+                check (oc != nullptr && oc->fromBeforeModes() && oc->settings().mode == cm::digital && std::abs (oc->settings().thresholdDb + 20) < 0.01f,
+                       "a compressor from an older session opens as Digital, with its settings, marked as from before the modes");
+                // the bass's, made like that one, then a new MIX upgrades it
+                bassComp->set (bassComp->indexOf ("mode"), 0.0f);
+                bassComp->state.setProperty (cdd::CompressorEffect::beforeModesId, true, nullptr);
+                bool flagged = false;
+                auto ses = ai.run ("session", {});
+                for (auto& t : *ses["tracks"].getArray()) if (t["name"].toString() == "Bass")
+                    for (auto& e : *t["chain"].getArray()) if (e["type"].toString() == "compressor") flagged = (bool) e.getProperty ("before_modes", false);
+                check (flagged, "the session says it's from before the modes");
+                st = am.runNow ("mix");
+                check (bassComp->settings().mode == cm::opto && ! bassComp->fromBeforeModes(), "a new MIX gives it the bass's mode (Opto)");
+                ai.run ("set-effect", cdd::obj ({ { "track", "Bass" }, { "effect", bassComp->itemID.toString() }, { "settings", cdd::obj ({ { "mode", "FET" } }) } }));
+                check (bassComp->settings().mode == cm::fet, "a mode can be set by its name");
+            }
+        }
+    }
     if (only.isEmpty() || only == "tonecap")
     {   // the tone pass never turns one track harsh: a band far short of the reference is boosted at most +6 dB on any one
         // track, the next tracks take the rest, and a band at its limit isn't "changed" again to the same value

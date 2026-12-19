@@ -47,7 +47,7 @@ folder in, one track each at 0:00 (in a project they're copied into its Audio fo
 daw_projects makes, lists and opens projects). daw_edit makes changes (one undo step per
 call; give every change a "reason", it shows in the DAW's CLAUDE'S CHANGES panel
 where the user sees each one with its reason): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
-on a track (role), and build each track's chain of separate effects (EQ, compressor,
+on a track (role), and build each track's chain of separate effects (EQ, compressor (Castle Danger: mode Digital|Opto|FET|VCA|Vari-Mu; MIX picks it by track type),
 saturation, reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus (Castle Danger: mode Lush|Ensemble|Dimension|Vintage, 2-8 voices spread across the stereo field, rate, depth, delay, spread, width, feedback, tone, low cut; the low end stays out of the voices), dynamic EQ, ducker,
 de-esser, resonance suppressor, transient shaper, multiband compressor, Mid/Side EQ (ms-eq: separate EQ for the centre and the sides; side_cut_hz keeps the low end mono), pitch (pitch correction for a vocal: reads the take, pulls each note to the nearest note of the key; style 0 Natural keeps vibrato and slides, 1 Hard snaps; speed_ms, amount 0-1, tolerance_cents, key 0 = the song's or 1-12 = C..B, scale 0 the song's, 1 major, 2 minor, 3 chromatic; its "did" says how many notes it moved; MIX adds it (Natural) to a vocal with held notes 30+ cents off and says where, only when the user chose pitch correction (daw_stage pitch=true); on part of a track with section), phase, stereo
 width, leveler (Flatliner: rides the level phrase by phrase; SECTIONS keeps a louder chorus louder), dead air (the gate, for any track: untouched while it plays, shuts the hum, hiss and buzz between notes; it reads the take first and learns the noise from its quiet stretches), noise removal, clipper (Cutthroat: Master or Aggressive mode, Hard or Soft shape, Color), dominatrix (the mix glue: discipline, saturation and its type, analog, ceiling), limiter; daw_effect_types lists their settings). The EQ has
@@ -199,6 +199,9 @@ def build_server():
         "- set-master {volume_db | change_db}: the master level\n"
         "- headroom {peak_db (-6)}: renders the mix and sets the master level so its true peak lands there; the last step of a mix\n"
         "- align {track, to, max_ms (10)}: lines `track` up with `to` (same source, different mics): delay and polarity on a Phase effect\n"
+        "compressor: mode (Digital clean; Opto smooth, lets go fast then slowly; FET fast and biting, ratio 20 = all buttons; VCA tight bus style; "
+        "Vari-Mu: squeezes harder the harder it's hit, warm; by name or 0-4), threshold_db, ratio, attack_ms, release_ms, knee_db (0 hard; each analog mode "
+        "has its own softer knee at least), sc_hpf_hz (20 off: keeps the low end from driving it), colour (0-1, the mode's character), auto_makeup (0/1), makeup_db.\n"
         "transient: attack_db, sustain_db, speed_ms. multiband: low_hz, high_hz, then low_/mid_/high_ threshold_db, ratio, gain_db, "
         "attack_ms, release_ms. phase: invert (0/1), delay_ms. width: width (%), mono_below_hz (0 off). leveler: sections (0 off, 1 on), target_db (used with sections off), "
         "range_db (0-18), speed (0-1), gate_db, output_db. deadair: release (0 natural to 1 tight), hear_removed (0/1). denoise: hum (0 off, 1 = 50 Hz, 2 = 60 Hz), hiss_db, sensitivity_db. eq also has mid3_/mid4_ hz, db, q.\n"

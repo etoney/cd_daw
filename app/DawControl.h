@@ -1254,6 +1254,8 @@ private:
                     throw CommandError (std::string (fx.kind()) + " has no setting '" + nv.name.toString().toStdString()
                                         + "'. Settings: " + names.joinIntoString (", ").toStdString());
                 }
+                if (nv.name.toString() == "mode")
+                    if (auto* co = dynamic_cast<CompressorEffect*> (&fx)) co->modeChosen();
                 if (nv.value.isString() && ! nv.value.toString().containsOnly ("0123456789.-"))
                 {   // a choice by its name ("mode": "Opto")
                     const auto choices = juce::StringArray::fromTokens (fx.getParamDefs()[(size_t) i].unit, "|", "");
