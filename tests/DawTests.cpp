@@ -2592,7 +2592,59 @@ int main (int argc, char** argv)
             cm::Settings st; st.mode = cm::digital; st.thresholdDb = -24; st.ratio = 4;
             check (std::abs (cm::autoMakeupDb (st) - 9.0f) < 0.01f, "auto make-up: half of what a 0 dBFS peak loses (" + juce::String (cm::autoMakeupDb (st), 1) + " dB)");
         }
-        // 8. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
+        // 8. the multiband: its bands add back up flat; each band compresses on its own; any mode; Digital as before
+        {
+            auto enginePtr = cdd::makeEngine ("DawTestsMultiband");
+            auto& engine = *enginePtr;
+            cdd::Session s (engine);
+            auto& tr = *s.edit().insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (s.edit()), nullptr);
+            tr.setName ("Bass");
+            auto* mb = dynamic_cast<cdd::MultibandEffect*> (cdd::Session::addEffect (tr, "multiband"));
+            check (mb != nullptr && mb->bandSettings (0).mode == cm::digital, "a multiband starts in Digital (older sessions sound as before)");
+            if (mb != nullptr)
+            {
+                mb->initialise ({ s.edit().getTransport().getPosition(), sr, 512 });
+                auto runMb = [&] (juce::AudioBuffer<float> b)
+                {
+                    mb->reset();
+                    for (int i = 0; i < b.getNumSamples(); i += 512)
+                    {
+                        juce::AudioBuffer<float> blk (b.getArrayOfWritePointers(), 2, i, juce::jmin (512, b.getNumSamples() - i));
+                        te::PluginRenderContext rc (&blk, juce::AudioChannelSet::stereo(), 0, blk.getNumSamples(), nullptr, 0.0,
+                                                    te::TimeRange (te::TimePosition::fromSeconds (i / sr), te::TimeDuration::fromSeconds (blk.getNumSamples() / sr)), true, false, false, true);
+                        mb->applyToBuffer (rc);
+                    }
+                    return b;
+                };
+                juce::Random rr (5);
+                juce::AudioBuffer<float> noise (2, (int) (2 * sr));
+                for (int i = 0; i < noise.getNumSamples(); ++i) { const float v = 0.1f * (rr.nextFloat() * 2 - 1); noise.setSample (0, i, v); noise.setSample (1, i, v); }
+                for (auto* id : { "low_ratio", "mid_ratio", "high_ratio" }) mb->set (mb->indexOf (id), 1.0f);
+                const double flat = rmsDb (runMb (noise), 0.5, 2.0) - rmsDb (noise, 0.5, 2.0);
+                check (std::abs (flat) < 0.2, "the three bands add back up flat (" + juce::String (flat, 2) + " dB)");
+                // a loud low end and a quiet top: compressing the low band leaves the top alone
+                juce::AudioBuffer<float> mix (2, (int) (3 * sr));
+                for (int i = 0; i < mix.getNumSamples(); ++i) { const double t = i / sr; const float v = (float) (0.6 * std::sin (twoPi * 60 * t) + 0.02 * std::sin (twoPi * 6000 * t)); mix.setSample (0, i, v); mix.setSample (1, i, v); }
+                mb->set (mb->indexOf ("low_ratio"), 6.0f); mb->set (mb->indexOf ("low_threshold_db"), -24.0f);
+                auto out = runMb (mix);
+                auto bandDb = [&] (const juce::AudioBuffer<float>& b, double hz) { double re = 0, im = 0; for (int i = (int) sr; i < (int) (3 * sr); ++i) { const double w = twoPi * hz * i / sr; re += b.getSample (0, i) * std::cos (w); im += b.getSample (0, i) * std::sin (w); }
+                                                                                   return 20 * std::log10 (std::sqrt (re * re + im * im) / sr + 1e-12); };
+                const double lowCut = bandDb (out, 60) - bandDb (mix, 60), highCut = bandDb (out, 6000) - bandDb (mix, 6000);
+                std::printf ("    multiband, low band at 6:1: 60 Hz %.1f dB, 6 kHz %.2f dB\n", lowCut, highCut);
+                check (lowCut < -6.0 && std::abs (highCut) < 0.5, "the low band compresses on its own: the top is left alone");
+                // the mode: Opto colours the low band (even harmonics), Digital doesn't
+                auto h2 = [&] (const juce::AudioBuffer<float>& b) { return bandDb (b, 120) - bandDb (b, 60); };
+                const double dig = h2 (out);
+                cdd::DawControl mc (s);
+                mc.run ("set-effect", cdd::obj ({ { "track", juce::String ("Bass") }, { "effect", mb->itemID.toString() }, { "settings", cdd::obj ({ { "mode", "Opto" }, { "colour", 1.0 } }) } }));
+                check (mb->bandSettings (0).mode == cm::opto, "the multiband's mode can be set by name");
+                const double opt = h2 (runMb (mix));
+                std::printf ("    multiband 2nd harmonic of the low band: digital %.0f dB, opto %.0f dB\n", dig, opt);
+                check (opt > dig + 20 && opt > -60, "each band takes on the mode's character (Opto adds warmth)");
+                mb->deinitialise();
+            }
+        }
+        // 9. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
         //    and upgrades an old compressor; a mode can be set by name
         {
             auto enginePtr = cdd::makeEngine ("DawTestsCompressor");

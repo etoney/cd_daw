@@ -209,7 +209,7 @@ private:
                                    { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -21 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 80 }, { "colour", 0.4 } }), 1.0 },
                                    { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 200 }, { "high_hz", 6000 } }), 1.0 } } },
             { "Bass", { { "eq", obj ({ { "highpass_hz", 35 } }), 1.0 },
-                        { "multiband", obj ({ { "low_hz", 120 }, { "high_hz", 2500 }, { "low_threshold_db", -22 }, { "low_ratio", 3 } }), 1.0 },
+                        { "multiband", obj ({ { "mode", 0 }, { "low_hz", 120 }, { "high_hz", 2500 }, { "low_threshold_db", -22 }, { "low_ratio", 3 } }), 1.0 },
                         { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -21 }, { "ratio", 4 }, { "attack_ms", 20 }, { "release_ms", 150 }, { "sc_hpf_hz", 20 }, { "colour", 0.4 } }), 1.0 } } },
             { "Kick", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                         { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", -2 } }), 1.0 },

@@ -385,6 +385,11 @@ private:
                                      + midDot + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
         else if (juce::StringArray { "compressor", "limiter", "clipper", "dominatrix", "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "denoise", "resonance" }.contains (k))
         {
+            if (k == "multiband")
+            {
+                g.setFont (neo::caps (8.5f)); g.setColour (neo::textDim);
+                g.drawText (choiceText ("mode").toUpperCase() + midDot + "3 BANDS", r, juce::Justification::centredLeft, true);
+            }
             if (k == "compressor")
             {   // the mode first, faint
                 g.setFont (neo::caps (8.5f)); g.setColour (neo::textDim);

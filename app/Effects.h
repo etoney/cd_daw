@@ -825,10 +825,14 @@ private:
 
 /** A 3-band compressor: the lows, mids and highs each get their own compressor, so a booming bass note
     or chugging low end is held down without squashing the rest. All ratios at 1 and gains at 0 is flat. */
+/** Three bands (low, mid, high), each through its own Castle Danger Compressor in the mode picked (CompressorEngine.h).
+    Digital is the old multiband's sound exactly, so older sessions don't change. Linkwitz-Riley crossovers: the bands
+    add back up flat. */
 class MultibandEffect : public CDEffect
 {
 public:
     explicit MultibandEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "mode", "Mode", 0, 4, 0, comp::modeChoices() },
         { "low_hz", "Low / mid", 40, 600, 150, "Hz", 150 },
         { "high_hz", "Mid / high", 800, 12000, 3000, "Hz", 3000 },
         { "low_threshold_db", "Low threshold", -60, 0, -20, "dB" },
@@ -841,36 +845,48 @@ public:
         { "high_ratio", "High ratio", 1, 10, 1, "x", 3 },
         { "high_gain_db", "High gain", -12, 12, 0, "dB" },
         { "attack_ms", "Attack", 0.5f, 100, 10, "ms", 10 },
-        { "release_ms", "Release", 20, 1000, 150, "ms", 150 } }, 1.0f) {}
+        { "release_ms", "Release", 20, 1000, 150, "ms", 150 },
+        { "knee_db", "Knee", 0, 24, 0, "dB" },
+        { "colour", "Colour", 0, 1, 0.5f, "%" } }, 1.0f)
+    {
+        static const char* ids[3][3] { { "low_threshold_db", "low_ratio", "low_gain_db" }, { "mid_threshold_db", "mid_ratio", "mid_gain_db" },
+                                       { "high_threshold_db", "high_ratio", "high_gain_db" } };
+        for (int b = 0; b < 3; ++b) for (int k = 0; k < 3; ++k) idx[b][k] = indexOf (ids[b][k]);
+        iMode = indexOf ("mode"); iLow = indexOf ("low_hz"); iHigh = indexOf ("high_hz"); iAtt = indexOf ("attack_ms");
+        iRel = indexOf ("release_ms"); iKnee = indexOf ("knee_db"); iColour = indexOf ("colour");
+    }
     CDD_EFFECT (MultibandEffect, "cdMultiband", "Multiband Compressor", "multiband")
     std::atomic<float> reductionDb[3] {};
+    /** Band b's compressor settings (b: 0 low, 1 mid, 2 high). */
+    comp::Settings bandSettings (int b) const
+    {
+        comp::Settings st;
+        st.mode = juce::jlimit (0, 4, juce::roundToInt (get (iMode)));
+        st.thresholdDb = get (idx[b][0]); st.ratio = get (idx[b][1]);
+        st.attackMs = get (iAtt); st.releaseMs = get (iRel); st.kneeDb = get (iKnee); st.colour = get (iColour);
+        return st;
+    }
 private:
     using LR = juce::dsp::LinkwitzRileyFilter<float>;
     LR lp1, hp1, ap2, lp2, hp2;
-    juce::dsp::Compressor<float> comp[3];
+    comp::Core core[3];
     juce::AudioBuffer<float> band[3];
+    int idx[3][3] {}, iMode = 0, iLow = 0, iHigh = 0, iAtt = 0, iRel = 0, iKnee = 0, iColour = 0;
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
         for (auto* f : { &lp1, &hp1, &ap2, &lp2, &hp2 }) f->prepare (s);
         lp1.setType (LR::Type::lowpass); hp1.setType (LR::Type::highpass); ap2.setType (LR::Type::allpass);
         lp2.setType (LR::Type::lowpass); hp2.setType (LR::Type::highpass);
-        for (auto& c : comp) c.prepare (s);
+        for (auto& c : core) c.prepare (s.sampleRate);
         for (auto& b : band) b.setSize ((int) s.numChannels, (int) s.maximumBlockSize);
     }
-    void resetState() override { for (auto* f : { &lp1, &hp1, &ap2, &lp2, &hp2 }) f->reset(); for (auto& c : comp) c.reset(); }
+    void resetState() override { for (auto* f : { &lp1, &hp1, &ap2, &lp2, &hp2 }) f->reset(); for (auto& c : core) c.reset(); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        const float f1 = juce::jlimit (20.0f, (float) (sampleRate * 0.2), p ("low_hz"));
-        const float f2 = juce::jlimit (f1 * 1.5f, (float) (sampleRate * 0.45), p ("high_hz"));
+        const float f1 = juce::jlimit (20.0f, (float) (sampleRate * 0.2), get (iLow));
+        const float f2 = juce::jlimit (f1 * 1.5f, (float) (sampleRate * 0.45), get (iHigh));
         lp1.setCutoffFrequency (f1); hp1.setCutoffFrequency (f1);
         ap2.setCutoffFrequency (f2); lp2.setCutoffFrequency (f2); hp2.setCutoffFrequency (f2);
-        const char* names[3] { "low", "mid", "high" };
-        for (int b = 0; b < 3; ++b)
-        {
-            const juce::String n (names[b]);
-            comp[b].setThreshold (p ((n + "_threshold_db").toRawUTF8())); comp[b].setRatio (p ((n + "_ratio").toRawUTF8()));
-            comp[b].setAttack (p ("attack_ms")); comp[b].setRelease (p ("release_ms"));
-        }
         const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
         if (n > band[0].getNumSamples() || chans > band[0].getNumChannels()) return;
         for (int ch = 0; ch < chans; ++ch)
@@ -886,20 +902,16 @@ private:
                 hi[i] = hp2.processSample (ch, rest);
             }
         }
-        const char* gains[3] { "low_gain_db", "mid_gain_db", "high_gain_db" };
         for (int b = 0; b < 3; ++b)
         {
-            juce::dsp::AudioBlock<float> bb (band[b].getArrayOfWritePointers(), (size_t) chans, (size_t) n);
             float before = 0, after = 0;
             for (int ch = 0; ch < chans; ++ch) before += band[b].getRMSLevel (ch, 0, n);
-            if (p (b == 0 ? "low_ratio" : b == 1 ? "mid_ratio" : "high_ratio") > 1.001f)
-            {
-                juce::dsp::ProcessContextReplacing<float> ctx (bb);
-                comp[b].process (ctx);
-            }
+            const auto st = bandSettings (b);
+            if (st.ratio > 1.001f) core[b].process (band[b].getArrayOfWritePointers(), chans, n, st);   // 1:1 is off
             for (int ch = 0; ch < chans; ++ch) after += band[b].getRMSLevel (ch, 0, n);
             reductionDb[b] = before > 1.0e-6f ? juce::Decibels::gainToDecibels (after / before) : 0.0f;
-            bb.multiplyBy (juce::Decibels::decibelsToGain (p (gains[b])));
+            const float g = juce::Decibels::decibelsToGain (get (idx[b][2]));
+            if (g != 1.0f) for (int ch = 0; ch < chans; ++ch) band[b].applyGain (ch, 0, n, g);
         }
         blk.clear();
         for (int b = 0; b < 3; ++b)
