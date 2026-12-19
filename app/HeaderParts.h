@@ -122,6 +122,9 @@ public:
             if (safe != nullptr) safe->show (cdupdate::evaluate (m, "crucible", current, "https://castledangermusic.com/project/crucible/"));
         });
     }
+    static constexpr int width = 168;
+    /** The download: the page's download section (the site lists each build's Mac and Windows files there). */
+    juce::String downloadUrl() const { return result.url.contains ("#") ? result.url : result.url + "#download"; }
     void showForTesting (const juce::String& v) { show ({ v, "https://castledangermusic.com/project/crucible/" }); }
     const cdupdate::Result& getResult() const { return result; }
 
@@ -133,15 +136,17 @@ public:
         g.setColour (neo::red.withAlpha (hover ? 0.95f : 0.5f + 0.3f * pulse)); g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.0f);
         const float d = r.getHeight() - 6.0f;
         neo::drawLamp (g, { r.getX() + 4.0f + d * 0.5f, r.getCentreY() }, d * 0.5f, neo::teal.withAlpha (0.4f + 0.6f * glow), true);
-        auto build = result.latest.fromLastOccurrenceOf (".", false, false);
-        g.setFont (neo::caps (7.5f)); g.setColour (neo::text.withAlpha (hover ? 1.0f : 0.9f));
-        g.drawText ("UPDATE: BUILD " + build + "  >", r.withTrimmedLeft (d + 10.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        g.setFont (neo::caps (9.5f)); g.setColour (neo::text.withAlpha (hover ? 1.0f : 0.9f));
+        auto words = r.withTrimmedLeft (d + 10.0f).withTrimmedRight (8.0f).toNearestInt();
+        g.drawText ("UPDATE AVAILABLE", words, juce::Justification::centredLeft, true);
+        g.setColour ((hover ? neo::cyan : neo::textFaint)); g.setFont (neo::caps (8.0f));
+        g.drawText ("B" + result.latest.fromLastOccurrenceOf (".", false, false) + " >", words, juce::Justification::centredRight, true);
     }
     void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
     void mouseExit (const juce::MouseEvent&) override { hover = false; repaint(); }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (result.available() && getLocalBounds().contains (e.getPosition())) juce::URL (result.url).launchInDefaultBrowser();
+        if (result.available() && getLocalBounds().contains (e.getPosition())) juce::URL (downloadUrl()).launchInDefaultBrowser();
     }
     std::function<void()> onShown;
 private:
@@ -149,7 +154,7 @@ private:
     {
         result = r;
         setVisible (r.available());
-        setTooltip (r.available() ? "Build " + r.latest.fromLastOccurrenceOf (".", false, false) + " is on castledangermusic.com: click for the download page" : juce::String());
+        setTooltip (r.available() ? "Build " + r.latest.fromLastOccurrenceOf (".", false, false) + " is on castledangermusic.com: click to download it" : juce::String());
         if (r.available()) startTimerHz (20); else stopTimer();
         if (onShown) onShown();
         repaint();

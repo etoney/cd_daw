@@ -30,7 +30,7 @@ public:
 
     static juce::StringArray commands()
     {
-        return { "session", "new", "open", "save", "add-stems", "add-clip", "move-clip", "nudge-clip", "clip-to-track",
+        return { "session", "new", "open", "save", "add-stems", "add-clip", "move-clip", "nudge-clip", "clip-to-track", "fade-clip",
                  "delete-clip", "delete-track", "set-track", "transport", "render", "undo", "redo", "batch",
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
@@ -479,6 +479,13 @@ public:
                 cl.add (obj ({ { "id", c->itemID.toString() }, { "name", c->getName() }, { "file", file },
                                { "start", round3 (pos.getStart().inSeconds()) }, { "end", round3 (pos.getEnd().inSeconds()) },
                                { "length", round3 (pos.getLength().inSeconds()) }, { "offset", round3 (pos.getOffset().inSeconds()) } }));
+                if (auto* ac = dynamic_cast<te::AudioClipBase*> (c); ac != nullptr && (ac->getFadeIn() > te::TimeDuration() || ac->getFadeOut() > te::TimeDuration()))
+                {
+                    auto* o = cl.getReference (cl.size() - 1).getDynamicObject();
+                    o->setProperty ("fade_in", round3 (ac->getFadeIn().inSeconds()));
+                    o->setProperty ("fade_out", round3 (ac->getFadeOut().inSeconds()));
+                    o->setProperty ("fade_shapes", Session::fadeShapeName (ac->getFadeInType()) + " in, " + Session::fadeShapeName (ac->getFadeOutType()) + " out");
+                }
             }
             tr.add (obj ({ { "number", ++n }, { "id", t->itemID.toString() }, { "name", t->getName() },
                            { "volume_db", round3 (Session::volumeDb (*t)) }, { "pan", round3 (Session::pan (*t)) },
@@ -664,6 +671,15 @@ private:
             }
             if (command == "set-master")
                 return juce::Array<juce::var> { obj ({ { "command", "set-master" }, { "volume_db", round3 (session.masterVolumeDb()) } }) };
+            if (command == "fade-clip")
+            {
+                auto& c = clip (a);
+                auto* ac = dynamic_cast<te::AudioClipBase*> (&c);
+                if (ac == nullptr) return {};
+                return juce::Array<juce::var> { obj ({ { "command", "fade-clip" }, { "clip", c.itemID.toString() },
+                    { "fade_in", ac->getFadeIn().inSeconds() }, { "fade_out", ac->getFadeOut().inSeconds() },
+                    { "shape_in", Session::fadeShapeName (ac->getFadeInType()) }, { "shape_out", Session::fadeShapeName (ac->getFadeOutType()) } }) };
+            }
             if (command == "move-clip" || command == "nudge-clip" || command == "clip-to-track")
             {
                 auto& c = clip (a);
@@ -884,6 +900,23 @@ private:
             auto& c = clip (a);
             if (! a.hasProperty ("start")) throw CommandError ("move-clip needs start (seconds)");
             Session::moveClip (c, te::TimePosition::fromSeconds (seconds (a, "start", 0.0)));
+            return clipInfo (c);
+        }
+        if (command == "fade-clip")
+        {   // fade_in / fade_out in seconds (0 = none), shape_in / shape_out: linear, fast, slow, s-curve
+            auto& c = clip (a);
+            auto* ac = dynamic_cast<te::AudioClipBase*> (&c);
+            if (ac == nullptr) throw CommandError ("that clip can't fade");
+            if (! a.hasProperty ("fade_in") && ! a.hasProperty ("fade_out") && ! a.hasProperty ("shape_in") && ! a.hasProperty ("shape_out"))
+                throw CommandError ("fade-clip needs fade_in and/or fade_out (seconds), or shape_in / shape_out");
+            for (auto* k : { "shape_in", "shape_out" })
+                if (a.hasProperty (k) && ! Session::fadeShapes().contains (a[k].toString().toLowerCase()))
+                    throw CommandError (std::string (k) + " is linear, fast, slow or s-curve");
+            if (a.hasProperty ("fade_in") && a.hasProperty ("fade_out")) Session::setFades (c, 0.0, 0.0);   // both at once: neither squeezes the other
+            Session::setFades (c, a.hasProperty ("fade_in") ? juce::jmax (0.0, seconds (a, "fade_in", 0.0)) : -1.0,
+                               a.hasProperty ("fade_out") ? juce::jmax (0.0, seconds (a, "fade_out", 0.0)) : -1.0);
+            if (a.hasProperty ("shape_in")) ac->setFadeInType (Session::fadeShape (a["shape_in"]));
+            if (a.hasProperty ("shape_out")) ac->setFadeOutType (Session::fadeShape (a["shape_out"]));
             return clipInfo (c);
         }
         if (command == "nudge-clip")
@@ -1680,8 +1713,14 @@ private:
     {
         auto pos = c.getPosition();
         auto* t = dynamic_cast<te::Track*> (c.getClipTrack());
-        return obj ({ { "clip", c.itemID.toString() }, { "name", c.getName() }, { "track", t ? t->getName() : juce::String() },
-                      { "start", round3 (pos.getStart().inSeconds()) }, { "end", round3 (pos.getEnd().inSeconds()) } });
+        auto out = obj ({ { "clip", c.itemID.toString() }, { "name", c.getName() }, { "track", t ? t->getName() : juce::String() },
+                          { "start", round3 (pos.getStart().inSeconds()) }, { "end", round3 (pos.getEnd().inSeconds()) } });
+        if (auto* ac = dynamic_cast<te::AudioClipBase*> (&c))
+        {
+            out.getDynamicObject()->setProperty ("fade_in", round3 (ac->getFadeIn().inSeconds()));
+            out.getDynamicObject()->setProperty ("fade_out", round3 (ac->getFadeOut().inSeconds()));
+        }
+        return out;
     }
     static double seconds (const juce::var& a, const char* key, double def)
     {

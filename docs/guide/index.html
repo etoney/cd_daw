@@ -168,6 +168,7 @@
     <tr><td><kbd>Delete</kbd> (clip picked)</td><td>Remove the clip.</td></tr>
     <tr><td>Drag across a track</td><td>Highlight part of it, then right-click the highlight: an effect on just that part, a song section, a note for Claude, or loop it.</td></tr>
     <tr><td><kbd>Cmd</kbd> + drag a clip</td><td>Move the clip (to line a stem up).</td></tr>
+    <tr><td>Drag a clip's top corner</td><td>Fade in (left corner) or fade out (right corner): drag the small square in from the edge. Double-click it for no fade; right-click the clip for the fade's shape (linear, fast, slow or S-curve).</td></tr>
     <tr><td>Click, <kbd>Shift</kbd>-click, <kbd>Option</kbd>-click a track</td><td>Pick one track, a range of tracks, or add/drop one. Moving one picked track's level moves the others by as much.</td></tr>
     <tr><td>Double-click a knob or fader</td><td>Back to its default.</td></tr>
     <tr><td colspan="2" style="color:var(--amber);font-size:11px;letter-spacing:.14em;font-weight:700">THE SESSION</td></tr>
@@ -199,7 +200,7 @@
   <h2>The window</h2>
   <figure><img src="img/overview.jpg" alt="Crucible's main window with numbered parts"><figcaption>Crucible after MIX: the tracks in their buses, the chain of the picked track on the right.</figcaption></figure>
   <ul class="callouts">
-    <li><span>1</span><b>The logo.</b> Click it for the Projects screen. While a song plays, the C swells and glows with the kick and bass. The update light appears under it when a newer build is out.</li>
+    <li><span>1</span><b>The logo.</b> Click it for the Projects screen. While a song plays, the C swells and glows with the kick and bass. When a newer build is out, an UPDATE AVAILABLE button appears at the bottom right, beside the zoom: click it to go to the download.</li>
     <li><span>2</span><b>The header.</b> Undo and redo, the transport (back to the start, stop, play, loop), the time, time signature, tempo and key (click one to change it).</li>
     <li><span>3</span><b>BEFORE and REF.</b> Hold to hear the stems untouched, or the reference song, from the same spot.</li>
     <li><span>4</span><b>The CLAUDE light.</b> Lit when Claude is connected to Crucible; it also says what Claude is doing or has been asked for.</li>
@@ -288,7 +289,7 @@
   </ul>
   <h3>Clean-up and sync</h3>
   <ul>
-    <li><b>Clean-up</b> finds the stretches where a tom, vocal or bass track has nothing of its own, only bleed, hum or headphone spill, and silences them with short fades. Breaths are lowered, not cut. Overheads, room mics and cymbals keep their bleed (it's their job), and guitars have Dead Air. It's a Clean-up effect first in the track's chain: the silenced parts show darker on the clip, and you can switch it off or remove it like any effect. Nothing is deleted.</li>
+    <li><b>Clean-up</b> finds the stretches where a tom, vocal or bass track has nothing of its own, only bleed, hum or headphone spill, and silences them with short fades. Breaths are lowered, not cut, and a soft held note is kept to the end of its fade, even when it sits well under the loud singing. Overheads, room mics and cymbals keep their bleed (it's their job), and guitars have Dead Air. It's a Clean-up effect first in the track's chain: the silenced parts show darker on the clip, and you can switch it off or remove it like any effect. Nothing is deleted.</li>
     <li><b>Sync</b> checks each bass, guitar, keys and percussion stem against the kick and snare. A whole stem that came out a little late or early (up to 50 ms, the same all through the song) is moved back in time; a player's feel is left alone. Each move is in CLAUDE'S CHANGES.</li>
   </ul>
   <h3>The buses MIX builds</h3>
@@ -351,7 +352,6 @@
     <tr><td><b>Reverb</b> (Afterlife)</td><td>Eight spaces: Chamber, Crypt, Catacomb, Cathedral, Cistern, Iron Plate, Mausoleum, The Void.</td></tr>
     <tr><td><b>Delay</b> (Afterlife)</td><td>Clean, Analog, Tape or Ping-pong, free or synced to the tempo, with feedback, tone and drive.</td></tr>
     <tr><td>Chorus</td><td>Castle Danger's own chorus: 2 to 8 voices, each a copy of the sound a few milliseconds late with its delay swaying on its own, spread from the middle out across the stereo field. MODE: Lush (smooth, with a little drift), Ensemble (the string-machine shimmer), Dimension (subtle: mostly width) and Vintage (darker, with a soft edge). RATE and DEPTH: how fast and how far the voices sway; DELAY: how late they are; SPREAD: how far apart in time; WIDTH: how far apart left and right; FEEDBACK; TONE darkens the voices; LOW CUT keeps the bass out of them. The dry sound stays where it was: MIX blends the voices in around it. The card shows each voice swaying, red on the left, cyan on the right.</td></tr>
-    <tr><td>Phaser</td><td>Movement and colour.</td></tr>
     <tr><td>Stereo Width, Phase</td><td>Wider or narrower; flip a track's polarity.</td></tr>
     <tr><td>Mid/Side EQ</td><td>Separate EQ for the centre (vocal, kick, snare, bass) and the sides: lift the sides' top to open up a mix, cut the sides' low end to keep the bass mono. The card draws both curves.</td></tr>
   </table></div>

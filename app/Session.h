@@ -1205,6 +1205,26 @@ public:
         c.setStart (newStart < 0s ? te::TimePosition() : newStart, false, true);
     }
 
+    /** A clip's fades (seconds; < 0 leaves one as it is). They can't overlap: together they fit in the clip. */
+    static void setFades (te::Clip& c, double in, double out)
+    {
+        auto* a = dynamic_cast<te::AudioClipBase*> (&c);
+        if (a == nullptr) return;
+        const double len = c.getPosition().getLength().inSeconds();
+        if (in >= 0)  a->setFadeIn (te::TimeDuration::fromSeconds (juce::jlimit (0.0, len - a->getFadeOut().inSeconds(), in)));
+        if (out >= 0) a->setFadeOut (te::TimeDuration::fromSeconds (juce::jlimit (0.0, len - a->getFadeIn().inSeconds(), out)));
+    }
+    static double fadeIn (const te::Clip& c)  { auto* a = dynamic_cast<const te::AudioClipBase*> (&c); return a ? a->getFadeIn().inSeconds() : 0.0; }
+    static double fadeOut (const te::Clip& c) { auto* a = dynamic_cast<const te::AudioClipBase*> (&c); return a ? a->getFadeOut().inSeconds() : 0.0; }
+    /** Fade shapes by name: linear, fast (rises or falls quickly at first), slow, s-curve. */
+    static juce::StringArray fadeShapes() { return { "linear", "fast", "slow", "s-curve" }; }
+    static juce::String fadeShapeName (te::AudioFadeCurve::Type t) { return fadeShapes()[juce::jlimit (0, 3, (int) t - 1)]; }
+    static te::AudioFadeCurve::Type fadeShape (const juce::String& n)
+    {
+        const int i = fadeShapes().indexOf (n.toLowerCase());
+        return i < 0 ? te::AudioFadeCurve::linear : (te::AudioFadeCurve::Type) (i + 1);
+    }
+
     /** The places a dragged clip snaps to: 0:00, the playhead, and every other clip's start and end. */
     juce::Array<te::TimePosition> snapPoints (const te::Clip* except)
     {

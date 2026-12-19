@@ -6,6 +6,12 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 73 - 2026-12-19
+- Fades: drag a clip's top-left or top-right corner in for a fade in or fade out. Double-click the corner for no fade; right-click the clip for the shape (linear, fast, slow, S-curve). Claude can set them too.
+- Clean-up no longer cuts off a soft held vocal note or its fade, and the "silenced" figure no longer counts the time after a take ends.
+- "Update available" now shows at the bottom right, beside the zoom, and takes you straight to the download.
+- The Phaser is gone from the effect list (sessions that use it still open).
+
 ## 0.1.0 build 71 - 2026-12-19
 - SUGGEST now matches the band and energy first: if your band plays through most of the song, it won't suggest a ballad or a song whose band only comes in late. Each suggestion is measured on its free 30-second preview from Apple against your song first, and ones that don't fit aren't listed, so you don't buy a song only to find it's a poor reference.
 - Reference check: when you add or pick a reference, Crucible measures it against your stems. A poor fit shows as an amber REFERENCE CHECK card at the top of CLAUDE'S CHANGES before you mix.

@@ -408,7 +408,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 26, "26 effect types to choose from (the flanger is no longer offered) (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 25, "25 effect types to choose from (the flanger and phaser are no longer offered) (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
@@ -1352,6 +1352,55 @@ int main (int argc, char** argv)
             pump (300);
             snapshot (v, shots.getChildFile ("suggestions.png"));
             v.getSide().show (false);
+        }
+        {   // fade handles: drag a clip's top corner in for a fade in or out; it shows, Claude sees it, undo takes it back
+            auto* lg = s.tracks()[5]->getClips()[0];
+            std::function<cdd::ClipView* (juce::Component&)> findView = [&] (juce::Component& c) -> cdd::ClipView*
+            {
+                if (auto* cv = dynamic_cast<cdd::ClipView*> (&c); cv != nullptr && &cv->getClip() == lg) return cv;
+                for (auto* k : c.getChildren()) if (auto* f = findView (*k)) return f;
+                return nullptr;
+            };
+            v.resized(); pump (100);
+            auto* cv = findView (v);
+            check (cv != nullptr, "the lead guitar's clip is in the timeline");
+            if (cv != nullptr)
+            {
+                auto src = juce::Desktop::getInstance().getMainMouseSource();
+                auto ev = [&] (juce::Point<float> p, juce::Point<float> down)
+                { return juce::MouseEvent (src, p, juce::ModifierKeys::leftButtonModifier, 1.0f, 0, 0, 0, 0, cv, cv, juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, p != down); };
+                const float y = 2.0f + 1.0f + 4.5f;   // the handles sit on the clip's top edge
+                const auto pps = (float) cv->getWidth() / (float) lg->getPosition().getLength().inSeconds();
+                const double startBefore = lg->getPosition().getStart().inSeconds();
+                const juce::Point<float> inAt (6.0f, y), outAt ((float) cv->getWidth() - 6.0f, y);
+                cv->mouseDown (ev (inAt, inAt)); cv->mouseDrag (ev ({ 1.5f * pps, y }, inAt)); cv->mouseUp (ev ({ 1.5f * pps, y }, inAt));
+                cv->mouseDown (ev (outAt, outAt)); cv->mouseDrag (ev ({ (float) cv->getWidth() - 3.0f * pps, y }, outAt)); cv->mouseUp (ev ({ (float) cv->getWidth() - 3.0f * pps, y }, outAt));
+                std::printf ("    fades: in %.2f s, out %.2f s\n", cdd::Session::fadeIn (*lg), cdd::Session::fadeOut (*lg));
+                check (std::abs (cdd::Session::fadeIn (*lg) - 1.5) < 0.1 && std::abs (cdd::Session::fadeOut (*lg) - 3.0) < 0.1,
+                       "dragging the top corners in: a 1.5 s fade in and a 3 s fade out");
+                check (std::abs (lg->getPosition().getStart().inSeconds() - startBefore) < 1e-6, "and the clip didn't move (" + juce::String (lg->getPosition().getStart().inSeconds(), 3) + " s)");
+                cdd::DawControl fc (s);
+                bool seen = false;
+                auto sv = fc.run ("session", {});
+                for (auto& t : *sv["tracks"].getArray())
+                    if (auto* cls = t["clips"].getArray()) for (auto& c : *cls) if (c["id"].toString() == lg->itemID.toString()) seen = std::abs ((double) c["fade_out"] - 3.0) < 0.1;
+                check (seen, "Claude sees the fades in the session");
+                auto* dr = s.tracks()[0]->getClips()[0];   // in view: the drums, faded in over 2 s and out over 4 s
+                cdd::Session::setFades (*dr, 2.0, 4.0);
+                v.getView().select (dr);
+                pump (100);
+                snapshot (v, shots.getChildFile ("fades.png"));
+                cdd::Session::setFades (*dr, 0.0, 0.0);
+                fc.run ("fade-clip", cdd::obj ({ { "clip", lg->itemID.toString() }, { "fade_in", 0.5 }, { "shape_out", "s-curve" } }));
+                auto* ac = dynamic_cast<te::AudioClipBase*> (lg);
+                check (std::abs (cdd::Session::fadeIn (*lg) - 0.5) < 0.01 && ac->getFadeOutType() == te::AudioFadeCurve::sCurve,
+                       "fade-clip: Claude can set a fade's length and shape");
+                fc.run ("undo", {});
+                check (std::abs (cdd::Session::fadeIn (*lg) - 1.5) < 0.1 && ac->getFadeOutType() == te::AudioFadeCurve::linear, "undo takes Claude's fade back");
+                cv->mouseDoubleClick (ev (cv->getLocalBounds().toFloat().getTopLeft() + juce::Point<float> (1.5f * pps, y), {}));
+                check (cdd::Session::fadeIn (*lg) == 0.0, "double-click a handle: no fade");
+                cdd::Session::setFades (*lg, 0.0, 0.0);
+            }
         }
         {   // the chain panel: folded cards with a live reading, open cards with a picture, ring knobs and buttons for choices
             auto& cp = v.getSide().getChain();
@@ -3258,6 +3307,18 @@ int main (int argc, char** argv)
             check (told, "the session says how much each clean-up silences");
         }
 
+        {   // a fade in and out on the guitar: heard in a render
+            ai.run ("fade-clip", cdd::obj ({ { "track", "Rhythm Gtr" }, { "fade_in", 2.0 }, { "fade_out", 2.0 } }));
+            auto out = cd.getChildFile ("gtr faded.wav");
+            s.renderTrack (byName ("Rhythm Gtr"), out, 32, {}, false);
+            auto w = readWav (out);
+            const double st = byName ("Rhythm Gtr").getClips()[0]->getPosition().getStart().inSeconds();
+            auto rms = [&] (double a, double b) { double sum = 0; int n = 0; for (int i = (int) (a * w.sr); i < (int) (b * w.sr) && i < w.buf.getNumSamples(); ++i) { sum += w.buf.getSample (0, i) * w.buf.getSample (0, i); ++n; } return 10 * std::log10 (sum / juce::jmax (1, n) + 1e-20); };
+            const double first = rms (st, st + 0.1), mid = rms (st + 5.0, st + 6.0), last = rms (st + len - 0.1, st + len);
+            std::printf ("    faded guitar: first 0.1 s %.1f dB, middle %.1f dB, last 0.1 s %.1f dB\n", first, mid, last);
+            check (mid - first > 15.0 && mid - last > 15.0, "a clip's fade in and fade out are heard in a render");
+            ai.run ("fade-clip", cdd::obj ({ { "track", "Rhythm Gtr" }, { "fade_in", 0.0 }, { "fade_out", 0.0 } }));
+        }
         // the tail: a render goes on for it after the last note
         auto mixOut = cd.getChildFile ("mix.wav");
         s.renderMix (mixOut, 24);
@@ -3424,6 +3485,10 @@ int main (int argc, char** argv)
                 v.getUpdateLamp().showForTesting ("0.1.0.20");
                 v.getView().pps = 1010.0 / s.length().inSeconds();
                 v.resized();
+                auto& lamp = v.getUpdateLamp();
+                check (lamp.isVisible() && lamp.getBounds().getBottom() >= v.getHeight() - cdd::MeterBar::height && lamp.getRight() > v.getWidth() / 2,
+                       "a newer build: \"Update available\" shows in the footer, bottom right");
+                check (lamp.downloadUrl() == "https://castledangermusic.com/project/crucible/#download", "and it links to the download");
                 auto img = v.createComponentSnapshot (v.getLocalBounds());
                 auto f = shots.getChildFile ("tempo_key_loop.png"); f.deleteFile();
                 if (auto os = f.createOutputStream()) juce::PNGImageFormat().writeImageToStream (img, *os);

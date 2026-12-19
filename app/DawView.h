@@ -140,7 +140,7 @@ public:
         auto head = r.removeFromTop (17.0f);
         g.setColour (col.withAlpha (0.35f)); g.fillRoundedRectangle (head.reduced (1.0f, 1.0f), 4.0f);
         g.setColour (neo::text); g.setFont (neo::font (11.5f, true));
-        g.drawText (clip->getName(), head.reduced (7.0f, 0).toNearestInt(), juce::Justification::centredLeft, true);
+        g.drawText (clip->getName(), head.reduced (14.0f, 0).toNearestInt(), juce::Justification::centredLeft, true);
         if (thumb != nullptr && thumb->getTotalLength() > 0)
         {
             const auto pos = clip->getPosition();
@@ -170,7 +170,18 @@ public:
                     g.fillRect (juce::Rectangle<float> (r.getX() + x0, r.getY(), x1 - x0, r.getHeight()));
                 }
             }
+        paintFades (g, r, col);
         if (! heard) g.endTransparencyLayer();
+        if (fadeDrag != 0)
+        {
+            auto tag = getLocalBounds().removeFromTop (17).reduced (2);
+            tag = fadeDrag == 1 ? tag.removeFromLeft (110) : tag.removeFromRight (110);
+            g.setColour (neo::bg.withAlpha (0.85f)); g.fillRoundedRectangle (tag.toFloat(), 3.0f);
+            g.setColour (neo::cyan); g.setFont (neo::font (11.0f, true));
+            const double len = fadeDrag == 1 ? Session::fadeIn (*clip) : Session::fadeOut (*clip);
+            g.drawText (juce::String (fadeDrag == 1 ? "FADE IN " : "FADE OUT ") + (len < 1.0 ? juce::String (juce::roundToInt (len * 1000)) + " ms" : juce::String (len, 2) + " s"),
+                        tag, juce::Justification::centred);
+        }
         if (dragging)
         {
             auto tag = getLocalBounds().removeFromTop (17).removeFromRight (120).reduced (2);
@@ -180,8 +191,35 @@ public:
         }
     }
 
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int h = handleAt (e.position);
+        if (h != hoverHandle) { hoverHandle = h; repaint(); }
+        setMouseCursor (h != 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseExit (const juce::MouseEvent&) override { hoverHandle = 0; hoverClip = false; repaint(); }
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {   // double-click a fade handle: no fade
+        if (const int h = handleAt (e.position); h != 0)
+        {
+            clip->edit.getUndoManager().beginNewTransaction ("Remove fade");
+            Session::setFades (*clip, h == 1 ? 0.0 : -1.0, h == 2 ? 0.0 : -1.0);
+            repaint();
+        }
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
+        fadeDrag = 0;
+        if (! e.mods.isPopupMenu())
+            if (const int h = handleAt (e.position); h != 0)
+            {   // a fade handle: drag it in from the clip's edge
+                view.select (clip.get());
+                fadeDrag = h;
+                clip->edit.getUndoManager().beginNewTransaction (h == 1 ? "Fade in" : "Fade out");
+                repaint();
+                return;
+            }
         if (! e.mods.isPopupMenu() && view.effectLabelClick
             && view.effectLabelClick (e.getEventRelativeTo (getParentComponent()).getPosition())) { labelClicked = true; return; }
         labelClicked = false;
@@ -196,6 +234,14 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (fadeDrag != 0)
+        {
+            const auto r = bodyRect();
+            const double secs = juce::jmax (0.0, (fadeDrag == 1 ? e.position.x - r.getX() : r.getRight() - e.position.x) / view.pps);
+            Session::setFades (*clip, fadeDrag == 1 ? secs : -1.0, fadeDrag == 2 ? secs : -1.0);
+            repaint();
+            return;
+        }
         if (labelClicked) return;
         if (forwarding) { forward (e.getEventRelativeTo (getParentComponent()), 1); return; }
         if (e.mods.isPopupMenu()) return;
@@ -227,6 +273,7 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (fadeDrag != 0) { fadeDrag = 0; repaint(); return; }
         if (labelClicked) { labelClicked = false; return; }
         if (forwarding) { forward (e.getEventRelativeTo (getParentComponent()), 2); forwarding = false; return; }
         dragging = false; snappedNow = false; repaint();
@@ -246,6 +293,65 @@ public:
     }
 
 private:
+    juce::Rectangle<float> bodyRect() const { return getLocalBounds().toFloat().reduced (0.5f, 2.0f); }
+    /** The fade handles: small squares on the clip's top edge, at the end of each fade (1 in, 2 out, 0 neither). */
+    juce::Rectangle<float> handleRect (int which) const
+    {
+        const auto r = bodyRect();
+        const float s = 9.0f;
+        const float x = which == 1 ? r.getX() + (float) (Session::fadeIn (*clip) * view.pps)
+                                   : r.getRight() - (float) (Session::fadeOut (*clip) * view.pps);
+        const float cx = which == 1 ? juce::jmax (r.getX() + s * 0.5f + 1.0f, x) : juce::jmin (r.getRight() - s * 0.5f - 1.0f, x);
+        return { cx - s * 0.5f, r.getY() + 1.0f, s, s };
+    }
+    int handleAt (juce::Point<float> p) const
+    {
+        if (dynamic_cast<te::AudioClipBase*> (clip.get()) == nullptr) return 0;
+        // the out handle wins near the end of a short clip only when it's closer
+        const auto a = handleRect (1).expanded (4.0f), b = handleRect (2).expanded (4.0f);
+        const bool inA = a.contains (p), inB = b.contains (p);
+        if (inA && inB) return p.getDistanceFrom (a.getCentre()) <= p.getDistanceFrom (b.getCentre()) ? 1 : 2;
+        return inA ? 1 : inB ? 2 : 0;
+    }
+    void paintFades (juce::Graphics& g, juce::Rectangle<float> body, juce::Colour col)
+    {
+        auto* ac = dynamic_cast<te::AudioClipBase*> (clip.get());
+        if (ac == nullptr) return;
+        const auto r = bodyRect();
+        const float top = body.getY(), bottom = body.getBottom();
+        for (int which : { 1, 2 })
+        {
+            const double len = which == 1 ? ac->getFadeIn().inSeconds() : ac->getFadeOut().inSeconds();
+            const float w = (float) (len * view.pps);
+            if (w >= 1.0f)
+            {   // the part the fade turns down, shaded, and its curve
+                const auto type = which == 1 ? ac->getFadeInType() : ac->getFadeOutType();
+                const float x0 = which == 1 ? r.getX() : r.getRight() - w;
+                juce::Path curve, shade;
+                const int steps = juce::jlimit (2, 64, (int) w / 3);
+                for (int k = 0; k <= steps; ++k)
+                {
+                    const float a = (float) k / (float) steps;
+                    const float gain = te::AudioFadeCurve::alphaToGainForType (type, which == 1 ? a : 1.0f - a);
+                    const juce::Point<float> pt (x0 + a * w, bottom - gain * (bottom - top));
+                    if (k == 0) curve.startNewSubPath (pt); else curve.lineTo (pt);
+                }
+                shade = curve;
+                shade.lineTo (x0 + w, top); shade.lineTo (x0, top);   // above the curve: what's turned down
+                shade.closeSubPath();
+                g.setColour (neo::bg.withAlpha (0.55f)); g.fillPath (shade);
+                g.setColour (juce::Colours::white.withAlpha (0.8f)); g.strokePath (curve, juce::PathStrokeType (1.3f));
+            }
+            const bool on = hoverHandle == which || fadeDrag == which;
+            if (on || view.selected == clip.get() || w >= 1.0f || hoverClip)
+            {
+                auto h = handleRect (which);
+                g.setColour (on ? neo::cyan : col.brighter (0.6f).withAlpha (0.9f)); g.fillRect (h);
+                g.setColour (neo::bg.withAlpha (0.8f)); g.drawRect (h, 1.0f);
+            }
+        }
+    }
+    void mouseEnter (const juce::MouseEvent&) override { hoverClip = true; repaint(); }
     void nudge (double s)
     {
         Session::moveClip (*clip, te::TimePosition::fromSeconds (s));
@@ -266,6 +372,20 @@ private:
         m.addSeparator();
         m.addItem (1, "Start at 0:00");
         m.addItem (2, "Start at the playhead");
+        if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
+        {
+            m.addSeparator();
+            juce::PopupMenu fi, fo;
+            const char* names[] { "Linear", "Fast (sine)", "Slow", "S-curve" };
+            for (int k = 0; k < 4; ++k)
+            {
+                fi.addItem (20 + k, names[k], true, (int) ac->getFadeInType() == k + 1);
+                fo.addItem (30 + k, names[k], true, (int) ac->getFadeOutType() == k + 1);
+            }
+            m.addSubMenu ("Fade in shape", fi);
+            m.addSubMenu ("Fade out shape", fo);
+            m.addItem (40, "Remove fades", ac->getFadeIn() > te::TimeDuration() || ac->getFadeOut() > te::TimeDuration());
+        }
         m.addSeparator();
         m.addItem (3, "Delete clip");
         juce::Component::SafePointer<ClipView> safe (this);
@@ -275,6 +395,14 @@ private:
             if (r == 1) safe->nudge (0.0);
             if (r == 2) safe->nudge (safe->session.transport().getPosition().inSeconds());
             if (r == 3) safe->deleteClip();
+            if (auto* ac = dynamic_cast<te::AudioClipBase*> (safe->clip.get()); ac != nullptr && r >= 20 && r <= 40)
+            {
+                ac->edit.getUndoManager().beginNewTransaction ("Fade");
+                if (r >= 20 && r < 24) ac->setFadeInType ((te::AudioFadeCurve::Type) (r - 19));
+                if (r >= 30 && r < 34) ac->setFadeOutType ((te::AudioFadeCurve::Type) (r - 29));
+                if (r == 40) Session::setFades (*ac, 0.0, 0.0);
+                safe->repaint();
+            }
             if (r == 5)
             {   // the clip's span on its track, and the menu for it at once
                 auto* at = dynamic_cast<te::AudioTrack*> (safe->clip->getClipTrack());
@@ -305,7 +433,8 @@ private:
     std::function<te::AudioTrack*(int)> findTrack;
     std::unique_ptr<te::SmartThumbnail> thumb;
     double dragStart = 0.0;
-    bool dragging = false, snappedNow = false, forwarding = false, labelClicked = false;
+    bool dragging = false, snappedNow = false, forwarding = false, labelClicked = false, hoverClip = false;
+    int fadeDrag = 0, hoverHandle = 0;   // 1 the fade in, 2 the fade out
 };
 
 //==============================================================================
@@ -1589,7 +1718,7 @@ public:
         stopBtn.setTooltip ("Stop");
         loopBtn.setTooltip ("Loop (L). Drag along the top of the ruler to set where.");
         addChildComponent (updateLamp);
-        updateLamp.onShown = [this] { repaint (logoArea); };
+        updateLamp.onShown = [this] { resized(); repaint(); };
         stageBar.onVersions = [this] { showVersions(); };
         stageBar.onExport = [this] { stageBar.setPage ("master"); };
         stageBar.onPage = [this] (const juce::String& p) { showMasterPage (p == "master"); };
@@ -1733,7 +1862,7 @@ public:
             const float wh = juce::jmin (ch * 0.32f, (lr.getRight() - cBox.getRight() - 14.0f) / aspect), ww = wh * aspect;
             auto words = juce::Rectangle<float> (cBox.getRight() + 14.0f, cBox.getCentreY() - wh * 0.85f, juce::jmin (ww, lr.getRight() - cBox.getRight() - 14.0f), wh);
             g.drawImage (logoWord, words, juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
-            g.setFont (neo::caps (juce::jmin (9.5f, ww / 21.0f))); g.setColour (updateLamp.isVisible() ? juce::Colours::transparentBlack : neo::textFaint);
+            g.setFont (neo::caps (juce::jmin (9.5f, ww / 21.0f))); g.setColour (neo::textFaint);
             g.drawText ("BY CASTLE DANGER MUSIC COMPANY", juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 9, lr.getRight() - words.getX(), 14).toNearestInt(),
                         juce::Justification::topLeft, true);
             byline = juce::Rectangle<float> (words.getX() + 1, words.getBottom() + 7, juce::jmin (170.0f, lr.getRight() - words.getX()), 18).toNearestInt();
@@ -1841,7 +1970,6 @@ public:
 
         undoBtn.setBounds (centred (top.removeFromLeft (36), 32)); top.removeFromLeft (4);
         redoBtn.setBounds (centred (top.removeFromLeft (36), 32)); top.removeFromLeft (10);
-        updateLamp.setBounds (byline.isEmpty() ? juce::Rectangle<int> (logoArea.getX() + 90, logoArea.getCentreY() + 6, 160, 16) : byline);   // over the byline
         top.removeFromLeft (12);
         aiArea = centred (top.removeFromRight (148), 50);
         top.removeFromRight (10);
@@ -1883,6 +2011,13 @@ public:
             zoom.setBounds (f.removeFromRight (96));
             snapBtn.setVisible (false); audioBtn.setVisible (false);
             meters.reserveRight = 96 + 24;
+            if (updateLamp.isVisible())
+            {   // a newer build on the site: "Update available", left of the zoom, a link to the download
+                f.removeFromRight (14);
+                updateLamp.setBounds (f.removeFromRight (UpdateLamp::width).withSizeKeepingCentre (UpdateLamp::width, 22));
+                updateLamp.toFront (false);
+                meters.reserveRight += UpdateLamp::width + 14;
+            }
         }
         hbar.setBounds (r.removeFromBottom (14).withTrimmedLeft (TracksArea::headerW));
         refLane.setBounds (r.removeFromBottom (ReferenceLane::height));

@@ -2775,8 +2775,7 @@ inline const std::vector<EffectType>& effectTypes()
         { "eq", "EQ", EqEffect::xmlTypeName }, { "compressor", "Compressor", CompressorEffect::xmlTypeName },
         { "gate", "Gate", GateEffect::xmlTypeName }, { "saturation", "Saturation", SaturationEffect::xmlTypeName },
         { "reverb", "Reverb (Afterlife)", ReverbEffect::xmlTypeName }, { "delay", "Delay (Afterlife)", DelayEffect::xmlTypeName },
-        { "chorus", "Chorus", ChorusEffect::xmlTypeName },   // (the flanger is still registered below so older sessions open)
-        { "phaser", "Phaser", PhaserEffect::xmlTypeName },
+        { "chorus", "Chorus", ChorusEffect::xmlTypeName },   // (the flanger and phaser are still registered below so older sessions open)
         { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName },
         { "trim", "Input Trim", TrimEffect::xmlTypeName },
         { "transient", "Transient Shaper", TransientEffect::xmlTypeName },
