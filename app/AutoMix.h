@@ -187,59 +187,59 @@ private:
         static const std::map<juce::String, std::vector<Base>> m {
             { "Lead Vocal", { { "eq", obj ({ { "highpass_hz", 90 } }), 1.0 },
                               { "leveler", obj ({ { "sections", 1 }, { "range_db", 6 }, { "speed", 0.5 }, { "gate_db", -50 } }), 1.0 },
-                              { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
+                              { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -22 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 }, { "sc_hpf_hz", 100 }, { "colour", 0.4 } }), 1.0 },
                               { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 6 }, { "threshold_db", -10 } }), 1.0 },
                               { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 800 }, { "high_hz", 6000 } }), 1.0 } } },   // its reverb and echo: the Lead Vocals bus
             { "Backing Vocal", { { "eq", obj ({ { "highpass_hz", 120 } }), 1.0 },
                                  { "leveler", obj ({ { "sections", 1 }, { "range_db", 3 }, { "speed", 0.4 }, { "gate_db", -50 } }), 1.0 },
-                                 { "compressor", obj ({ { "threshold_db", -22 }, { "ratio", 4 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 },
+                                 { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -22 }, { "ratio", 4 }, { "attack_ms", 5 }, { "release_ms", 120 }, { "sc_hpf_hz", 120 }, { "colour", 0.4 } }), 1.0 },
                                  { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 8 }, { "threshold_db", -12 } }), 1.0 } } },   // reverb: the Backing Vocals bus
             { "Lead Guitar", { { "deadair", obj ({ { "release", 0.25 } }), 1.0 },
                                { "eq", obj ({ { "highpass_hz", 90 }, { "lowpass_hz", 12000 } }), 1.0 },
                                { "leveler", obj ({ { "sections", 1 }, { "range_db", 5 }, { "speed", 0.3 }, { "gate_db", -45 } }), 1.0 },
-                               { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
+                               { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -20 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 100 }, { "colour", 0.4 } }), 1.0 },
                                { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 },
                                { "delay", obj ({ { "mode", 1 }, { "sync", 6 }, { "time_ms", 375 }, { "feedback", 0.25 }, { "tone_hz", 4500 } }), 0.12 },
                                { "reverb", obj ({ { "space", 6 }, { "size", 0.5 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.1 } } },
             { "Rhythm Guitar", { { "deadair", obj ({ { "release", 0.6 } }), 1.0 },
                                  { "eq", obj ({ { "highpass_hz", 80 }, { "lowpass_hz", 13000 } }), 1.0 },
-                                 { "compressor", obj ({ { "threshold_db", -19 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 150 } }), 1.0 },
+                                 { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -19 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 150 }, { "sc_hpf_hz", 120 }, { "colour", 0.3 } }), 1.0 },
                                  { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 } } },
             { "Acoustic Guitar", { { "eq", obj ({ { "highpass_hz", 80 } }), 1.0 },
-                                   { "compressor", obj ({ { "threshold_db", -21 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
+                                   { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -21 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 80 }, { "colour", 0.4 } }), 1.0 },
                                    { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 200 }, { "high_hz", 6000 } }), 1.0 } } },
             { "Bass", { { "eq", obj ({ { "highpass_hz", 35 } }), 1.0 },
                         { "multiband", obj ({ { "low_hz", 120 }, { "high_hz", 2500 }, { "low_threshold_db", -22 }, { "low_ratio", 3 } }), 1.0 },
-                        { "compressor", obj ({ { "threshold_db", -21 }, { "ratio", 4 }, { "attack_ms", 20 }, { "release_ms", 150 } }), 1.0 } } },
+                        { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -21 }, { "ratio", 4 }, { "attack_ms", 20 }, { "release_ms", 150 }, { "sc_hpf_hz", 20 }, { "colour", 0.4 } }), 1.0 } } },
             { "Kick", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                         { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", -2 } }), 1.0 },
-                        { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 100 } }), 1.0 },
+                        { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 100 }, { "sc_hpf_hz", 20 }, { "colour", 0.4 } }), 1.0 },
                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 } } },
             { "Snare", { { "eq", obj ({ { "highpass_hz", 80 } }), 1.0 },
                          { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", 0 } }), 1.0 },
-                         { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 } }), 1.0 },
+                         { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 }, { "sc_hpf_hz", 60 }, { "colour", 0.4 } }), 1.0 },
                          { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 },
                          { "reverb", obj ({ { "space", 0 }, { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
             { "Toms", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
-                        { "compressor", obj ({ { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 },
+                        { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 40 }, { "colour", 0.4 } }), 1.0 },
                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 } } },
             { "Overheads", { { "eq", obj ({ { "highpass_hz", 200 } }), 1.0 },
-                             { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 } } },
-            { "Room", { { "compressor", obj ({ { "threshold_db", -24 }, { "ratio", 6 }, { "attack_ms", 10 }, { "release_ms", 200 } }), 1.0 } } },
+                             { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 150 }, { "colour", 0.3 } }), 1.0 } } },
+            { "Room", { { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -24 }, { "ratio", 20 }, { "attack_ms", 1 }, { "release_ms", 200 }, { "sc_hpf_hz", 20 }, { "colour", 0.6 } }), 0.4 } } },
             { "Hi-Hat", { { "eq", obj ({ { "highpass_hz", 300 } }), 1.0 },
-                          { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 5 }, { "release_ms", 100 } }), 1.0 } } },
+                          { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 5 }, { "release_ms", 100 }, { "sc_hpf_hz", 200 }, { "colour", 0.3 } }), 1.0 } } },
             { "Cymbals", { { "eq", obj ({ { "highpass_hz", 250 } }), 1.0 },
-                           { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 } }), 1.0 } } },
+                           { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -18 }, { "ratio", 2.5 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 200 }, { "colour", 0.3 } }), 1.0 } } },
             { "Drums", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
-                         { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 15 }, { "release_ms", 120 } }), 1.0 } } },
+                         { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 15 }, { "release_ms", 120 }, { "sc_hpf_hz", 60 }, { "colour", 0.3 } }), 1.0 } } },
             { "Percussion", { { "eq", obj ({ { "highpass_hz", 150 } }), 1.0 },
-                              { "compressor", obj ({ { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 } }), 1.0 } } },
+                              { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 }, { "sc_hpf_hz", 120 }, { "colour", 0.3 } }), 1.0 } } },
             { "Keys", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
-                        { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
+                        { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 60 }, { "colour", 0.4 } }), 1.0 } } },
             { "Piano", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
-                         { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
+                         { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 50 }, { "colour", 0.4 } }), 1.0 } } },
             { "Synth", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
-                         { "compressor", obj ({ { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 } }), 1.0 } } },
+                         { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 50 }, { "colour", 0.4 } }), 1.0 } } },
             { "Strings", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
                            { "reverb", obj ({ { "space", 3 }, { "size", 0.6 }, { "predelay_ms", 20 } }), 0.15 } } } };
         return m;
@@ -249,7 +249,7 @@ private:
     {
         static const std::map<juce::String, std::pair<double, double>> m {
             { "Lead Vocal", { -22, 3 } }, { "Backing Vocal", { -22, 4 } }, { "Acoustic Guitar", { -21, 3 } }, { "Bass", { -21, 4 } },
-            { "Kick", { -16, 4 } }, { "Snare", { -16, 4 } }, { "Drums", { -18, 3 } }, { "Room", { -24, 6 } },
+            { "Kick", { -16, 4 } }, { "Snare", { -16, 4 } }, { "Drums", { -18, 3 } }, { "Room", { -24, 20 } },
             { "Toms", { -16, 4 } }, { "Overheads", { -18, 2.5 } }, { "Percussion", { -18, 3 } }, { "Hi-Hat", { -18, 2.5 } }, { "Cymbals", { -18, 2.5 } },
             { "Rhythm Guitar", { -19, 2.5 } }, { "Lead Guitar", { -20, 3 } }, { "Keys", { -20, 2.5 } }, { "Piano", { -20, 2.5 } },
             { "Synth", { -20, 2.5 } }, { "Strings", { -22, 2 } } };
@@ -952,7 +952,21 @@ private:
             if (it == roleBase().end()) continue;
             for (auto& b : it->second)
             {
-                if (! fxOf (t, b.kind).isVoid() || removedByUser (id, b.kind)) continue;
+                if (auto have = fxOf (t, b.kind); ! have.isVoid())
+                {   // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
+                    if (juce::String (b.kind) == "compressor" && (bool) have.getProperty ("before_modes", false) && ! fxLocked (id, have))
+                    {
+                        auto up = obj ({});
+                        for (auto* k : { "mode", "attack_ms", "release_ms", "sc_hpf_hz", "colour" })
+                            if (b.settings.hasProperty (k)) up.getDynamicObject()->setProperty (k, b.settings[k]);
+                        if ((int) b.settings["mode"] == comp::fet && (double) b.settings["ratio"] >= 19.5) up.getDynamicObject()->setProperty ("ratio", b.settings["ratio"]);
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", up },
+                                          { "reason", t["name"].toString() + "'s compressor gets the " + comp::modeName ((int) b.settings["mode"])
+                                                      + " mode, the one for a " + role.toLowerCase() + " (it was the plain one from before the modes)" } }));
+                    }
+                    continue;
+                }
+                if (removedByUser (id, b.kind)) continue;
                 auto settings = b.settings.clone();
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", b.kind }, { "settings", settings }, { "mix", b.mix },
                                   { "reason", "A " + role.toLowerCase() + " starts with a " + juce::String (b.kind) + " here; the passes tune it" } }));
@@ -1907,7 +1921,10 @@ private:
                     {
                         const auto [anchor, base] = compAnchor (role);
                         const double thr = std::round ((push >= 0 ? anchor - juce::jmin (8.0, push / 2) : anchor + juce::jmin (4.0, -push / 2)) * 10.0) / 10.0;
-                        const double ratio = std::round ((push >= 0 ? juce::jmin (8.0, base + juce::jmin (4.0, push / 3)) : juce::jmax (1.5, base - juce::jmin (2.0, -push / 3))) * 10.0) / 10.0;
+                        // FET at 20:1 is "all buttons in" (the room mic): its ratio stays, only the threshold moves
+                        const bool allIn = (int) comp["settings"]["mode"] == comp::fet && (double) comp["settings"]["ratio"] >= 19.5;
+                        const double ratio = allIn ? (double) comp["settings"]["ratio"]
+                                                   : std::round ((push >= 0 ? juce::jmin (8.0, base + juce::jmin (4.0, push / 3)) : juce::jmax (1.5, base - juce::jmin (2.0, -push / 3))) * 10.0) / 10.0;
                         if (std::abs ((double) comp["settings"]["threshold_db"] - thr) >= 0.5 || std::abs ((double) comp["settings"]["ratio"] - ratio) >= 0.25)
                             steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", comp["id"] },
                                               { "settings", obj ({ { "threshold_db", thr }, { "ratio", ratio } }) },

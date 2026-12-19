@@ -8,6 +8,7 @@
 #include "DominatrixEngine.h"
 #include "FlatlinerEngine.h"
 #include "DeadAirEngine.h"
+#include "CompressorEngine.h"
 #include "afterlife/AfterlifeEngine.h"
 
 namespace cdd
@@ -378,27 +379,45 @@ private:
     }
 };
 
+/** The Castle Danger Compressor (CompressorEngine.h): Digital, Opto, FET, VCA or Vari-Mu. MIX picks the mode by
+    what's on the track. One saved before the modes has no MODE in the session: it opens as Digital with a hard knee,
+    which is the old compressor's sound exactly. */
 class CompressorEffect : public CDEffect
 {
 public:
     explicit CompressorEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "mode", "Mode", 0, 4, 0, comp::modeChoices() },
         { "threshold_db", "Threshold", -60, 0, -18, "dB" },
         { "ratio", "Ratio", 1, 20, 4, "x", 4 },
         { "attack_ms", "Attack", 0.1f, 100, 10, "ms", 10 },
         { "release_ms", "Release", 10, 1000, 120, "ms", 120 },
+        { "knee_db", "Knee", 0, 24, 0, "dB" },
+        { "sc_hpf_hz", "SC high-pass", 20, 500, 20, "Hz", 100 },
+        { "colour", "Colour", 0, 1, 0.5f, "%" },
+        { "auto_makeup", "Auto make-up", 0, 1, 0, "Off|On" },
         { "makeup_db", "Make-up", 0, 24, 0, "dB" } }, 1.0f) {}
     CDD_EFFECT (CompressorEffect, "cdCompressor", "Compressor", "compressor")
+    static inline const juce::Identifier modesId { "cdModes" };
+    /** Saved before the compressor had modes (so a new MIX may give it its track's mode). */
+    bool fromBeforeModes() const { return ! state.hasProperty ("mode") && ! state.hasProperty (modesId); }
+    void markModes() { state.setProperty (modesId, true, nullptr); }
+    comp::Settings settings() const
+    {
+        comp::Settings s;
+        s.mode = juce::jlimit (0, 4, juce::roundToInt (p ("mode")));
+        s.thresholdDb = p ("threshold_db"); s.ratio = p ("ratio"); s.attackMs = p ("attack_ms"); s.releaseMs = p ("release_ms");
+        s.kneeDb = p ("knee_db"); s.scHpfHz = p ("sc_hpf_hz"); s.colour = p ("colour");
+        s.autoMakeup = p ("auto_makeup") > 0.5f; s.makeupDb = p ("makeup_db");
+        return s;
+    }
 private:
-    juce::dsp::Compressor<float> comp;
-    void prepare (const juce::dsp::ProcessSpec& s) override { comp.prepare (s); }
-    void resetState() override { comp.reset(); }
+    comp::Core core;
+    void prepare (const juce::dsp::ProcessSpec& s) override { core.prepare (s.sampleRate); }
+    void resetState() override { core.reset(); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
-        comp.setThreshold (p ("threshold_db")); comp.setRatio (p ("ratio"));
-        comp.setAttack (p ("attack_ms")); comp.setRelease (p ("release_ms"));
-        juce::dsp::ProcessContextReplacing<float> ctx (blk);
-        comp.process (ctx);
-        blk.multiplyBy (juce::Decibels::decibelsToGain (p ("makeup_db")));
+        float* ch[2] { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr };
+        core.process (ch, (int) juce::jmin ((size_t) 2, blk.getNumChannels()), (int) blk.getNumSamples(), settings());
     }
 };
 

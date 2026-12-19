@@ -379,7 +379,15 @@ private:
         else if (k == "delay") text (choiceText ("mode") + midDot + (juce::roundToInt (param ("sync")) == 0 ? juce::String (juce::roundToInt (param ("time_ms"))) + " ms" : choiceText ("sync"))
                                      + midDot + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
         else if (juce::StringArray { "compressor", "limiter", "clipper", "dominatrix", "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "denoise", "resonance" }.contains (k))
+        {
+            if (k == "compressor")
+            {   // the mode first, faint
+                g.setFont (neo::caps (8.5f)); g.setColour (neo::textDim);
+                auto s = ((CompressorEffect*) fx.get())->settings();
+                g.drawText (juce::String (comp::modeName (s.mode)).toUpperCase() + (comp::allButtons (s) ? " ALL" : ""), r, juce::Justification::centredLeft, true);
+            }
             reductionBar (juce::jmin (0.0f, change));
+        }
         else text ("MIX " + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
     }
 
@@ -602,6 +610,29 @@ private:
         caption ((rider ? juce::String ("THE LINE") : juce::String ("TURNED DOWN")) + midDot + "LAST 10 S",
                  rider ? "FADER " + juce::String (((RiderEffect*) fx.get())->rideDb(), 1) + " dB" : juce::String());
         auto area = plot.withTrimmedTop (14);
+        if (kind() == "compressor")
+        {   // the compressor's curve for its mode: level in (across) to level out (up), -60 to 0 dBFS, and the threshold
+            auto* co = (CompressorEffect*) fx.get();
+            const auto s = co->settings();
+            auto sq = area.removeFromLeft (juce::jmin (area.getHeight(), area.getWidth() * 0.4f));
+            area.removeFromLeft (10.0f);
+            g.setColour (juce::Colour (0xff2c2c32)); g.drawRect (sq, 1.0f);
+            auto xy = [&] (float in, float out) { return juce::Point<float> (sq.getX() + (in + 60.0f) / 60.0f * sq.getWidth(),
+                                                                             sq.getBottom() - juce::jlimit (0.0f, 1.0f, (out + 60.0f) / 60.0f) * sq.getHeight()); };
+            g.drawLine ({ xy (-60.0f, -60.0f), xy (0.0f, 0.0f) }, 1.0f);   // no compression
+            const float tx = xy (s.thresholdDb, s.thresholdDb).x;
+            g.setColour (neo::amber.withAlpha (0.35f)); g.drawVerticalLine ((int) tx, sq.getY(), sq.getBottom());
+            juce::Path c;
+            for (int i = 0; i <= 60; ++i)
+            {
+                const float in = -60.0f + (float) i;
+                const auto pt = xy (in, in + comp::reductionFor (in, s));
+                if (i == 0) c.startNewSubPath (pt); else c.lineTo (pt);
+            }
+            g.setColour (neo::cyan); g.strokePath (c, juce::PathStrokeType (1.6f));
+            g.setFont (neo::caps (7.5f)); g.setColour (neo::textFaint);
+            g.drawText (juce::String (comp::modeName (s.mode)).toUpperCase() + (comp::allButtons (s) ? " ALL" : ""), sq.reduced (4.0f).toNearestInt(), juce::Justification::topLeft);
+        }
         const float range = rider ? juce::jmax (3.0f, param ("range_db")) : 12.0f;
         auto yOf = [&] (float db) { return rider ? area.getCentreY() - db / range * area.getHeight() * 0.5f
                                                  : area.getY() + juce::jlimit (0.0f, 1.0f, -db / range) * area.getHeight(); };

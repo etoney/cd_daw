@@ -1034,6 +1034,7 @@ public:
         auto plugin = edit.getPluginCache().createNewPlugin (type->xml, {});
         if (plugin == nullptr) return nullptr;
         list.insertPlugin (plugin, index, nullptr);
+        if (auto* c = dynamic_cast<CompressorEffect*> (plugin.get())) c->markModes();   // a new one: not from before the modes
         return dynamic_cast<CDEffect*> (plugin.get());
     }
     static void removeEffect (CDEffect& fx) { fx.deleteFromParent(); }

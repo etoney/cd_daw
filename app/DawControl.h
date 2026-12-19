@@ -539,6 +539,8 @@ public:
             pf->checkSettings();
             r.getDynamicObject()->setProperty ("did", pf->summary());
         }
+        if (auto* co = dynamic_cast<CompressorEffect*> (&fx); co != nullptr && co->fromBeforeModes())
+            r.getDynamicObject()->setProperty ("before_modes", true);   // saved before the modes: the plain (Digital, hard knee) sound
         if (auto* cu = dynamic_cast<CleanupEffect*> (&fx))
         {
             const auto [secs, breaths] = cu->totals();
@@ -1251,6 +1253,15 @@ private:
                     juce::StringArray names; for (auto& d : fx.getParamDefs()) names.add (d.id);
                     throw CommandError (std::string (fx.kind()) + " has no setting '" + nv.name.toString().toStdString()
                                         + "'. Settings: " + names.joinIntoString (", ").toStdString());
+                }
+                if (nv.value.isString() && ! nv.value.toString().containsOnly ("0123456789.-"))
+                {   // a choice by its name ("mode": "Opto")
+                    const auto choices = juce::StringArray::fromTokens (fx.getParamDefs()[(size_t) i].unit, "|", "");
+                    int c = -1;
+                    for (int k = 0; k < choices.size(); ++k) if (choices[k].equalsIgnoreCase (nv.value.toString().trim())) c = k;
+                    if (c < 0) throw CommandError (nv.name.toString().toStdString() + " is one of: " + choices.joinIntoString (", ").toStdString());
+                    fx.set (i, (float) c);
+                    continue;
                 }
                 fx.set (i, (float) (double) nv.value);
             }
