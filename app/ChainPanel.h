@@ -707,9 +707,17 @@ private:
         for (auto* rowp : choiceRows)
         {
             rowp->area = body.removeFromTop (choiceH);
-            auto row = rowp->area.withTrimmedLeft (80);
-            const int bw = row.getWidth() / juce::jmax (1, rowp->buttons.size());
-            for (auto* b : rowp->buttons) { b->setVisible (open); b->setBounds (row.removeFromLeft (bw).reduced (1, 2)); }
+            auto row = rowp->area.withTrimmedLeft (rowp->buttons.size() >= 5 ? 64 : 80);
+            // each button as wide as its name needs (a long name like VARI-MU doesn't get cut off next to FET)
+            float total = 0;
+            for (auto* b : rowp->buttons) total += (float) (juce::jmax (3, b->getButtonText().length()) + 2);
+            const float unit = (float) row.getWidth() / juce::jmax (1.0f, total);
+            for (int bi = 0; bi < rowp->buttons.size(); ++bi)
+            {
+                auto* b = rowp->buttons[bi];
+                const int w = bi == rowp->buttons.size() - 1 ? row.getWidth() : juce::roundToInt (unit * (float) (juce::jmax (3, b->getButtonText().length()) + 2));
+                b->setVisible (open); b->setBounds (row.removeFromLeft (w).reduced (1, 2));
+            }
             body.removeFromTop (4);
         }
         const int perRow = juce::jmax (1, body.getWidth() / knobW);

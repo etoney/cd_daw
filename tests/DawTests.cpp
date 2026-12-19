@@ -1433,6 +1433,22 @@ int main (int argc, char** argv)
                 v.rebuild(); pump (100);
             }
         }
+        {   // the compressor's card, open: its five modes, its curve
+            auto* vox = s.tracks()[4];
+            cdd::CDEffect* co = nullptr;
+            for (auto* fx : cdd::Session::chain (*vox)) if (juce::String (fx->kind()) == "compressor") co = fx;
+            if (co != nullptr)
+            {
+                const float before = co->stored (co->indexOf ("mode"));
+                co->set (co->indexOf ("mode"), (float) cdd::comp::opto);
+                cdd::EffectCard::openIds().insert (co->itemID.toString());
+                v.selectTrack (vox); v.getSide().show (false); v.getSide().getChain().refresh(); pump (300);
+                snapshot (v, shots.getChildFile ("compressor card.png"));
+                cdd::EffectCard::openIds().erase (co->itemID.toString());
+                co->set (co->indexOf ("mode"), before);
+                v.getSide().getChain().refresh(); pump (100);
+            }
+        }
         {   // the chain panel: folded cards with a live reading, open cards with a picture, ring knobs and buttons for choices
             auto& cp = v.getSide().getChain();
             auto* vox = s.tracks()[4];
