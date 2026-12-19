@@ -953,6 +953,13 @@ public:
         rows.clear();
         review.reset();
         songs.reset();
+        refCheck.reset();
+        auto rc = session.edit().state.getChildWithName ("CDREFCHECK");
+        if (rc.isValid() && rc.getNumChildren() > 0)
+        {
+            refCheck = std::make_unique<RefCheckCard> (rc);
+            list.addAndMakeVisible (*refCheck);
+        }
         auto sg = session.edit().state.getChildWithName ("CDSUGGEST");
         if (sg.isValid() && sg.getNumChildren() > 0)
         {
@@ -976,7 +983,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (rows.isEmpty() && review == nullptr && songs == nullptr)
+        if (rows.isEmpty() && review == nullptr && songs == nullptr && refCheck == nullptr)
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
             g.drawFittedText ("Nothing yet. When Claude changes the mix, each change shows here with its reason. "
@@ -1053,6 +1060,7 @@ private:
                 if (s["year"].toString().isNotEmpty()) more.add (s["year"].toString());
                 if (! more.isEmpty()) a.append ("\n" + more.joinIntoString (", "), neo::font (11.5f), neo::textFaint);
                 if (s["why"].toString().isNotEmpty()) a.append ("\n" + s["why"].toString(), neo::font (12.0f), neo::textDim);
+                if (s["checked"].toString().isNotEmpty()) a.append ("\n" + s["checked"].toString().substring (0, 1).toUpperCase() + s["checked"].toString().substring (1), neo::font (11.0f), neo::textFaint);
                 first = false;
             }
             a.append ("\n\nDrop your copy of one on the REFERENCE lane to use it.", neo::font (11.5f), neo::textFaint);
@@ -1078,6 +1086,48 @@ private:
         }
     };
     std::unique_ptr<SongsCard> songs;
+
+    /** The reference may not fit the song: a gap a mix can't close, found when it was added, or a band MIX or REFINE
+        couldn't bring closer pass after pass. At the top of the list, in amber, until a reference that fits is picked. */
+    struct RefCheckCard : public juce::Component
+    {
+        explicit RefCheckCard (juce::ValueTree v) : check (v) {}
+        juce::ValueTree check;
+        juce::AttributedString text() const
+        {
+            juce::AttributedString a;
+            a.append ("\"" + check["reference"].toString() + "\" may not suit this song. Crucible mixes toward it, so a mix that can't "
+                      "get close gets pushed too far.", neo::font (12.5f), neo::text);
+            for (auto c : check)
+            {
+                a.append ("\n!  ", neo::font (12.0f, true), neo::amber);
+                a.append (c["text"].toString(), neo::font (12.0f), neo::textDim);
+            }
+            a.append ("\n\nTry a song with the same line-up playing through most of it (SUGGEST can find some), then MIX again.",
+                      neo::font (11.5f), neo::textFaint);
+            return a;
+        }
+        int heightFor (int w) const
+        {
+            juce::TextLayout t; t.createLayout (text(), (float) (w - 28));
+            return 34 + (int) std::ceil (t.getHeight()) + 12;
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (2.0f);
+            neo::drawPanel (g, r, 6.0f);
+            g.setColour (neo::amber); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.2f);
+            auto area = getLocalBounds().reduced (14, 8);
+            g.setFont (neo::caps (10.5f)); g.setColour (neo::amber);
+            g.drawText ("REFERENCE CHECK", area.removeFromTop (18), juce::Justification::centredLeft);
+            g.setFont (neo::caps (8.5f)); g.setColour (neo::textFaint);
+            g.drawText (check["when"].toString(), getLocalBounds().reduced (14, 8).removeFromTop (18), juce::Justification::centredRight);
+            area.removeFromTop (6);
+            juce::TextLayout t; t.createLayout (text(), (float) area.getWidth());
+            t.draw (g, area.toFloat());
+        }
+    };
+    std::unique_ptr<RefCheckCard> refCheck;
 
     struct Row : public juce::Component
     {
@@ -1114,6 +1164,7 @@ private:
     {
         const int w = juce::jmax (200, viewport.getMaximumVisibleWidth());
         int y = 0;
+        if (refCheck != nullptr) { const int h = refCheck->heightFor (w); refCheck->setBounds (0, y, w, h); y += h + 8; }
         if (songs != nullptr) { const int h = songs->heightFor (w); songs->setBounds (0, y, w, h); y += h + 8; }
         if (review != nullptr) { const int h = review->heightFor (w); review->setBounds (0, y, w, h); y += h + 8; }
         for (auto* r : rows) { const int h = r->heightFor (w); r->setBounds (0, y, w, h); y += h + 4; }

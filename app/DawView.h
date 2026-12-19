@@ -1648,7 +1648,7 @@ public:
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
         refLane.onSuggest = [this] { askForSuggestions(); };
-        refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); };
+        refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); checkReferenceFit(); };
         for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
         beforeBtn.setColour (juce::TextButton::buttonDown, neo::amber.withAlpha (0.55f));
@@ -1918,6 +1918,7 @@ public:
             for (auto& f : files) session.addReference (f);
             refLane.refresh();
             refPlayer.setReference (session.activeReference());
+            checkReferenceFit();
             repaint();
             return;
         }
@@ -2569,19 +2570,72 @@ private:
             apiRound = 0;
         }, 8000);
     }
-    void apiSuggest()
+    /** A reference that's added or picked: how well it fits the song (the stems as they come against it), measured off
+        the message thread; a poor fit shows in CLAUDE'S CHANGES before MIX works toward it. */
+    void checkReferenceFit()
+    {
+        const auto ref = session.activeReference();
+        if (! ref.existsAsFile() || session.tracks().isEmpty()) return;
+        juce::var ses;
+        try { ses = control.run ("session", {}); } catch (...) { return; }
+        juce::Component::SafePointer<DawView> safe (this);
+        juce::Thread::launch ([safe, ses, ref]
+        {
+            auto fit = RefFit::check (ses, ref);
+            juce::MessageManager::callAsync ([safe, fit, ref]
+            {
+                if (safe == nullptr || safe->session.activeReference() != ref) return;   // another one was picked meanwhile
+                RefFit::store (safe->session.edit().state, fit);
+                if (safe->session.onChangesChanged) safe->session.onChangesChanged();
+                if (! (bool) fit.getProperty ("ok", true))
+                    safe->showActivity ("This reference may not fit the song: see CLAUDE'S CHANGES", false);
+            });
+        });
+    }
+
+    void apiSuggest (juce::var tried = {})
     {
         juce::var ctx;
         try { ctx = control.run ("suggest", obj ({ { "action", "context" } })); }
         catch (const std::exception& e) { showActivity (e.what(), false); return; }
+        const bool again = tried.isObject();
+        if (again)
+            if (auto* o = ctx.getDynamicObject())
+            {   // the second try: what passed stays, what didn't fit on its preview isn't suggested again
+                o->setProperty ("kept_from_before", tried["kept"]);
+                o->setProperty ("left_out_before", tried["left_out"]);
+            }
         const juce::String system =
             "You are Claude, suggesting reference songs inside CDMC Crucible, Castle Danger Music Company's stem mixing app. "
             "You get the song's profile as JSON with 'how' (the rules to follow). Use web search to check that each song exists "
             "and its album and year. Reply with only a JSON object, nothing else: {\"genre\": \"the genre and style\", "
-            "\"suggestions\": [{\"artist\": \"\", \"title\": \"\", \"album\": \"\", \"year\": \"\", \"why\": \"one line\"}]} with 3 to 5 songs.";
-        apiRun ("suggesting reference songs", ctx, system, true, [this] (juce::var a)
+            "\"suggestions\": [{\"artist\": \"\", \"title\": \"\", \"album\": \"\", \"year\": \"\", \"why\": \"one line\"}]} with 3 to 5 songs."
+            + juce::String (again ? " Some of your earlier picks didn't fit when measured on their previews (left_out_before): don't suggest those "
+                                    "again. Include every song in kept_from_before, plus new ones, so there are 3 to 5 in all." : "");
+        apiRun (again ? "finding more reference songs" : "suggesting reference songs", ctx, system, true, [this, again] (juce::var a)
         {
-            control.run ("suggest", obj ({ { "action", "post" }, { "genre", a["genre"] }, { "suggestions", a["suggestions"] } }));
+            juce::var r;
+            try { r = control.run ("suggest", obj ({ { "action", "post" }, { "genre", a["genre"] }, { "suggestions", a["suggestions"] } })); }
+            catch (const std::exception& e)
+            {   // none fit: one more try with what was left out, then say so
+                if (! again) { apiSuggest (obj ({ { "kept", juce::Array<juce::var>() }, { "left_out", a["suggestions"] } })); return; }
+                showActivity ("None of Claude's suggestions fit this song on their previews", false);
+                juce::ignoreUnused (e);
+                return;
+            }
+            const int posted = (int) r["posted"];
+            auto* out = r["left_out"].getArray();
+            if (! again && posted < 3 && out != nullptr && ! out->isEmpty())
+            {
+                juce::Array<juce::var> kept;
+                for (auto sgv : session.edit().state.getChildWithName ("CDSUGGEST"))
+                    kept.add (obj ({ { "artist", sgv["artist"].toString() }, { "title", sgv["title"].toString() }, { "album", sgv["album"].toString() },
+                                     { "year", sgv["year"].toString() }, { "why", sgv["why"].toString() } }));
+                apiSuggest (obj ({ { "kept", kept }, { "left_out", r["left_out"] } }));
+                return;
+            }
+            showActivity ("Claude suggested " + juce::String (posted) + " reference song" + (posted == 1 ? "" : "s")
+                          + (out != nullptr && ! out->isEmpty() ? " (" + juce::String (out->size()) + " left out: they didn't fit on their previews)" : juce::String()), true);
         });
     }
     void apiSettings()
@@ -3160,6 +3214,7 @@ private:
         {
             for (auto& f : fc.getResults()) session.addReference (f);
             refLane.refresh();
+            if (! fc.getResults().isEmpty()) checkReferenceFit();
         });
     }
     void showVersions()

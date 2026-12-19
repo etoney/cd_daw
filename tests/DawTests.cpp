@@ -2255,6 +2255,105 @@ int main (int argc, char** argv)
         }
     }
 
+    if (only.isEmpty() || only == "refcheck")
+    {   // a reference that doesn't fit the song (from "Freedom - Johnny Swain", mixed toward "My Immortal"): the check
+        // flags it when it's added, MIX stops chasing a band it can't close instead of spreading cuts, and the
+        // suggester learns how much of the song the full band plays
+        auto enginePtr = cdd::makeEngine ("DawTestsRefCheck");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto td = dir.getChildFile ("refcheck"); td.createDirectory();
+        const double sr = 44100.0, len = 10.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = td.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        // a full band all the way through, with plenty of low end
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.9 * std::exp (-x / 0.12) * std::sin (twoPi * 48 * x); };
+        auto bass = [&] (double t) { return 0.4 * std::sin (twoPi * 41 * t) + 0.1 * std::sin (twoPi * 82 * t); };
+        auto gtr = [&] (double t) { return 0.2 * std::tanh (4.0 * (std::sin (twoPi * 110 * t) + 0.5 * std::sin (twoPi * 165 * t))); };
+        auto vox = [&] (double t) { return 0.12 * (std::sin (twoPi * 330 * t) + 0.3 * std::sin (twoPi * 990 * t)); };
+        s.addStems ({ write ("Kick.wav", [&] (double t) { return (float) kick (t); }),
+                      write ("Bass.wav", [&] (double t) { return (float) bass (t); }),
+                      write ("Rhythm Gtr.wav", [&] (double t) { return (float) gtr (t); }),
+                      write ("Lead Vox.wav", [&] (double t) { return (float) vox (t); }) });
+        // the "ballad": no low end at all, quiet for the first half, then a little louder
+        auto ref = write ("Ballad.wav", [&] (double t)
+        {
+            const double g = t < 5.0 ? 0.08 : 0.35;
+            return (float) (g * (std::sin (twoPi * 523 * t) + 0.6 * std::sin (twoPi * 784 * t) + 0.4 * std::sin (twoPi * 1568 * t)));
+        });
+        // 1. adding it flags a poor fit, in CLAUDE'S CHANGES
+        auto added = ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
+        auto fit = added["fit"];
+        juce::String issues; if (auto* is = fit["issues"].getArray()) for (auto& i : *is) issues << i.toString() << " | ";
+        check (fit.isObject() && ! (bool) fit["ok"] && issues.containsIgnoreCase ("sub"),
+               "refcheck: a reference with no low end is flagged when it's added (" + issues + ")");
+        check (s.edit().state.getChildWithName ("CDREFCHECK").getNumChildren() > 0, "refcheck: the flag shows in CLAUDE'S CHANGES");
+        // the same song as its own reference fits: no flag
+        auto self = write ("Same song.wav", [&] (double t) { return (float) (0.5 * (kick (t) + bass (t) + gtr (t) + vox (t))); });
+        auto fine = ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
+        check ((bool) fine["fit"]["ok"] && ! s.edit().state.getChildWithName ("CDREFCHECK").isValid(),
+               "refcheck: a reference that fits clears the flag");
+        // 2. the suggester hears that the full band plays all the way through
+        auto lu = ai.run ("suggest", cdd::obj ({ { "action", "context" } }))["lineup"];
+        check ((double) lu["full_band_share"] > 0.8 && (int) lu["electric_guitars"] == 1
+               && juce::StringArray::fromLines (juce::JSON::toString (ai.run ("suggest", cdd::obj ({ { "action", "context" } }))["how"])).joinIntoString (" ").contains ("Never a"),
+               "refcheck: suggestions know the full band plays through the song (" + juce::JSON::toString (lu, true) + ")");
+        // 2b. suggestions are measured on their previews first: the one that doesn't fit isn't listed
+        auto realFetch = cdd::RefFit::fetchPreview;
+        cdd::RefFit::fetchPreview = [&] (const juce::String& artist, const juce::String&) -> juce::File
+        {
+            if (artist == "Ballad Band") return ref;
+            if (artist == "Heavy Band") return self;
+            return {};   // no preview found
+        };
+        auto song = [] (const char* a, const char* t) { return cdd::obj ({ { "artist", a }, { "title", t }, { "album", "X" }, { "year", "2003" }, { "why", "test" } }); };
+        auto posted = ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "suggestions", juce::Array<juce::var> {
+            song ("Ballad Band", "Quiet One"), song ("Heavy Band", "Loud One"), song ("Unknown Band", "No Preview") } } }));
+        auto sgTree = s.edit().state.getChildWithName ("CDSUGGEST");
+        check ((int) posted["posted"] == 2 && posted["left_out"].getArray()->size() == 1
+               && posted["left_out"][0]["artist"].toString() == "Ballad Band"
+               && sgTree.getChild (0)["checked"].toString().contains ("30-second preview")
+               && sgTree.getChild (1)["checked"].toString().contains ("no preview"),
+               "refcheck: a suggestion that doesn't fit on its preview isn't listed; one without a preview says so");
+        bool none = false;
+        try { ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "suggestions", juce::Array<juce::var> { song ("Ballad Band", "Quiet One") } } })); }
+        catch (const std::exception& e) { none = juce::String (e.what()).contains ("none of these fit"); }
+        check (none && s.edit().state.getChildWithName ("CDSUGGEST").getNumChildren() == 2,
+               "refcheck: when none fit, nothing is posted and Claude is asked for others");
+        cdd::RefFit::fetchPreview = realFetch;
+
+        // 3. MIX toward the ballad: the sub can't come down to it; Crucible stops chasing it and says so
+        ai.run ("references", cdd::obj ({ { "action", "select" }, { "path", ref.getFullPathName() } }));
+        auto st = am.runNow ("mix");
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        auto rc = s.edit().state.getChildWithName ("CDREFCHECK");
+        int stuck = 0; for (auto c : rc) if (c.hasType ("STUCK")) ++stuck;
+        juce::String rep; for (auto& line : am.report()) rep << line << " ";
+        check (st["stage"] == "mixed" && stuck > 0 && rep.contains ("may not fit"),
+               "refcheck: MIX stops chasing a band it can't close and says the reference may not fit (" + juce::String (stuck) + " band(s))");
+        // the tracks with no low end to speak of weren't given low cuts to chase it
+        auto ses = ai.run ("session", {});
+        bool voxCut = false;
+        for (auto& t : *ses["tracks"].getArray())
+            if (t["name"].toString() == "Lead Vox")
+                if (auto* ch = t["chain"].getArray())
+                    for (auto& fx : *ch) if (fx["type"] == "eq" && (double) fx["settings"].getProperty ("low_db", 0.0) < -0.5) voxCut = true;
+        check (! voxCut, "refcheck: the lead vocal isn't cut at 60 Hz to chase the sub");
+    }
+
     if (only.isEmpty() || only == "tonecap")
     {   // the tone pass never turns one track harsh: a band far short of the reference is boosted at most +6 dB on any one
         // track, the next tracks take the rest, and a band at its limit isn't "changed" again to the same value

@@ -6,6 +6,7 @@
 #include "Analysis.h"
 #include "Targets.h"
 #include "Cleanup.h"
+#include "RefFit.h"
 
 namespace cdd
 {
@@ -756,10 +757,19 @@ private:
             if (! session.references().contains (f)) throw CommandError ("that isn't one of the session's references (add it first)");
             session.setActiveReference (f);
         }
-        else if (action != "list") throw CommandError ("references action is list, add, remove or select");
+        else if (action != "list" && action != "check") throw CommandError ("references action is list, add, remove, select or check");
         juce::Array<juce::var> refs;
         for (auto& f : session.references()) refs.add (f.getFullPathName());
-        return obj ({ { "references", refs }, { "active", session.activeReference().getFullPathName() } });
+        auto out = obj ({ { "references", refs }, { "active", session.activeReference().getFullPathName() } });
+        // a reference that's added, picked or asked about: how well it fits the song, shown in CLAUDE'S CHANGES
+        if ((action == "add" || action == "select" || action == "check") && session.activeReference().existsAsFile())
+        {
+            auto fit = RefFit::check (run ("session", {}), session.activeReference());
+            RefFit::store (session.edit().state, fit);
+            if (session.onChangesChanged) session.onChangesChanged();
+            out.getDynamicObject()->setProperty ("fit", fit);
+        }
+        return out;
     }
 
     juce::var versionsCmd (const juce::var& a)
@@ -1562,20 +1572,45 @@ private:
             juce::ValueTree sg ("CDSUGGEST");
             sg.setProperty ("genre", a.getProperty ("genre", "").toString(), nullptr);
             sg.setProperty ("when", juce::Time::getCurrentTime().formatted ("%b %d, %H:%M"), nullptr);
+            // each one is measured on its 30-second preview against the song first: one that doesn't fit isn't listed,
+            // so the user never buys a song only to hear it's a poor reference (RefFit::previewFit)
+            juce::Array<juce::var> rejected;
+            int offered = 0;
+            if (! suggestSong.ok) suggestSong = measureMixNow();
             if (auto* list = a.getProperty ("suggestions", {}).getArray())
                 for (auto& x : *list)
                 {
-                    if (x.getProperty ("artist", "").toString().isEmpty() || x.getProperty ("title", "").toString().isEmpty()) continue;
+                    const auto artist = x.getProperty ("artist", "").toString(), title = x.getProperty ("title", "").toString();
+                    if (artist.isEmpty() || title.isEmpty()) continue;
+                    ++offered;
+                    auto fit = RefFit::previewFit (suggestSong, artist, title);
+                    if (! (bool) fit["ok"])
+                    {
+                        rejected.add (obj ({ { "artist", artist }, { "title", title }, { "issues", fit["issues"] } }));
+                        continue;
+                    }
                     juce::ValueTree song ("SONG");
                     for (auto* k : { "artist", "title", "album", "year", "why" }) song.setProperty (k, x.getProperty (k, "").toString(), nullptr);
+                    song.setProperty ("checked", fit["note"].toString(), nullptr);
                     sg.appendChild (song, nullptr);
                 }
-            if (sg.getNumChildren() == 0) throw CommandError ("post suggestions [{artist, title, album, year, why}] and the genre");
+            if (offered == 0) throw CommandError ("post suggestions [{artist, title, album, year, why}] and the genre");
+            if (sg.getNumChildren() == 0)
+            {
+                juce::StringArray why;
+                for (auto& r : rejected)
+                {
+                    juce::StringArray is; if (auto* i = r["issues"].getArray()) for (auto& v : *i) is.add (v.toString());
+                    why.add (r["artist"].toString() + " / " + r["title"].toString() + " (" + is.joinIntoString ("; ") + ")");
+                }
+                throw CommandError ("none of these fit the song when measured on their 30-second previews: " + why.joinIntoString (", ").toStdString()
+                                    + ". Suggest others whose band and energy match the stems (see lineup and sound_now), and post again.");
+            }
             state.removeChild (state.getChildWithName ("CDSUGGEST"), nullptr);
             state.appendChild (sg, nullptr);
             state.removeProperty ("cdSuggestRequest", nullptr);
             if (session.onChangesChanged) session.onChangesChanged();
-            return obj ({ { "posted", sg.getNumChildren() }, { "genre", sg["genre"] } });
+            return obj ({ { "posted", sg.getNumChildren() }, { "genre", sg["genre"] }, { "left_out", rejected } });
         }
         if (action != "context") throw CommandError ("suggest action is context, request, post or clear");
 
@@ -1585,14 +1620,25 @@ private:
             "Decide the genre (and style within it) from what's in the stems: the track names and types, the tempo and key, the sound "
             "measured below and the user's notes. Any genre: rock, metal, pop, country, hip-hop, electronic, jazz, folk... Match the stems, "
             "not a house style. If it's genuinely unclear, ask the user before suggesting.",
-            "Suggest 3 to 5 real, commercially released studio recordings in that genre, known for a good mix and master (no live "
-            "versions, demos or covers): a similar tempo (within about 10%) and feel, the same kind of line-up and arrangement (what "
-            "leads, what's under it), and a similar sound and era. A close key is a bonus, not a must.",
+            "Match the energy and the line-up first. lineup says how much of the song the full band plays (full_band_share: drums, "
+            "bass and electric guitars all at once; drums_share; without_drums_share). Crucible mixes toward the reference, so its "
+            "band has to play like this one does: if the stems' band plays through most of the song (full_band_share 0.5 or more, "
+            "or drums_share 0.7 or more), suggest only songs where the full band plays through most of the song too. Never a "
+            "ballad, an acoustic or piano-and-strings piece, or a song whose band only comes in near the end, even in the same "
+            "genre, by the same artist or at the same tempo. A song with mostly quiet parts gets a song like that.",
+            "Then the sound (sound_now: how heavy the low end is, how bright the top is, how much the loudness moves), then the "
+            "tempo: within about 10%, or half or double time with the same feel. A close key is a bonus, not a must.",
+            "Suggest 3 to 5 real, commercially released studio recordings, known for a good mix and master (no live versions, "
+            "demos or covers), from a similar era. In each why, say how its band and energy match (\"full band all the way, "
+            "two rhythm guitars, strings on top\"), not only the tempo or key.",
             "Check anything you're not sure of (that the song exists, its album and year) with a web search. Never invent one.",
             "Leave out songs already among the references.",
             "Post them: suggest {action: post, genre, suggestions: [{artist, title, album, year, why}]} where why is one line on what "
-            "matches. No links. Then tell the user, briefly; they add the file they own by dropping it on the REFERENCE lane." }));
+            "matches. No links. Crucible measures each on its 30-second preview against the song and leaves out any that don't fit "
+            "(left_out in the answer, with why); if fewer than 3 are left, suggest others and post again (all of them). Then tell the "
+            "user, briefly; they add the file they own by dropping it on the REFERENCE lane." }));
         out->setProperty ("song", describeSong());
+        if (onStage) { try { out->setProperty ("lineup", onStage ("lineup", {})); } catch (...) {} }
         out->setProperty ("length_seconds", round3 (session.length().inSeconds()));
         out->setProperty ("sections", describeSections());
         out->setProperty ("notes", describeNotes());
@@ -1603,14 +1649,21 @@ private:
         juce::Array<juce::var> refs;
         for (auto& f : session.references()) refs.add (f.getFileNameWithoutExtension());
         out->setProperty ("references_already", refs);
-        if (! session.tracks().isEmpty())
-        {   // the stems together as they play now: the tone, dynamics and width hint at the style
-            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-suggest-mix.wav");
-            if (session.renderMix (tmp, 32))
-                if (auto m = analysis::measureFile (tmp); m.ok) out->setProperty ("sound_now", measureVar (m));
-            tmp.deleteFile();
-        }
+        // the stems together as they play now: the tone, dynamics and width hint at the style (and the suggestions'
+        // previews are measured against it when they're posted)
+        suggestSong = measureMixNow();
+        if (suggestSong.ok) out->setProperty ("sound_now", measureVar (suggestSong));
         return result;
+    }
+    Measure suggestSong;   // the song as it sounded when suggestions were asked for
+    Measure measureMixNow()
+    {
+        if (session.tracks().isEmpty()) return {};
+        auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-suggest-mix.wav");
+        Measure m;
+        if (session.renderMix (tmp, 32)) m = analysis::measureFile (tmp);
+        tmp.deleteFile();
+        return m;
     }
 
     te::FolderTrack& folder (const juce::var& a)

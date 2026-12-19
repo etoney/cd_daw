@@ -357,10 +357,12 @@ def build_server():
 
     @app.tool(description="CDMC Crucible: the session's reference songs (never part of the mix). action=add (a file or a "
                           "folder), remove, select (makes it the active one, used by daw_render compare and daw_fill_chains), "
-                          "or list. The user switches between the mix and the reference with R in the DAW, loudness-matched.")
+                          "check, or list. The user switches between the mix and the reference with R in the DAW, loudness-matched. "
+                          "add, select and check measure how well the active reference fits the song (fit: ok, issues): a poor "
+                          "fit shows in CLAUDE'S CHANGES; tell the user, because MIX pushes the mix toward the reference.")
     @_blocking
-    def daw_references(action: Literal["list", "add", "remove", "select"] = "list", path: str | None = None) -> dict:
-        return _daw("references", action=action, path=path)
+    def daw_references(action: Literal["list", "add", "remove", "select", "check"] = "list", path: str | None = None) -> dict:
+        return _daw("references", timeout=300.0, action=action, path=path)
 
     @app.tool(description=(
         "CDMC Crucible: review the mix like an engineer. action=context (default) gives, in one answer, a checklist for the "
@@ -378,10 +380,12 @@ def build_server():
 
     @app.tool(description=(
         "CDMC Crucible: suggest reference songs. action=context (default) gives the song's profile (tempo, key, length, the "
-        "tracks and their types, sections, notes, the stems' sound measured now) and how to choose. Decide the genre from the "
-        "stems (any genre, not only rock or metal), pick 3 to 5 real released studio recordings in it with a similar tempo, "
-        "line-up and sound (check facts with a web search; never invent a song), then action=post with genre and "
-        "suggestions [{artist, title, album, year, why}]: they show in Crucible's CLAUDE'S CHANGES. No links. The user's "
+        "tracks and their types, lineup: how much of the song the full band plays, sections, notes, the stems' sound measured "
+        "now) and how to choose. Decide the genre from the stems (any genre, not only rock or metal), pick 3 to 5 real released "
+        "studio recordings that match the band and energy first, then the sound and tempo (check facts with a web search; "
+        "never invent a song), then action=post with genre and suggestions [{artist, title, album, year, why}]. Crucible "
+        "measures each on its 30-second preview and lists only those that fit (left_out says which didn't and why; if fewer "
+        "than 3 are left, post again with others). They show in Crucible's CLAUDE'S CHANGES. No links. The user's "
         "SUGGEST button leaves a request (suggest_request in daw_session); action=clear removes the posted suggestions."))
     @_blocking
     def daw_suggest(action: Literal["context", "post", "request", "clear"] = "context",

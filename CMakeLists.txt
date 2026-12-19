@@ -48,6 +48,9 @@ set(DAW_LIBS
     tracktion::tracktion_core tracktion::tracktion_engine tracktion::tracktion_graph
     juce::juce_audio_devices juce::juce_audio_processors juce::juce_audio_utils
     juce::juce_recommended_config_flags)
+if(WIN32)   # Windows' own decoders read MP3 and AAC (.m4a), like the Mac's do: references and suggestion previews
+    list(APPEND DAW_DEFS JUCE_USE_WINDOWS_MEDIA_FORMAT=1)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND DAW_LIBS atomic)
     find_path(ALSA_HEADER alsa/asoundlib.h)

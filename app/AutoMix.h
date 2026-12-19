@@ -11,6 +11,7 @@
 #include "DawControl.h"
 #include "Analysis.h"
 #include "Targets.h"
+#include "RefFit.h"
 #include <map>
 #include <regex>
 #include <deque>
@@ -72,6 +73,7 @@ public:
     {
         if (args.hasProperty ("lazy")) setLazyMode ((bool) args["lazy"]);   // Lazy Mode on or off (MIX then goes on through MASTER)
         if (cmd == "mix-status") return status();
+        if (cmd == "lineup") return lineup();
         if (cmd == "export")
         {
             if (isRunning()) throw CommandError ("Crucible is already working (" + runKind.toStdString() + "): wait for it, or ask mix-status");
@@ -368,6 +370,10 @@ private:
     juce::File tmp, masterFile;
     juce::Range<double> window;
     Measure mixM, refM;
+    // the tone pass's gap to the reference in each band, pass by pass (this MIX or REFINE), and the bands it gave up on
+    // because they weren't getting closer: the reference probably doesn't fit the song (from "Freedom - Johnny Swain")
+    std::map<int, std::vector<double>> toneGap;
+    std::set<int> stuckBands;
     std::map<juce::String, Measure> trackM;   // by track id
     std::map<juce::String, double> peakCache; // source file -> its true peak
     std::map<juce::String, std::vector<bool>> activityCache;   // track id -> when it plays
@@ -412,6 +418,48 @@ private:
             }
         return peak;
     }
+    /** What the band is and how much of the song it plays (for reference suggestions): how many parts of each kind,
+        and the share of the song where drums, bass and electric guitars all play, where the drums play, and where only
+        quieter parts (no drums) play. A song with a full band most of the way needs references like that, not a ballad
+        whose band comes in at the end (from "Freedom - Johnny Swain" and "My Immortal"). */
+    juce::var lineup()
+    {
+        activityCache.clear();
+        auto s = control.run ("session", {});
+        std::map<juce::String, int> count;
+        auto isDrum = [] (const juce::String& r) { return juce::StringArray { "Kick", "Snare", "Toms", "Overheads", "Room", "Drums", "Hi-Hat", "Cymbals" }.contains (r); };
+        auto isElecGtr = [] (const juce::String& r) { return r == "Rhythm Guitar" || r == "Lead Guitar"; };
+        std::vector<int> drums, bass, gtrs, any;
+        auto mark = [] (std::vector<int>& v, const std::vector<bool>& a) { if (v.size() < a.size()) v.resize (a.size(), 0); for (size_t k = 0; k < a.size(); ++k) if (a[k]) v[k] = 1; };
+        for (auto& t : *s["tracks"].getArray())
+        {
+            if ((bool) t["mute"] || isDi (t["name"].toString())) continue;
+            const auto r = balanceRole (t);
+            ++count[r];
+            const auto& act = activityOf (t);
+            mark (any, act);
+            if (isDrum (r)) mark (drums, act);
+            if (r == "Bass") mark (bass, act);
+            if (isElecGtr (r)) mark (gtrs, act);
+        }
+        int heard = 0, drumsOn = 0, fullOn = 0;
+        for (size_t k = 0; k < any.size(); ++k)
+        {
+            if (! any[k]) continue;
+            ++heard;
+            const bool d = k < drums.size() && drums[k], b = k < bass.size() && bass[k], g = k < gtrs.size() && gtrs[k];
+            if (d) ++drumsOn;
+            if (d && b && g) ++fullOn;
+        }
+        auto* roles = new juce::DynamicObject();
+        for (auto& [r, n] : count) roles->setProperty (r, n);
+        auto share = [heard] (int n) { return heard > 0 ? std::round (100.0 * n / heard) / 100.0 : 0.0; };
+        int elec = 0; for (auto& [r, n] : count) if (isElecGtr (r)) elec += n;
+        return obj ({ { "parts", juce::var (roles) }, { "electric_guitars", elec },
+                      { "drums_share", share (drumsOn) }, { "full_band_share", share (fullOn) },
+                      { "without_drums_share", share (heard - drumsOn) } });
+    }
+
     /** When a track plays: one flag per half second of the song (from its source files, read once). */
     const std::vector<bool>& activityOf (const juce::var& t)
     {
@@ -551,6 +599,7 @@ private:
         readTarget();
         RenderControl::stop = false; stopping = false;
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
+        toneGap.clear(); stuckBands.clear();
         tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_automix");
         tmp.createDirectory();
         loadLocks();
@@ -770,6 +819,12 @@ private:
         say (refine ? "Looking at your changes" : "Getting the stems ready");
         auto s = control.run ("session", {});
         refM = measureReference();
+        if (! refine)
+        {   // a fresh MIX: bands an earlier run gave up on are looked at again
+            auto rc = session.edit().state.getChildWithName ("CDREFCHECK");
+            for (int i = rc.getNumChildren(); --i >= 0;) if (rc.getChild (i).hasType ("STUCK")) rc.removeChild (i, nullptr);
+            if (rc.isValid() && rc.getNumChildren() == 0) session.edit().state.removeChild (rc, nullptr);
+        }
         const bool mixedBefore = session.edit().state[snapId].toString().isNotEmpty();
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
         if (refine)
@@ -1716,7 +1771,29 @@ private:
         for (int band = 0; band < Measure::numBands; ++band)
         {
             const double d = mixM.share[band] - refM.share[band];
+            auto& gaps = toneGap[band];
+            gaps.push_back (std::abs (d));
             if (std::abs (d) < 1.5) continue;
+            // moved on each of the last passes and no closer (within 1 dB of where it was two passes ago): moving it
+            // again only spreads cuts or boosts onto more tracks. Leave it, and say the reference probably doesn't fit.
+            const size_t n = gaps.size();
+            if (stuckBands.count (band) > 0
+                || (n >= 3 && gaps[n - 2] >= 1.5 && gaps[n - 3] >= 1.5 && std::abs (d) >= 3.0
+                    && gaps[n - 3] - gaps[n - 1] < juce::jmax (1.0, 0.15 * gaps[n - 3])))   // under 15 % of the gap closed in two passes
+            {
+                if (stuckBands.insert (band).second)
+                {
+                    const auto words = juce::String (Measure::bandWords[band]);
+                    const auto line = words.substring (0, 1).toUpperCase() + words.substring (1) + ": still " + juce::String (std::abs (d), 1)
+                                    + " dB " + (d > 0 ? "over" : "under") + " the reference after " + juce::String ((int) n) + " passes of "
+                                    + (d > 0 ? "cuts" : "boosts") + ". Crucible stopped moving it: the reference probably doesn't fit this song.";
+                    found.add (words + " left " + juce::String (std::abs (d), 1) + " dB " + (d > 0 ? "over" : "under")
+                               + " the reference (not getting closer: the reference may not fit)");
+                    RefFit::noteStuck (session.edit().state, session.activeReference().getFileNameWithoutExtension(), line);
+                    if (session.onChangesChanged) session.onChangesChanged();
+                }
+                continue;
+            }
             toneErr += std::abs (d) - 1.5;
             if (std::abs (d) > std::abs (worstD)) { worstD = d; worst = Measure::bandWords[band]; }
             std::vector<std::pair<double, juce::var>> powers;
@@ -1738,6 +1815,9 @@ private:
             {
                 auto& t = powers[k].second;
                 const auto key = juce::String (bandEq (band).first);
+                // a track that hardly carries the band (under 5 % of it, like a vocal's 60 Hz) isn't moved for it:
+                // cutting or boosting there changes nothing you'd hear in that band
+                if (powers[k].first < 0.05 * total) break;
                 // a track already at the limit in this direction has no room: the next carrier takes it
                 const double now = toneNow (t, band);
                 if (move > 0 ? now >= toneBoostMax - 0.05 : now <= toneCutMax + 0.05)
@@ -2011,11 +2091,21 @@ private:
             if (m.ok)
             {
                 double worst = 0; juce::String band;
+                juce::StringArray leftAlone;
                 for (int k = 0; k < Measure::numBands; ++k)
+                {
+                    if (stuckBands.count (k) > 0) { leftAlone.add (Measure::bandWords[k]); continue; }   // said already, pass by pass
                     if (std::abs (m.share[k] - refM.share[k]) > std::abs (worst)) { worst = m.share[k] - refM.share[k]; band = Measure::bandWords[k]; }
-                summary.add ("Done in " + juce::String (pass) + " pass" + (pass == 1 ? "" : "es") + ": the tone is within " + juce::String (std::abs (worst), 1)
-                             + " dB of the reference in every band (furthest: " + band + "), the true peak is " + juce::String (m.truePeakDb, 1)
-                             + " dBFS, ready for your changes and then MASTER.");
+                }
+                if (leftAlone.isEmpty())
+                    summary.add ("Done in " + juce::String (pass) + " pass" + (pass == 1 ? "" : "es") + ": the tone is within " + juce::String (std::abs (worst), 1)
+                                 + " dB of the reference in every band (furthest: " + band + "), the true peak is " + juce::String (m.truePeakDb, 1)
+                                 + " dBFS, ready for your changes and then MASTER.");
+                else
+                    summary.add ("Done in " + juce::String (pass) + " pass" + (pass == 1 ? "" : "es") + ": left alone because they weren't getting closer: "
+                                 + leftAlone.joinIntoString (", ") + " (the reference may not fit this song: see CLAUDE'S CHANGES)"
+                                 + (band.isNotEmpty() ? juce::String ("; the other bands are within ") + juce::String (std::abs (worst), 1) + " dB" : juce::String())
+                                 + ". The true peak is " + juce::String (m.truePeakDb, 1) + " dBFS.");
             }
         }
         session.edit().state.setProperty (stageId, "mixed", nullptr);
