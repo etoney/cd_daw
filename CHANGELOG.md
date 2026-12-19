@@ -6,6 +6,12 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 71 - 2026-12-19
+- SUGGEST now matches the band and energy first: if your band plays through most of the song, it won't suggest a ballad or a song whose band only comes in late. Each suggestion is measured on its free 30-second preview from Apple against your song first, and ones that don't fit aren't listed, so you don't buy a song only to find it's a poor reference.
+- Reference check: when you add or pick a reference, Crucible measures it against your stems. A poor fit shows as an amber REFERENCE CHECK card at the top of CLAUDE'S CHANGES before you mix.
+- MIX and REFINE stop chasing a part of the sound they can't bring closer to the reference (and say so), instead of cutting or boosting more and more tracks. A track that hardly has any of that range isn't touched for it.
+- Windows: MP3 and AAC references now open with Windows' own decoders.
+
 ## 0.1.0 build 68 - 2026-12-18
 - MIX and REFINE no longer pile a tone fix onto one or two tracks: a boost stops at +6 dB on any one track, and the next tracks that carry that range take the rest. A boost already past +6 dB from an earlier mix comes back to it.
 - No more repeated changes that change nothing (an EQ set again to the value it already had). When no track has room left, the report says so and MASTER's tone stages take the rest.
