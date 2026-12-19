@@ -3109,6 +3109,28 @@ int main (int argc, char** argv)
 
     if (only.isEmpty() || only == "cleanup")
     {   // clean-up, sync, the lead-in and tail, and the folders as buses
+        {   // a held note, soft and wobbling (well under the loud singing, a few dB over the spill), and its tail: kept
+            const double hr = 44100.0, tp = 2 * juce::MathConstants<double>::pi;
+            juce::Random nr (3);
+            std::vector<float> v ((size_t) (16 * hr));   // the take ends at 14 s, silence after
+            for (size_t i = 0; i < v.size(); ++i)
+            {
+                const double t = (double) i / hr;
+                if (t >= 14.0) break;
+                double x = 0.03 * (nr.nextDouble() * 2 - 1);   // headphone spill all through
+                if (t < 4.0) x += 0.35 * std::sin (tp * 220 * t);
+                else if (t < 8.0) x += std::sqrt (2.0) * std::pow (10.0, (-30.5 + 4 * std::sin (tp * 5.5 * t)) / 20) * std::sin (tp * 220 * t);
+                else if (t < 9.5) x += std::sqrt (2.0) * std::pow (10.0, -30.5 / 20) * std::exp (-(t - 8.0) / 0.25) * std::sin (tp * 220 * t);
+                v[i] = (float) x;
+            }
+            auto q = cdd::cleanup::findQuiet (v, hr, *cdd::cleanup::ruleFor ("Lead Vocal"));
+            auto cut = [&] (double t) { for (auto& x : q) if (! x.breath && t > x.start && t < x.end) return true; return false; };
+            juce::String where;
+            for (auto& x : q) where << juce::String (x.start, 2) << "-" << juce::String (x.end, 2) << " ";
+            check (! cut (5.0) && ! cut (7.5) && ! cut (8.3), "clean-up keeps a soft held note and its tail (" + where.trim() + ")");
+            check (cut (10.5) && cut (12.0), "and still silences the spill after it");
+            check (! q.empty() && q.back().end <= 14.1, "a stretch ends where the take does, not at the end of the song");
+        }
         auto enginePtr = cdd::makeEngine ("DawTestsCleanup");
         auto& engine = *enginePtr;
         cdd::Session s (engine);

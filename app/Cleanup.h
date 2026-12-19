@@ -9,10 +9,10 @@ namespace cdd::cleanup
 /** The tracks clean-up works on, and how: how far under the track's own loud parts the bleed sits (dB), how long a
     note or a tom rings on (s), and the shortest gap worth silencing (s). Overheads, room, cymbals and hi-hat keep their
     bleed (it's their job); guitars have Dead Air. */
-struct Rule { double below, hold, minGap; bool breaths; };
+struct Rule { double below, hold, minGap; bool breaths, sustain = false; };
 inline const Rule* ruleFor (const juce::String& role)
 {
-    static const Rule toms { 18.0, 0.30, 0.25, false }, vocal { 30.0, 0.25, 0.50, true }, bass { 32.0, 0.20, 0.40, false };
+    static const Rule toms { 18.0, 0.30, 0.25, false }, vocal { 30.0, 0.25, 0.50, true, true }, bass { 32.0, 0.20, 0.40, false };
     if (role == "Toms") return &toms;
     if (role == "Lead Vocal" || role == "Backing Vocal") return &vocal;
     if (role == "Bass") return &bass;
@@ -51,15 +51,41 @@ inline std::vector<CleanupEffect::Quiet> findQuiet (const std::vector<float>& mo
     if (heard.size() < 100) return out;
     const float loud = percentile (heard, 0.95), floor = percentile (heard, 0.10);
     if (loud - floor < 12.0f) return out;   // the track's own sound and its bleed can't be told apart: leave it
-    const float open = juce::jmax (floor + 10.0f, loud - (float) rule.below), close = open - 6.0f;
+    const float open = juce::jmax (floor + 10.0f, loud - (float) rule.below);
+    // A held note (sustain): read over 50 ms so its wobble doesn't close it, and it stays the track's own down to
+    // 3 dB over the bleed, however far under the loud parts that is
+    const float close = rule.sustain ? juce::jmax (floor + 3.0f, open - 12.0f) : open - 6.0f;
+    std::vector<float> sm = lv;
+    if (rule.sustain)
+        for (size_t i = 0; i < lv.size(); ++i)
+        {
+            double p = 0; int c = 0;
+            for (long k = (long) i - 2; k <= (long) i + 2; ++k)
+                if (k >= 0 && k < (long) lv.size()) { p += std::pow (10.0, lv[(size_t) k] / 10.0); ++c; }
+            sm[i] = (float) (10.0 * std::log10 (p / c + 1.0e-12));
+        }
     // what's the track's own: opens above `open`, stays open until it falls under `close`, rings on for `hold`
     std::vector<char> own (lv.size(), 0);
     bool on = false;
     for (size_t i = 0; i < lv.size(); ++i)
     {
-        on = on ? lv[i] > close : lv[i] > open;
+        on = on ? sm[i] > close : sm[i] > open;
         own[i] = on ? 1 : 0;
     }
+    if (rule.sustain)   // a note dying away: followed down while it only falls (bleed comes back up with each hit), up to 3 s
+        for (size_t i = 1; i < own.size(); ++i)
+        {
+            if (! (own[i - 1] == 1 && own[i] == 0)) continue;
+            float most = sm[i - 1];
+            size_t j = i;
+            while (j < own.size() && own[j] == 0 && sm[j] > -70.0f && sm[j] <= most + 2.0f && j - i < 300
+                   && ! (j - i >= 10 && sm[j] > sm[j - 10] - 0.5f))   // and it keeps falling: steady spill isn't a tail
+            {
+                most = juce::jmin (most, sm[j]);
+                own[j++] = 1;
+            }
+            i = j;
+        }
     if (rule.breaths)   // a breath: short, and well under the singing. Marked 2: lowered, not kept, not cut
         for (size_t i = 0; i < own.size();)
         {
@@ -88,9 +114,12 @@ inline std::vector<CleanupEffect::Quiet> findQuiet (const std::vector<float>& mo
         while (j < keep.size() && ! keep[j]) ++j;
         float most = -120.0f;
         for (size_t k = i; k < j; ++k) most = juce::jmax (most, lv[k]);
+        size_t last = j;   // the stretch ends where there's last anything to silence (past a clip's end is already silent)
+        while (last > i && lv[last - 1] <= -70.0f) --last;
+        if (last < j) last = juce::jmin (j, last + 5);
         if ((int) (j - i) >= minGap && most > -70.0f)
         {
-            const double a = i * 0.01, e = j * 0.01;
+            const double a = i * 0.01, e = last * 0.01;
             if (! rule.breaths) out.push_back ({ a, e, false });
             else
             {   // the breaths in the gap (marked above) are lowered, not cut
