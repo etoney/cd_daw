@@ -6,6 +6,10 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## 0.1.0 build 68 - 2026-12-18
+- MIX and REFINE no longer pile a tone fix onto one or two tracks: a boost stops at +6 dB on any one track, and the next tracks that carry that range take the rest. A boost already past +6 dB from an earlier mix comes back to it.
+- No more repeated changes that change nothing (an EQ set again to the value it already had). When no track has room left, the report says so and MASTER's tone stages take the rest.
+
 ## 0.1.0 build 66 - 2026-12-18
 - In API Mode, Claude's reviews now make their own changes instead of just listing them: small, safe moves on the tracks, their effects and the buses (never the master bus), each in CLAUDE'S CHANGES with its reason. Undo takes them back, and your own changes, section directions and notes are left alone.
 - After MASTER in API Mode, the rounds run by themselves: Claude reviews the master and makes its changes, Crucible runs REFINE and MASTER again, and Claude reviews the new master, until there's nothing worth changing (at most 3 reviews). STOP ends the rounds.
