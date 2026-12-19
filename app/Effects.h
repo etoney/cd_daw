@@ -2792,16 +2792,16 @@ inline const std::vector<EffectType>& effectTypes()
 {
     static const std::vector<EffectType> t {
         { "eq", "EQ", EqEffect::xmlTypeName }, { "compressor", "Compressor", CompressorEffect::xmlTypeName },
-        { "gate", "Gate", GateEffect::xmlTypeName }, { "saturation", "Saturation", SaturationEffect::xmlTypeName },
+        { "saturation", "Saturation", SaturationEffect::xmlTypeName },
         { "reverb", "Reverb (Afterlife)", ReverbEffect::xmlTypeName }, { "delay", "Delay (Afterlife)", DelayEffect::xmlTypeName },
-        { "chorus", "Chorus", ChorusEffect::xmlTypeName },   // (the flanger and phaser are still registered below so older sessions open)
+        { "chorus", "Chorus", ChorusEffect::xmlTypeName },   // (the plain gate, flanger and phaser are still registered below so older sessions open)
         { "dynamic-eq", "Dynamic EQ", DynamicEqEffect::xmlTypeName }, { "ducker", "Ducker", DuckerEffect::xmlTypeName },
         { "trim", "Input Trim", TrimEffect::xmlTypeName },
         { "transient", "Transient Shaper", TransientEffect::xmlTypeName },
         { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
         { "phase", "Phase", PhaseEffect::xmlTypeName },
         { "width", "Stereo Width", WidthEffect::xmlTypeName }, { "ms-eq", "Mid/Side EQ", MidSideEqEffect::xmlTypeName }, { "pitch", "Pitch", PitchEffect::xmlTypeName },
-        { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (guitar gate)", DeadAirEffect::xmlTypeName },
+        { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (gate)", DeadAirEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName }, { "cleanup", "Clean-up", CleanupEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
         { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName }, { "dominatrix", "Dominatrix (glue)", DominatrixEffect::xmlTypeName } };

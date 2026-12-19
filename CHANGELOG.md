@@ -6,6 +6,9 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release (1.0.0)
+- One gate: Dead Air is the gate for any track. The plain Gate is gone from the effect list (sessions that use it still open and play).
+
 ## 0.1.0 build 73 - 2026-12-19
 - Fades: drag a clip's top-left or top-right corner in for a fade in or fade out. Double-click the corner for no fade; right-click the clip for the shape (linear, fast, slow, S-curve). Claude can set them too.
 - Clean-up no longer cuts off a soft held vocal note or its fade, and the "silenced" figure no longer counts the time after a take ends.

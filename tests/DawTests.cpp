@@ -408,7 +408,7 @@ int main (int argc, char** argv)
         auto& t = *s.tracks()[0];
         check (cdd::Session::role (t) == "Lead Vocal", "a track's type comes from its name (Lead Vox: " + cdd::Session::role (t) + ")");
         auto types = runOk ("effect-types", {});
-        check (types["types"].size() == 25, "25 effect types to choose from (the flanger and phaser are no longer offered) (" + juce::String (types["types"].size()) + ")");
+        check (types["types"].size() == 24, "24 effect types to choose from (the plain gate, flanger and phaser are no longer offered) (" + juce::String (types["types"].size()) + ")");
         auto dryMix = mixOf ("dry.wav");
         const float dryPeak = peak (dryMix), dryRms = steady (dryMix);
 
