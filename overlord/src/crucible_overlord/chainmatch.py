@@ -3,7 +3,7 @@
 plan() turns measurements (the mix, the reference, each track alone) into DAW commands, each with
 the reason a person would give. Nothing here talks to the DAW: server.daw_fill_chains renders,
 measures, calls plan(), and sends the result as one batch, so every change lands in the DAW's
-CLAUDE'S CHANGES panel to be kept or rejected on its own.
+CHANGES panel to be kept or rejected on its own.
 
 Moves are deliberately partial (about 70% of a difference, at most 6 dB per pass): render, compare
 and run it again, and the moves shrink as the mix closes in on the reference.

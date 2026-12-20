@@ -4,6 +4,7 @@
 #include "NeonTheme.h"
 #include "ChainPanel.h"
 #include "ReferencePlayer.h"
+#include "PreviewPlayer.h"
 #include "ProjectsScreen.h"
 #include "ClaudeApi.h"
 #include "MeterBar.h"
@@ -1776,6 +1777,14 @@ public:
         addAndMakeVisible (side);
         addAndMakeVisible (refLane);
         chainPanel.setFooter (&spectrum, SpectrumView::height);   // the spectrum stays put under the chain
+        side.getChanges().previewPlayer = &previewPlayer;
+        side.getChanges().onPlayPreview = [this] (const juce::File& f)
+        {   // the song stops while a preview plays
+            if (session.transport().isPlaying()) session.transport().stop (false, false);
+            if (! previewPlayer.play (f)) showActivity ("That preview couldn't be played on this computer", false);
+            repaintAll();
+        };
+        previewPlayer.onChange = [this] { side.getChanges().previewChanged(); };
         side.getChanges().onDecide = [this] (const juce::String& cmd, const juce::String& id)
         {
             try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
@@ -2596,13 +2605,13 @@ private:
         side.show (true);
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Ask Claude for a review",
             "Copied for you: \u201c" + prompt + "\u201d\n\nPaste it to Claude (the desktop app, with Crucible's Overlord connected: the CLAUDE light). "
-            "Claude listens through Crucible, posts what it finds in CLAUDE'S CHANGES and suggests changes; it makes only the ones you agree to, "
+            "Claude listens through Crucible, posts what it finds in CHANGES and suggests changes; it makes only the ones you agree to, "
             "and REFINE keeps them."
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();
     }
     //==============================================================================
-    // API Mode: Crucible asks Claude itself, with the user's own API key, and shows the answer in CLAUDE'S CHANGES.
+    // API Mode: Crucible asks Claude itself, with the user's own API key, and shows the answer in CHANGES.
     bool apiBusy = false;
     void apiRun (const juce::String& what, juce::var context, const juce::String& system, bool web, std::function<void (juce::var)> post,
                  int maxTokens = 4000)
@@ -2716,7 +2725,7 @@ private:
         }, 8000);
     }
     /** A reference that's added or picked: how well it fits the song (the stems as they come against it), measured off
-        the message thread; a poor fit shows in CLAUDE'S CHANGES before MIX works toward it. */
+        the message thread; a poor fit shows in CHANGES before MIX works toward it. */
     void checkReferenceFit()
     {
         const auto ref = session.activeReference();
@@ -2733,7 +2742,7 @@ private:
                 RefFit::store (safe->session.edit().state, fit);
                 if (safe->session.onChangesChanged) safe->session.onChangesChanged();
                 if (! (bool) fit.getProperty ("ok", true))
-                    safe->showActivity ("This reference may not fit the song: see CLAUDE'S CHANGES", false);
+                    safe->showActivity ("This reference may not fit the song: see CHANGES", false);
             });
         });
     }
@@ -2788,7 +2797,7 @@ private:
         auto* w = new juce::AlertWindow ("API Mode",
             "With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, REVIEW and SUGGEST answer "
             "right here, no pasting, and reviews make their own changes (after MASTER: REFINE, MASTER and review again, up to 3 rounds). Use is billed to your API account by Anthropic. The key is kept in Crucible's settings on this "
-            "computer. Mix > Claude switches between API Mode and Desktop Mode (requests copied to paste into the Claude app) "
+            "computer. File > Claude switches between API Mode and Desktop Mode (requests copied to paste into the Claude app) "
             "without clearing the key.",
             juce::MessageBoxIconType::NoIcon, this);
         w->addTextEditor ("key", ClaudeApi::key(), "API key", true);
@@ -2842,6 +2851,16 @@ private:
                 m.addSeparator();
                 m.addItem (item (108, "Export...", cmd + "E", any));
                 m.addItem (item (109, "Show the Exports Folder"));
+                m.addSeparator();
+                {   // which way Claude is asked: the Claude app (Desktop Mode) or your own API key (API Mode); the key stays either way
+                    juce::PopupMenu mode;
+                    mode.addItem (item (411, "Desktop Mode (the Claude App)", {}, true, ! ClaudeApi::on()));
+                    mode.addItem (item (412, ClaudeApi::hasKey() ? juce::String ("API Mode (Your API Key)") : juce::String ("API Mode (Add a Key First)"), {}, ClaudeApi::hasKey(), ClaudeApi::on()));
+                    mode.addSeparator();
+                    mode.addItem (item (410, "API Key and Model..."));
+                    m.addSubMenu (ClaudeApi::on() ? "Claude: API Mode" : "Claude: Desktop Mode", mode);
+                }
+                m.addItem (item (305, "Audio Settings..."));
                 break;
             case 1:
                 m.addItem (item (201, "Undo", cmd + "Z", session.edit().getUndoManager().canUndo()));
@@ -2855,8 +2874,6 @@ private:
                 m.addItem (item (302, "Back to the Start", "Home"));
                 m.addItem (item (303, "Loop", "L", true, session.looping()));
                 m.addItem (item (304, "Snap to Beats", {}, true, view.snap));
-                m.addSeparator();
-                m.addItem (item (305, "Audio Settings..."));
                 break;
             case 3:
                 m.addItem (item (401, autoMix.lazyMode() ? "Start Mix + Master" : "Start Mix", {}, any && ! running));
@@ -2870,20 +2887,11 @@ private:
                 m.addItem (item (407, "Suggest Reference Songs", {}, any));
                 m.addItem (item (408, "What Crucible Did (Report)"));
                 m.addItem (item (409, "Mix Versions..."));
-                m.addSeparator();
-                {   // which way Claude is asked: the Claude app (Desktop Mode) or your own API key (API Mode); the key stays either way
-                    juce::PopupMenu mode;
-                    mode.addItem (item (411, "Desktop Mode (the Claude App)", {}, true, ! ClaudeApi::on()));
-                    mode.addItem (item (412, ClaudeApi::hasKey() ? juce::String ("API Mode (Your API Key)") : juce::String ("API Mode (Add a Key First)"), {}, ClaudeApi::hasKey(), ClaudeApi::on()));
-                    mode.addSeparator();
-                    mode.addItem (item (410, "API Key and Model..."));
-                    m.addSubMenu (ClaudeApi::on() ? "Claude: API Mode" : "Claude: Desktop Mode", mode);
-                }
                 break;
             case 4:
                 m.addItem (item (501, "Show Buses", {}, true, busesShown()));
                 m.addItem (item (502, "Chain"));
-                m.addItem (item (503, "Claude's Changes"));
+                m.addItem (item (503, "Changes"));
                 m.addItem (item (504, "Mastering Page", cmd + "E", any));
                 m.addSeparator();
                 m.addItem (item (505, "Zoom In", cmd + "Scroll"));
@@ -3047,7 +3055,7 @@ private:
                 "into Claude (copied for you): \u201cIn Crucible, review the master.\u201d", "OK", this);
         }
     }
-    /** SUGGEST: asks Claude for reference songs in the stems' own genre; they show in CLAUDE'S CHANGES. */
+    /** SUGGEST: asks Claude for reference songs in the stems' own genre; they show in CHANGES. */
     void askForSuggestions()
     {
         control.run ("suggest", obj ({ { "action", "request" } }));
@@ -3057,7 +3065,7 @@ private:
         side.show (true);
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Reference suggestions",
             "Claude will suggest 3 to 5 released songs in the same genre as your stems, with a similar tempo, line-up and sound, "
-            "each with the reason. They show in CLAUDE'S CHANGES; add the one you like by dropping your copy on the REFERENCE lane.\n\n"
+            "each with the reason. They show in CHANGES; add the one you like by dropping your copy on the REFERENCE lane.\n\n"
             "If Claude isn't working in Crucible right now, paste this to Claude (copied for you): \u201c" + prompt + "\u201d"
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();
@@ -3334,7 +3342,7 @@ private:
         startedByHold = false;   // play/stop now belongs to you
         auto& tr = session.transport();
         if (tr.isPlaying()) tr.stop (false, false);
-        else tr.play (false);
+        else { previewPlayer.stop(); tr.play (false); }   // a suggestion's preview stops when the song plays
     }
 
     /** Hold BEFORE or REF: you hear it from the playhead, in step, until you let go. If nothing was
@@ -3534,6 +3542,7 @@ private:
         stageBar.refresh();
     }
     ReferencePlayer refPlayer { engine };
+    PreviewPlayer previewPlayer { engine };   // the reference suggestions' PLAY
     SidePanel side { session };
     ChainPanel& chainPanel = side.getChain();
     ReferenceLane refLane { session, view, refPlayer };

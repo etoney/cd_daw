@@ -990,9 +990,14 @@ int main (int argc, char** argv)
         s.renderMix (finalMix, 32);
         const double tp = cdd::truePeakDb (finalMix);
         check (std::abs (tp + 6.0) < 0.15, "Headroom: the mix ends at -6 dBFS true peak (" + juce::String (tp, 2) + ", master " + hr["master_db"].toString() + " dB)");
-        check (s.changes.getLast().what.contains ("set-master") && s.changes.getLast().reason.contains ("headroom for mastering"), "with its reason in Claude's changes");
+        check (s.changes.getLast().what.contains ("set-master") && s.changes.getLast().reason.contains ("headroom for mastering"), "with its reason in CHANGES");
+        check (! s.changes.getLast().byClaude, "a change Crucible makes itself isn't marked as Claude's");
         ai.run ("reject", cdd::obj ({ { "change", juce::String (s.changes.getLast().id) } }));
         check (std::abs (s.masterVolumeDb() - (double) hr["master_was_db"]) < 0.05, "rejecting it puts the master level back");
+        ai.runFromOutside ("set-master", cdd::obj ({ { "volume_db", s.masterVolumeDb() }, { "reason", "Claude's own move" } }));
+        check (s.changes.getLast().byClaude && (bool) ai.run ("changes", {})["changes"][s.changes.size() - 1]["by_claude"],
+               "a change Claude makes from outside is marked BY CLAUDE");
+        ai.run ("reject", cdd::obj ({ { "change", juce::String (s.changes.getLast().id) } }));
         ai.run ("remove-effect", cdd::obj ({ { "track", "master" }, { "effect", "compressor" } }));
         check (s.masterChain().isEmpty(), "master effects come off again");
         {   // tracks summing far too quietly for the master fader (+6 dB at most): a Mix level trim takes the rest
@@ -1348,7 +1353,7 @@ int main (int argc, char** argv)
             pump (1500);
             check (true, "the waveforms read again after a session swap without touching the closed session");
         }
-        {   // SUGGEST: Claude gets the song's profile and posts songs in the stems' genre; they show in CLAUDE'S CHANGES
+        {   // SUGGEST: Claude gets the song's profile and posts songs in the stems' genre; they show in CHANGES
             cdd::DawControl sc (s);
             sc.run ("suggest", cdd::obj ({ { "action", "request" } }));
             check ((bool) sc.run ("session", {})["suggest_request"], "SUGGEST leaves a request Claude sees in the session");
@@ -1606,7 +1611,7 @@ int main (int argc, char** argv)
         check (threw && said.contains ("change 2 of 2"), "a batch with a bad step fails and says which (" + said + ")");
         check (std::abs (cdd::Session::volumeDb (*s.tracks()[0]) - before) < 0.01, "and the step before it was taken back (fader "
                + juce::String (cdd::Session::volumeDb (*s.tracks()[0]), 2) + ")");
-        check (s.changes.size() == changesBefore, "with nothing left in CLAUDE'S CHANGES");
+        check (s.changes.size() == changesBefore, "with nothing left in CHANGES");
         ai.run ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> { cdd::obj ({ { "command", "set-track" }, { "track", 1 }, { "change_db", -2.0 } }) } } }));
         check (std::abs (cdd::Session::volumeDb (*s.tracks()[0]) - (before - 2.0)) < 0.01, "a good batch still goes through, once");
 
@@ -2268,7 +2273,7 @@ int main (int argc, char** argv)
                    "the review's good change is made; one Crucible can't make, the master bus and a deleted track are skipped");
             check (s.changes.size() == changesBefore + 1 && s.changes.getLast().reason == "2 dB over the reference's low end"
                    && s.masterChain().size() == masterFxBefore && bassAfter > -999.0,
-                   "it's in CLAUDE'S CHANGES with its reason; the master bus and the tracks are untouched");
+                   "it's in CHANGES with its reason; the master bus and the tracks are untouched");
             check (s.edit().state.getChildWithName ("CDREVIEW")["summary"].toString().contains ("Claude made 1 change"),
                    "the review says what Claude changed");
         }
@@ -2426,13 +2431,13 @@ int main (int argc, char** argv)
             const double g = t < 5.0 ? 0.08 : 0.35;
             return (float) (g * (std::sin (twoPi * 523 * t) + 0.6 * std::sin (twoPi * 784 * t) + 0.4 * std::sin (twoPi * 1568 * t)));
         });
-        // 1. adding it flags a poor fit, in CLAUDE'S CHANGES
+        // 1. adding it flags a poor fit, in CHANGES
         auto added = ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
         auto fit = added["fit"];
         juce::String issues; if (auto* is = fit["issues"].getArray()) for (auto& i : *is) issues << i.toString() << " | ";
         check (fit.isObject() && ! (bool) fit["ok"] && issues.containsIgnoreCase ("sub"),
                "refcheck: a reference with no low end is flagged when it's added (" + issues + ")");
-        check (s.edit().state.getChildWithName ("CDREFCHECK").getNumChildren() > 0, "refcheck: the flag shows in CLAUDE'S CHANGES");
+        check (s.edit().state.getChildWithName ("CDREFCHECK").getNumChildren() > 0, "refcheck: the flag shows in CHANGES");
         // the same song as its own reference fits: no flag
         auto self = write ("Same song.wav", [&] (double t) { return (float) (0.5 * (kick (t) + bass (t) + gtr (t) + vox (t))); });
         auto fine = ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
@@ -2460,6 +2465,35 @@ int main (int argc, char** argv)
                && sgTree.getChild (0)["checked"].toString().contains ("30-second preview")
                && sgTree.getChild (1)["checked"].toString().contains ("no preview"),
                "refcheck: a suggestion that doesn't fit on its preview isn't listed; one without a preview says so");
+        check (juce::File (sgTree.getChild (0)["preview"].toString()) == self && sgTree.getChild (1)["preview"].toString().isEmpty(),
+               "refcheck: a listed suggestion keeps the preview it was checked on, for PLAY");
+        {   // a downloaded preview is kept as a WAV in the previews folder; the card's PLAY buttons match
+            auto dl = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-preview-test.wav");
+            check (cdd::RefFit::decodeToWav (self, dl), "refcheck: a preview is made a WAV (both computers read it)");
+            cdd::RefFit::fetchPreview = [&] (const juce::String&, const juce::String&) { return dl; };
+            auto fitDl = cdd::RefFit::previewFit (ai.measureMixNowForTests(), "Heavy Band", "Loud One");
+            const juce::File kept (fitDl["preview"].toString());
+            check (kept.existsAsFile() && kept.isAChildOf (cdd::RefFit::previewFolder()) && ! dl.existsAsFile(),
+                   "refcheck: a downloaded preview that fits moves to the previews folder (" + kept.getFullPathName() + ")");
+            kept.deleteFile();
+            cdd::ChangesPanel panel (s);
+            panel.setSize (360, 800);
+            panel.refresh();
+            int enabled = 0, total = 0;
+            std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+            {
+                if (auto* b = dynamic_cast<juce::TextButton*> (&c)) if (b->getButtonText() == "PLAY") { ++total; if (b->isEnabled()) ++enabled; }
+                for (auto* k : c.getChildren()) walk (*k);
+            };
+            walk (panel);
+            check (total == 2 && enabled == 0, "refcheck: each suggestion has PLAY, off without a player (" + juce::String (enabled) + "/" + juce::String (total) + ")");
+            cdd::RefFit::fetchPreview = [&] (const juce::String& artist, const juce::String&) -> juce::File
+            {
+                if (artist == "Ballad Band") return ref;
+                if (artist == "Heavy Band") return self;
+                return {};
+            };
+        }
         bool none = false;
         try { ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "suggestions", juce::Array<juce::var> { song ("Ballad Band", "Quiet One") } } })); }
         catch (const std::exception& e) { none = juce::String (e.what()).contains ("none of these fit"); }
@@ -2484,6 +2518,52 @@ int main (int argc, char** argv)
                 if (auto* ch = t["chain"].getArray())
                     for (auto& fx : *ch) if (fx["type"] == "eq" && (double) fx["settings"].getProperty ("low_db", 0.0) < -0.5) voxCut = true;
         check (! voxCut, "refcheck: the lead vocal isn't cut at 60 Hz to chase the sub");
+        // 4. after the mix, the reference is swapped for one that fits (a suggestion): the old one's warning goes, and REFINE
+        //    (or MIX AGAIN) works toward the new one from where the mix is, walking back what was done for the old one
+        auto gaps = [&] (const juce::File& reference, const char* label)
+        {
+            auto out = td.getChildFile (juce::String ("swap ") + label + ".wav"); out.deleteFile();
+            s.renderMix (out, 24);
+            const auto m = cdd::analysis::measureFile (out), r = cdd::analysis::measureFile (reference);
+            double worst = 0; juce::String line;
+            for (int k = 0; k < 7; ++k) { const double d = m.share[k] - r.share[k]; line << juce::String (d, 1) << " "; worst = juce::jmax (worst, std::abs (d)); }
+            std::printf ("    %s: band gaps to the new reference %s(worst %.1f dB)\n", label, line.toRawUTF8(), worst);
+            return worst;
+        };
+        ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
+        ai.run ("references", cdd::obj ({ { "action", "select" }, { "path", self.getFullPathName() } }));
+        cdd::RefFit::store (s.edit().state, cdd::RefFit::check (ai.run ("session", {}), self));   // what the view does when it's picked
+        check (! s.edit().state.getChildWithName ("CDREFCHECK").isValid(), "refcheck: picking a reference that fits clears the old one's warning (stuck bands too)");
+        const double beforeRefine = gaps (self, "mixed toward the ballad");
+        auto st2 = am.runNow ("refine");
+        const double afterRefine = gaps (self, "after REFINE toward the new one");
+        auto st3 = am.runNow ("mix");
+        const double afterMix = gaps (self, "after MIX AGAIN toward the new one");
+        bool newStuck = false; for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) newStuck = newStuck || c.hasType ("STUCK");
+        // the yardstick: the same stems mixed toward the new reference from the start (these test tones can't match it closely)
+        double fresh = 0;
+        {
+            auto e2 = cdd::makeEngine ("DawTestsRefCheckFresh");
+            cdd::Session s2 (*e2);
+            cdd::DawControl ai2 (s2);
+            cdd::AutoMix am2 (s2, ai2);
+            ai2.onStage = [&am2] (const juce::String& c, const juce::var& a) { return am2.command (c, a); };
+            s2.addStems ({ td.getChildFile ("Kick.wav"), td.getChildFile ("Bass.wav"), td.getChildFile ("Rhythm Gtr.wav"), td.getChildFile ("Lead Vox.wav") });
+            ai2.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
+            ai2.run ("references", cdd::obj ({ { "action", "select" }, { "path", self.getFullPathName() } }));
+            am2.runNow ("mix");
+            auto out = td.getChildFile ("swap fresh.wav"); out.deleteFile();
+            s2.renderMix (out, 24);
+            const auto m = cdd::analysis::measureFile (out), r = cdd::analysis::measureFile (self);
+            juce::String line;
+            for (int k = 0; k < 7; ++k) { const double d = m.share[k] - r.share[k]; line << juce::String (d, 1) << " "; fresh = juce::jmax (fresh, std::abs (d)); }
+            std::printf ("    mixed toward the new one from the start: band gaps %s(worst %.1f dB)\n", line.toRawUTF8(), fresh);
+        }
+        check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix <= afterRefine + 0.5,
+               "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
+               + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
+        check (afterMix < fresh + 2.0, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
+               + juce::String (afterMix, 1) + " vs " + juce::String (fresh, 1) + " dB)");
     }
 
     if (only.isEmpty() || only == "compressor")
@@ -2981,6 +3061,46 @@ int main (int argc, char** argv)
         ai.run ("undo", {});
         check (std::abs (c->getPosition().getStart().inSeconds() - start0) < 0.001 && cdd::Session::fadeIn (*c) == 0.0, "undo puts the clip and its fades back");
     }
+    if (only.isEmpty() || only == "sectionlevels")
+    {   // a section's level move: up inside the section, exactly back to where it was after it (master effects with latency too)
+        auto enginePtr = cdd::makeEngine ("DawTestsSectionLevels");
+        cdd::Session s (*enginePtr);
+        cdd::DawControl ai (s);
+        auto fd = dir.getChildFile ("sectionlevels"); fd.createDirectory();
+        const double sr = 44100.0;
+        auto f = fd.getChildFile ("Vox.wav"); f.deleteFile();
+        {
+            juce::AudioBuffer<float> b (1, (int) (12 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) (0.2 * std::sin (2 * juce::MathConstants<double>::pi * 330 * i / sr)));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ f });
+        for (auto* k : { "dominatrix", "clipper", "limiter" }) ai.run ("add-effect", cdd::obj ({ { "track", "master" }, { "type", k } }));
+        auto plain = fd.getChildFile ("plain.wav"); s.renderMix (plain, 32);
+        ai.run ("sections", cdd::obj ({ { "action", "add" }, { "name", "Chorus" }, { "start", 5.0 }, { "end", 6.0 }, { "gain_db", 6.0 } }));
+        auto raised = fd.getChildFile ("raised.wav"); s.renderMix (raised, 32);
+        auto a = readWav (plain), b = readWav (raised);
+        auto lvl = [] (const auto& w, double x, double y) { double sum = 0; int n = 0; for (int i = (int) (x * w.sr); i < (int) (y * w.sr) && i < w.buf.getNumSamples(); ++i) { sum += w.buf.getSample (0, i) * w.buf.getSample (0, i); ++n; } return 10 * std::log10 (sum / juce::jmax (1, n) + 1e-20); };
+        const double before = lvl (b, 4.0, 4.9) - lvl (a, 4.0, 4.9), during = lvl (b, 5.2, 5.8) - lvl (a, 5.2, 5.8),
+                     justAfter = lvl (b, 6.1, 6.5) - lvl (a, 6.1, 6.5), later = lvl (b, 7.0, 10.0) - lvl (a, 7.0, 10.0);
+        std::printf ("    section +6 dB (5-6 s): before %.2f dB, during %.2f dB, just after %.2f dB, later %.2f dB\n", before, during, justAfter, later);
+        // where the raise actually starts and stops (10 ms steps)
+        double on = -1, off = -1;
+        for (double t = 4.8; t < 6.3; t += 0.001) { const double d = lvl (b, t, t + 0.003) - lvl (a, t, t + 0.003); if (on < 0 && d > 3) on = t; if (on > 0 && off < 0 && t > 5.5 && d < 3) off = t; }
+        std::printf ("    the raise is heard from %.3f s to %.3f s\n", on, off);
+        std::printf ("    after the section, every 0.5 s:");
+        for (double t = 6.0; t < 11.5; t += 0.5) std::printf (" %.2f", lvl (b, t, t + 0.5) - lvl (a, t, t + 0.5));
+        std::printf ("\n");
+        for (auto* fx : s.masterChain()) std::printf ("    master: %s\n", fx->getName().toRawUTF8());
+        double highestAfter = -99;
+        for (double t = 6.0; t < 11.5; t += 0.5) highestAfter = juce::jmax (highestAfter, lvl (b, t, t + 0.5) - lvl (a, t, t + 0.5));
+        check (std::abs (before) < 0.1 && during > 4.0 && highestAfter < 0.05 && std::abs (justAfter) < 0.5 && std::abs (later) < 0.15,
+               "a section's level move is heard only in the section; after it nothing is louder (the glue lets go over a few seconds)");
+        check (std::abs (on - 5.0) < 0.02 && std::abs (off - 6.0) < 0.02, "and on time, even with master effects that delay the sound");
+    }
     if (only.isEmpty() || only == "tonecap")
     {   // the tone pass never turns one track harsh: a band far short of the reference is boosted at most +6 dB on any one
         // track, the next tracks take the rest, and a band at its limit isn't "changed" again to the same value
@@ -3144,6 +3264,15 @@ int main (int argc, char** argv)
         check (L - juce::jmax (b1, juce::jmax (b2, b3)) > 5.0, "the lead vocal sits on top: each backing vocal well under it (" + juce::String (L - juce::jmax (b1, juce::jmax (b2, b3)), 1) + " dB)");
         check (L - all > 2.5, "and the backing vocals all together still under the lead (" + juce::String (L - all, 1) + " dB)");
         check (L - D > 6.0, "the lead's double tucked under it (" + juce::String (L - D, 1) + " dB)");
+        // after your turn, Lazy Mode's START REFINE carries on through MASTER and keeps your change (no step back to MIX)
+        auto& bvTrack = byName ("Backing Vox 2");
+        const double mine = cdd::Session::volumeDb (bvTrack) - 2.5;
+        cdd::Session::setVolumeDb (bvTrack, mine);
+        auto st2 = am.runNow ("refine");
+        bool refinedSaid = false; for (auto& l : am.report()) refinedSaid = refinedSaid || l.contains ("your changes kept");
+        check (st2["stage"] == "mastered" && juce::File (st2["master_file"].toString()).existsAsFile() && refinedSaid,
+               "Lazy Mode: START REFINE after your turn runs REFINE and then MASTER, no stop (" + st2["stage"].toString() + ")");
+        check (std::abs (cdd::Session::volumeDb (bvTrack) - mine) < 0.05, "and your fader move is kept (" + juce::String (cdd::Session::volumeDb (bvTrack) - mine, 2) + " dB)");
     }
 
     if (only.isEmpty() || only == "pitch")

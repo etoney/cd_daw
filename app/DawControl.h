@@ -58,6 +58,9 @@ public:
             if (const auto what = busyWith(); what.isNotEmpty() && commands().contains (command) && ! allowedWhileBusy (command, args))
                 throw CommandError ("Crucible is working (" + what.toStdString() + "): '" + command.toStdString()
                                     + "' has to wait until it's done. mix-status shows where it is; the user can press STOP");
+        if (command == "mix" || command == "refine" || command == "master" || command == "mix-status" || command == "export")
+            return run (command, args);   // Crucible's own stages: their changes are Crucible's
+        Session::ClaudeAtWork claude (session);
         return run (command, args);
     }
 
@@ -415,7 +418,7 @@ public:
     /** Gain staging: each stem's input trim set so it reaches its chain at `target_db` (RMS of the parts that play,
         default -18 dBFS) with peaks no higher than `peak_ceiling_db` (default -6). With keep_balance (default) each
         fader moves the other way, so what you hear stays balanced while the effects see even levels.
-        Each trim is its own change in CLAUDE'S CHANGES, with its reason. */
+        Each trim is its own change in CHANGES, with its reason. */
     juce::var gainStage (const juce::var& a)
     {
         const double target = (double) a.getProperty ("target_db", -18.0), ceiling = (double) a.getProperty ("peak_ceiling_db", -6.0);
@@ -609,6 +612,7 @@ public:
         for (auto& c : session.changes)
             out.add (obj ({ { "id", c.id }, { "what", c.what }, { "reason", c.reason },
                             { "status", c.status == Change::pending ? "pending" : c.status == Change::kept ? "kept" : "rejected" },
+                            { "by_claude", c.byClaude },
                             { "can_reject", ! c.inverse.isVoid() } }));
         return obj ({ { "changes", out }, { "pending", session.pendingChanges() } });
     }
@@ -806,7 +810,7 @@ private:
         juce::Array<juce::var> refs;
         for (auto& f : session.references()) refs.add (f.getFullPathName());
         auto out = obj ({ { "references", refs }, { "active", session.activeReference().getFullPathName() } });
-        // a reference that's added, picked or asked about: how well it fits the song, shown in CLAUDE'S CHANGES
+        // a reference that's added, picked or asked about: how well it fits the song, shown in CHANGES
         if ((action == "add" || action == "select" || action == "check") && session.activeReference().existsAsFile())
         {
             auto fit = RefFit::check (run ("session", {}), session.activeReference());
@@ -1445,7 +1449,7 @@ private:
     }
     //==============================================================================
     // Claude's review of the mix: everything to judge it by in one answer (the context), and its findings (post),
-    // shown in CLAUDE'S CHANGES. REVIEW in Crucible leaves a request Claude sees in the session.
+    // shown in CHANGES. REVIEW in Crucible leaves a request Claude sees in the session.
     static juce::var measureVar (const Measure& m)
     {
         auto* bands = new juce::DynamicObject();
@@ -1467,7 +1471,7 @@ private:
     /** How a review writes its changes (API Mode). */
     static juce::String reviewEditGuide()
     {
-        return "Each change is {command, ..., reason}. reason: one short line the user reads in CLAUDE'S CHANGES.\n"
+        return "Each change is {command, ..., reason}. reason: one short line the user reads in CHANGES.\n"
                "- set-track {track, volume_db | change_db, pan (-1 left..1 right), mute, solo}\n"
                "- add-effect {track, type, position (1 = first; default last), settings {name: value}, mix (0-1), on}\n"
                "- set-effect {track, effect, settings {name: value}, mix, on}\n"
@@ -1524,6 +1528,7 @@ private:
                 }
                 if (! ok.isEmpty())
                 {
+                    Session::ClaudeAtWork claude (session);
                     try { run ("batch", obj ({ { "steps", ok }, { "reason", "From Claude's review" } })); made = ok; }
                     catch (const std::exception&)
                     {   // one change Crucible can't make (a track name that isn't there, a setting out of range): the rest, one by one
@@ -1541,7 +1546,7 @@ private:
                 auto sum = a.getProperty ("summary", "").toString();
                 if (! made.isEmpty())
                     sum << (sum.isEmpty() ? "" : " ") << "Claude made " << made.size() << (made.size() == 1 ? " change" : " changes")
-                        << " from this review (in CLAUDE'S CHANGES, each with its reason)"
+                        << " from this review (in CHANGES, each with its reason)"
                         << (skipped.isEmpty() ? juce::String (".") : "; " + juce::String (skipped.size()) + " couldn't be made.");
                 else if (! skipped.isEmpty())
                     sum << (sum.isEmpty() ? "" : " ") << "None of its " << skipped.size() << " changes could be made.";
@@ -1634,7 +1639,7 @@ private:
 
     //==============================================================================
     // Reference suggestions: the user presses SUGGEST in the REFERENCE lane; Claude reads the song's profile (context),
-    // picks real songs in the stems' own genre and posts them, shown in CLAUDE'S CHANGES. No links: the user adds the file.
+    // picks real songs in the stems' own genre and posts them, shown in CHANGES. No links: the user adds the file.
     juce::var suggestCmd (const juce::var& a)
     {
         const auto action = a.getProperty ("action", "context").toString();
@@ -1672,6 +1677,7 @@ private:
                     juce::ValueTree song ("SONG");
                     for (auto* k : { "artist", "title", "album", "year", "why" }) song.setProperty (k, x.getProperty (k, "").toString(), nullptr);
                     song.setProperty ("checked", fit["note"].toString(), nullptr);
+                    if (fit["preview"].toString().isNotEmpty()) song.setProperty ("preview", fit["preview"].toString(), nullptr);   // for PLAY
                     sg.appendChild (song, nullptr);
                 }
             if (offered == 0) throw CommandError ("post suggestions [{artist, title, album, year, why}] and the genre");
@@ -1685,6 +1691,16 @@ private:
                 }
                 throw CommandError ("none of these fit the song when measured on their 30-second previews: " + why.joinIntoString (", ").toStdString()
                                     + ". Suggest others whose band and energy match the stems (see lineup and sound_now), and post again.");
+            }
+            {   // previews of songs no longer listed go
+                juce::StringArray keep;
+                for (auto song : sg) if (song["preview"].toString().isNotEmpty()) keep.add (song["preview"].toString());
+                for (auto song : state.getChildWithName ("CDSUGGEST"))
+                {
+                    const auto p = song["preview"].toString();
+                    if (p.isNotEmpty() && ! keep.contains (p) && juce::File (p).isAChildOf (RefFit::previewFolder())) juce::File (p).deleteFile();
+                }
+                RefFit::tidyPreviews (keep);
             }
             state.removeChild (state.getChildWithName ("CDSUGGEST"), nullptr);
             state.appendChild (sg, nullptr);
@@ -1736,6 +1752,9 @@ private:
         return result;
     }
     Measure suggestSong;   // the song as it sounded when suggestions were asked for
+public:
+    Measure measureMixNowForTests() { return measureMixNow(); }
+private:
     Measure measureMixNow()
     {
         if (session.tracks().isEmpty()) return {};

@@ -97,7 +97,7 @@ public:
         return start (cmd);
     }
 
-    /** Lazy Mode: START MIX goes on through MASTER by itself (the session remembers it). */
+    /** Lazy Mode: START MIX, or START REFINE after your turn, goes on through MASTER by itself (the session remembers it). */
     bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
     /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). Off unless
         asked for: MIX then adds no Pitch anywhere. */
@@ -2130,7 +2130,7 @@ private:
                                  + " dBFS, ready for your changes and then MASTER.");
                 else
                     summary.add ("Done in " + juce::String (pass) + " pass" + (pass == 1 ? "" : "es") + ": left alone because they weren't getting closer: "
-                                 + leftAlone.joinIntoString (", ") + " (the reference may not fit this song: see CLAUDE'S CHANGES)"
+                                 + leftAlone.joinIntoString (", ") + " (the reference may not fit this song: see CHANGES)"
                                  + (band.isNotEmpty() ? juce::String ("; the other bands are within ") + juce::String (std::abs (worst), 1) + " dB" : juce::String())
                                  + ". The true peak is " + juce::String (m.truePeakDb, 1) + " dBFS.");
             }
@@ -2145,12 +2145,14 @@ private:
         }
         saveSnapshot();
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
-        if (runKind == "mix" && lazyMode() && ! stopping)
-        {   // Lazy Mode: no stop for the user; straight on to MASTER
-            summary.add ("Lazy Mode: straight on to MASTER, no stop for your changes.");
+        if ((runKind == "mix" || runKind == "refine") && lazyMode() && ! stopping)
+        {   // Lazy Mode: no stop for the user; straight on to MASTER (after REFINE: your changes kept, as REFINE keeps them)
+            const bool fromRefine = runKind == "refine";
+            summary.add (fromRefine ? "Lazy Mode: straight on to MASTER, your changes kept."
+                                    : "Lazy Mode: straight on to MASTER, no stop for your changes.");
             runKind = "master"; fraction = 0; pass = 0; masterFile = juce::File();
             tasks.push_back ([this] { masterStart(); });
-            say ("Mixed; mastering next (Lazy Mode)");
+            say (fromRefine ? "Refined; mastering next (Lazy Mode)" : "Mixed; mastering next (Lazy Mode)");
             return;
         }
         say (runKind == "refine" ? "Refined around your changes" : "Mixed: your turn");

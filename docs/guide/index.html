@@ -207,7 +207,7 @@
     <li><span>5</span><b>The steps.</b> MIX, YOUR TURN, REFINE and MASTER, then START, LAZY, what Crucible is doing, and SAVE.</li>
     <li><span>6</span><b>Tracks and buses.</b> Each stem with its level, pan, mute, solo and type. BUS groups them by instrument; MASTER BUS shows the master's chain; ADD STEMS.</li>
     <li><span>7</span><b>The ruler.</b> Time, the loop strip along the top, and the song sections along the bottom.</li>
-    <li><span>8</span><b>The side panel.</b> CHAIN (the picked track's, bus's or master's effects) and CLAUDE'S CHANGES, with the spectrum pinned underneath.</li>
+    <li><span>8</span><b>The side panel.</b> CHAIN (the picked track's, bus's or master's effects) and CHANGES (every change MIX, REFINE and MASTER made, each with its reason; the ones Claude made, from a review or working in Crucible, are marked <i>BY CLAUDE</i> in amber), with the spectrum pinned underneath.</li>
     <li><span>9</span><b>The REFERENCE lane.</b> The reference songs, SUGGEST, add and remove.</li>
     <li><span>10</span><b>The bottom strip.</b> Loudness (3 s and so far), true peak (the mix ends at −6 dBFS), stereo correlation, the build number, the output level and the zoom.</li>
   </ul>
@@ -239,8 +239,8 @@
   <ul>
     <li><b>Add it</b> by dropping the file on the REFERENCE lane (it lights up and says <i>Drop to add as a reference</i>), or with <span class="pill">+</span>. Use a lossless copy if you can (see below); an MP3 or AAC is accepted. You can keep several and switch between them in the lane's list; <span class="pill">X</span> removes one.</li>
     <li><b>Hold REF</b> (or <kbd>R</kbd>) to hear it in place of your mix, from the same spot and matched in loudness, so you compare the sound, not the volume.</li>
-    <li><b>SUGGEST</b> asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with the same kind of band and energy, then a similar sound and tempo, each with why it fits. Before they're listed, Crucible measures each one on its free 30-second preview from Apple against your song and leaves out any that don't fit, so you don't buy a song only to find it's a poor reference. Each says <i>Checked on a 30-second preview</i>, or that no preview could be found. They appear in CLAUDE'S CHANGES. Crucible can't download songs: drop your own copy of the one you like on the lane.</li>
-    <li><b>The reference check.</b> When you add or pick a reference, Crucible measures it against your stems: the low end, the top end and how much the loudness moves. If it's far off (a piano ballad for a full-band song, say), an amber <i>REFERENCE CHECK</i> card at the top of CLAUDE'S CHANGES says what's off, before MIX starts. MIX also stops moving a band that isn't getting closer pass after pass and adds it to that card, rather than cutting or boosting more and more tracks to chase it.</li>
+    <li><b>SUGGEST</b> asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with the same kind of band and energy, then a similar sound and tempo, each with why it fits. Before they're listed, Crucible measures each one on its free 30-second preview from Apple against your song and leaves out any that don't fit, so you don't buy a song only to find it's a poor reference. Each says <i>Checked on a 30-second preview</i>, or that no preview could be found. They appear in CHANGES, each with <b>PLAY</b> to hear the preview it was checked on (your song stops while it plays; press again, or play your song, to stop it). Crucible can't download whole songs: drop your own copy of the one you like on the lane.</li>
+    <li><b>The reference check.</b> When you add or pick a reference, Crucible measures it against your stems: the low end, the top end and how much the loudness moves. If it's far off (a piano ballad for a full-band song, say), an amber <i>REFERENCE CHECK</i> card at the top of CHANGES says what's off, before MIX starts. MIX also stops moving a band that isn't getting closer pass after pass and adds it to that card, rather than cutting or boosting more and more tracks to chase it.</li>
   </ul>
   <div class="tip"><b>USE A LOSSLESS REFERENCE.</b> We strongly recommend a WAV, AIFF, FLAC or ALAC copy of the reference (a CD rip, a download from Bandcamp or Qobuz, or a lossless purchase), not an MP3, AAC or a recording from a streaming service. Crucible measures the reference closely and mixes and masters toward those numbers, so whatever the file has lost is copied into your song:
     <ul>
@@ -250,7 +250,7 @@
       <li><b>Detail is smeared.</b> Quiet details, transients and reverb tails are what lossy coding throws away first, so the reference's tone and density read differently from the real master.</li>
     </ul>
     The same reasoning is why stems must be lossless. If an MP3 is all you have, pick one at 320 kbps; Crucible will still work, but treat its tone and width matches as a rough guide.</div>
-  <figure><img src="img/suggestions.jpg" style="max-width:420px" alt="Reference suggestions in Claude's Changes"><figcaption>Reference suggestions, each with what matches.</figcaption></figure>
+  <figure><img src="img/suggestions.jpg" style="max-width:420px" alt="Reference suggestions in CHANGES"><figcaption>Reference suggestions, each with what matches.</figcaption></figure>
 </section>
 
 <section id="sections">
@@ -290,7 +290,7 @@
   <h3>Clean-up and sync</h3>
   <ul>
     <li><b>Clean-up</b> finds the stretches where a tom, vocal or bass track has nothing of its own, only bleed, hum or headphone spill, and silences them with short fades. Breaths are lowered, not cut, and a soft held note is kept to the end of its fade, even when it sits well under the loud singing. Overheads, room mics and cymbals keep their bleed (it's their job), and guitars have Dead Air. It's a Clean-up effect first in the track's chain: the silenced parts show darker on the clip, and you can switch it off or remove it like any effect. Nothing is deleted.</li>
-    <li><b>Sync</b> checks each bass, guitar, keys and percussion stem against the kick and snare. A whole stem that came out a little late or early (up to 50 ms, the same all through the song) is moved back in time; a player's feel is left alone. Each move is in CLAUDE'S CHANGES.</li>
+    <li><b>Sync</b> checks each bass, guitar, keys and percussion stem against the kick and snare. A whole stem that came out a little late or early (up to 50 ms, the same all through the song) is moved back in time; a player's feel is left alone. Each move is in CHANGES.</li>
   </ul>
   <h3>The buses MIX builds</h3>
   <ul>
@@ -303,7 +303,8 @@
   <p>While Crucible works, the working window shows what it's doing. <span class="pill">STOP</span> stops at once: what's done stays (undo takes it back). Stopped during MIX's passes, the mix counts as mixed: make your changes, then REFINE carries on. While it works, the session is locked: the keys, Save, Undo, New and Open wait until it's done, and so does anything Claude tries to change.</p>
   <figure><img src="img/working.jpg" style="max-width:420px" alt="The working window while mixing, with a STOP button"><figcaption>The working window.</figcaption></figure>
   <h3>Lazy Mode</h3>
-  <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes. The session remembers it.</p>
+  <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes. After your turn, START REFINE reads <b>START REFINE + MASTER</b>: it refines around your changes, keeps them, and goes straight on to MASTER without going back to MIX. The session remembers it.</p>
+  <p><b>Changing the reference after a mix:</b> the new one is checked when you pick it, and the old one's warning goes. Nothing reruns by itself. MIX AGAIN fits the whole mix to the new reference (best if you haven't made changes of your own yet); REFINE keeps your changes and moves toward it, but only part of the way if the two references are very different.</p>
   <h3>The report</h3>
   <p>Mix › <b>Report</b> shows what Crucible did and why, step by step: what it found, what it changed, how close it got to the reference.</p>
 </section>
@@ -341,7 +342,7 @@
     <tr><td><b>Gate</b> (Dead Air)</td><td>Crucible's gate, for any track (MIX puts it on the guitars). Untouched while the track plays; shuts the hum, hiss and buzz between notes; clamps fast on palm mutes and lets ringing notes fade. It reads the whole take first and learns the noise from its quietest stretch. RELEASE: natural to tight. HEAR REMOVED plays only what it takes out.</td></tr>
     <tr><td>Noise Removal</td><td>Hiss and hum removal.</td></tr>
     <tr><td><b>Clean-up</b></td><td>Silences the stretches of bleed and noise between parts (short fades), lowers breaths. BREATHS: how far breaths go down. FADE IN and FADE OUT. MIX puts it on toms, vocals and bass.</td></tr>
-    <tr><td><b>Pitch</b></td><td>Pitch correction for a vocal. It reads the whole take first, finds the sung note at every moment and pulls each note toward the nearest note of the key. STYLE: Natural moves only the notes you hold, each as a whole, so vibrato, slides and scoops stay, and a note far from the key goes to its own nearest note; Hard snaps every moment to the note (the robotic effect). SPEED: how fast it moves between corrections. AMOUNT: how much of the gap it closes. TOLERANCE: notes this close are left alone. KEY and SCALE: the song's (the KEY box) unless you pick another; All corrects to any note. The voice keeps its character. The card shows the sung line (grey) and the corrected one (red) over the notes of the key, around the playhead, and its line says how many notes it moved. START MIX first asks whether you want pitch correction. If you say yes, MIX adds it, set to Natural, to a lead or backing vocal only where held notes are clearly off (30 cents or more), and CLAUDE'S CHANGES says where ("2 flat notes in Chorus 1"). Listen to the result closely for artifacts; if you hear any, you may want to tune the vocals in a more advanced tool before mixing in Crucible. If you say no, MIX adds no Pitch anywhere. Take it out and REFINE leaves it out.</td></tr>
+    <tr><td><b>Pitch</b></td><td>Pitch correction for a vocal. It reads the whole take first, finds the sung note at every moment and pulls each note toward the nearest note of the key. STYLE: Natural moves only the notes you hold, each as a whole, so vibrato, slides and scoops stay, and a note far from the key goes to its own nearest note; Hard snaps every moment to the note (the robotic effect). SPEED: how fast it moves between corrections. AMOUNT: how much of the gap it closes. TOLERANCE: notes this close are left alone. KEY and SCALE: the song's (the KEY box) unless you pick another; All corrects to any note. The voice keeps its character. The card shows the sung line (grey) and the corrected one (red) over the notes of the key, around the playhead, and its line says how many notes it moved. START MIX first asks whether you want pitch correction. If you say yes, MIX adds it, set to Natural, to a lead or backing vocal only where held notes are clearly off (30 cents or more), and CHANGES says where ("2 flat notes in Chorus 1"). Listen to the result closely for artifacts; if you hear any, you may want to tune the vocals in a more advanced tool before mixing in Crucible. If you say no, MIX adds no Pitch anywhere. Take it out and REFINE leaves it out.</td></tr>
     <tr><td>De-esser, Resonance Suppressor</td><td>Tames harsh S sounds; tames ringing frequencies.</td></tr>
     <tr><td>Transient Shaper</td><td>More or less attack (snap) and sustain.</td></tr>
     <tr><td>Ducker</td><td>Dips the bass on each kick hit (keyed to the kick track).</td></tr>
@@ -361,28 +362,28 @@
   <h2>Claude: changes, reviews, suggestions</h2>
   <p>Claude works with Crucible through Crucible's own Overlord, installed with it. In the Claude desktop app, with Overlord connected, the CLAUDE light in the header is lit and Claude can see the session, listen through Crucible, and press the same buttons you do.</p>
   <ul>
-    <li><b>CLAUDE'S CHANGES</b> lists every change Claude (or MIX) made, newest first, each with its reason. There's nothing to approve: change anything you like on the tracks afterwards. The count on the tab stays after a run.</li>
-    <li><b>Reviews.</b> When MASTER finishes, Claude is asked to review the master against the reference. Mix › <b>Ask Claude for a Review</b> asks for one any time. The review appears at the top of CLAUDE'S CHANGES: a summary, then what's good, what's an issue and what to try.</li>
+    <li><b>CHANGES</b> lists every change Claude (or MIX) made, newest first, each with its reason. There's nothing to approve: change anything you like on the tracks afterwards. The count on the tab stays after a run.</li>
+    <li><b>Reviews.</b> When MASTER finishes, Claude is asked to review the master against the reference. Mix › <b>Ask Claude for a Review</b> asks for one any time. The review appears at the top of CHANGES: a summary, then what's good, what's an issue and what to try.</li>
     <li><b>Without API Mode</b>, the request is copied for you: paste it into Claude (for example <i>"In Crucible, review the master."</i>).</li>
   </ul>
-  <figure><img src="img/review.jpg" style="max-width:420px" alt="Claude's review at the top of Claude's Changes"><figcaption>A review in CLAUDE'S CHANGES.</figcaption></figure>
+  <figure><img src="img/review.jpg" style="max-width:420px" alt="Claude's review at the top of CHANGES"><figcaption>A review in CHANGES.</figcaption></figure>
 </section>
 
 <section id="api">
   <h2>API Mode</h2>
   <p>With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, the reviews you ask for and SUGGEST answer right inside Crucible, no pasting. While Claude works, the CLAUDE light says <i>CLAUDE IS WORKING</i>.</p>
-  <p><b>Reviews make their own changes.</b> In API Mode, Claude doesn't just list what to change: it makes the changes itself, small and safe ones on the tracks, their effects and the buses, never the master bus. Each shows in CLAUDE'S CHANGES with its reason, and Undo takes them back. Your section directions, notes and your own changes are left as they are.</p>
+  <p><b>Reviews make their own changes.</b> In API Mode, Claude doesn't just list what to change: it makes the changes itself, small and safe ones on the tracks, their effects and the buses, never the master bus. Each shows in CHANGES with its reason, and Undo takes them back. Your section directions, notes and your own changes are left as they are.</p>
   <ul>
     <li><b>After MASTER</b>, the review rounds run by themselves: Claude reviews the master and makes its changes, Crucible runs REFINE (keeping them) and MASTER again, and Claude reviews the new master. This repeats until Claude finds nothing worth changing, at most 3 reviews (the third only reports). The master's folder opens when the rounds are done. STOP ends the rounds.</li>
     <li><b>A review after MIX</b> makes its changes; REFINE keeps them when you press it.</li>
     <li><b>A review before MIX</b> fixes the setup (track types, mutes, levels); then press MIX.</li>
   </ul>
   <ol class="steps">
-    <li>Mix › Claude › <b>API Key and Model…</b></li>
+    <li>File › Claude › <b>API Key and Model…</b></li>
     <li>Paste your API key and pick the model: Claude Opus 5.5 (best, the default), Sonnet 5.5, or Haiku 5.5 (quickest).</li>
     <li>Save. Crucible switches to API Mode.</li>
   </ol>
-  <p><b>Switching back and forth:</b> Mix › Claude › <b>Desktop Mode (the Claude App)</b> or <b>API Mode (Your API Key)</b>. The key stays saved either way, so you can go back to API Mode any time without typing it again. The menu shows which mode is on. To remove the key, clear it in API Key and Model.</p>
+  <p><b>Switching back and forth:</b> File › Claude › <b>Desktop Mode (the Claude App)</b> or <b>API Mode (Your API Key)</b>. The key stays saved either way, so you can go back to API Mode any time without typing it again. The menu shows which mode is on. To remove the key, clear it in API Key and Model.</p>
   <div class="warn">Use is billed to your API account by Anthropic, separately from a Claude subscription. The key is kept in Crucible's settings on this computer.</div>
 </section>
 
@@ -428,11 +429,11 @@
   <p>On the Mac, Crucible's menus are in the menu bar at the top of the screen; on Windows, along the top of the window.</p>
   <div class="tbl"><table>
     <tr><th style="width:18%">MENU</th><th>WHAT'S IN IT</th></tr>
-    <tr><td>File</td><td>New Project, Open, Projects, Save, Save As, Add Stems, Add a Reference Song, Song Settings (Lead-in and Tail), Export, Show the Exports Folder.</td></tr>
+    <tr><td>File</td><td>New Project, Open, Projects, Save, Save As, Add Stems, Add a Reference Song, Song Settings (Lead-in and Tail), Export, Show the Exports Folder, Claude (Desktop Mode or API Mode, the API key and model), Audio Settings.</td></tr>
     <tr><td>Edit</td><td>Undo, Redo, Drop a Section Marker, Remove the Picked Marker.</td></tr>
-    <tr><td>Transport</td><td>Play/Stop, Back to the Start, Loop, Snap to Beats, Audio Settings.</td></tr>
-    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions, Claude (Desktop Mode or API Mode, the API key and model).</td></tr>
-    <tr><td>View</td><td>Buses, Chain, Claude's Changes, Mastering Page, Zoom In, Zoom Out.</td></tr>
+    <tr><td>Transport</td><td>Play/Stop, Back to the Start, Loop, Snap to Beats.</td></tr>
+    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions.</td></tr>
+    <tr><td>View</td><td>Buses, Chain, Changes, Mastering Page, Zoom In, Zoom Out.</td></tr>
     <tr><td>Help</td><td>Keyboard Shortcuts, Report a Bug, Crucible on castledangermusic.com, About Crucible.</td></tr>
   </table></div>
 </section>
@@ -447,7 +448,7 @@
     <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
     <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
     <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>
-    <tr><td>No sound</td><td>Transport › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>
+    <tr><td>No sound</td><td>File › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>
   </table></div>
   <p>Found a bug? Help › <b>Report a Bug</b> opens the bug tracker on castledangermusic.com.</p>
 </section>
