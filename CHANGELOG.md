@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release (1.0.0)
+## 0.1.0 build 75 - 2026-12-19
 - The Castle Danger Compressor: five modes (Digital, Opto, FET, VCA, Vari-Mu), with knee, side-chain high-pass, colour and auto make-up. MIX picks the mode by track type. Older sessions sound as they did until a new MIX.
 - The Multiband Compressor runs each band through the new compressor, in any of its modes, with knee and colour. Older sessions sound the same (Digital).
 - Castle Danger Saturation: Tape, Tube, Transistor and Console, at four times the sample rate so hard drive stays clean, with auto gain and a picture of its curve. MIX adds a little, blended in, on bass, snare, lead vocal, keys and piano. Older sessions keep their old saturation sound.
