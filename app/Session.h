@@ -1023,7 +1023,10 @@ public:
     {
         const EffectType* type = nullptr;
         auto k = kind.equalsIgnoreCase ("rider") || kind.equalsIgnoreCase ("level rider") || kind.equalsIgnoreCase ("flatliner") ? juce::String ("leveler") : kind;   // its old name, or the plugin's
-        if (k.equalsIgnoreCase ("dead air") || k.equalsIgnoreCase ("dead-air") || k.equalsIgnoreCase ("buzzkill")) k = "deadair";
+        if (k.equalsIgnoreCase ("dead air") || k.equalsIgnoreCase ("dead-air") || k.equalsIgnoreCase ("buzzkill") || k.equalsIgnoreCase ("Dead Air (gate)")) k = "deadair";
+        if (k.equalsIgnoreCase ("Flatliner (leveler)")) k = "leveler";   // the names before "what it does (its name)"
+        if (k.equalsIgnoreCase ("cutthroat") || k.equalsIgnoreCase ("Cutthroat (clipper)")) k = "clipper";
+        if (k.equalsIgnoreCase ("Dominatrix (glue)")) k = "dominatrix";
         for (auto& et : effectTypes()) if (k.equalsIgnoreCase (et.kind) || k.equalsIgnoreCase (et.display)) type = &et;
         if (type == nullptr) return nullptr;
         auto existing = chainIn (list);
@@ -1034,6 +1037,7 @@ public:
         auto plugin = edit.getPluginCache().createNewPlugin (type->xml, {});
         if (plugin == nullptr) return nullptr;
         list.insertPlugin (plugin, index, nullptr);
+        if (auto* sa = dynamic_cast<SaturationEffect*> (plugin.get())) sa->startNew();   // a new one: Tape, 6 dB, as loud as it went in
         return dynamic_cast<CDEffect*> (plugin.get());
     }
     static void removeEffect (CDEffect& fx) { fx.deleteFromParent(); }

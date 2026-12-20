@@ -188,6 +188,7 @@ private:
             { "Lead Vocal", { { "eq", obj ({ { "highpass_hz", 90 } }), 1.0 },
                               { "leveler", obj ({ { "sections", 1 }, { "range_db", 6 }, { "speed", 0.5 }, { "gate_db", -50 } }), 1.0 },
                               { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -22 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 }, { "sc_hpf_hz", 100 }, { "colour", 0.4 } }), 1.0 },
+                        { "saturation", obj ({ { "mode", 0 }, { "drive_db", 3 }, { "tone_hz", 16000 }, { "auto_gain", 1 }, { "output_db", 0 } }), 0.25 },
                               { "de-esser", obj ({ { "freq_hz", 5500 }, { "amount_db", 6 }, { "threshold_db", -10 } }), 1.0 },
                               { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 800 }, { "high_hz", 6000 } }), 1.0 } } },   // its reverb and echo: the Lead Vocals bus
             { "Backing Vocal", { { "eq", obj ({ { "highpass_hz", 120 } }), 1.0 },
@@ -210,7 +211,8 @@ private:
                                    { "resonance", obj ({ { "depth_db", 3 }, { "low_hz", 200 }, { "high_hz", 6000 } }), 1.0 } } },
             { "Bass", { { "eq", obj ({ { "highpass_hz", 35 } }), 1.0 },
                         { "multiband", obj ({ { "mode", 0 }, { "low_hz", 120 }, { "high_hz", 2500 }, { "low_threshold_db", -22 }, { "low_ratio", 3 } }), 1.0 },
-                        { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -21 }, { "ratio", 4 }, { "attack_ms", 20 }, { "release_ms", 150 }, { "sc_hpf_hz", 20 }, { "colour", 0.4 } }), 1.0 } } },
+                        { "compressor", obj ({ { "mode", 1 }, { "threshold_db", -21 }, { "ratio", 4 }, { "attack_ms", 20 }, { "release_ms", 150 }, { "sc_hpf_hz", 20 }, { "colour", 0.4 } }), 1.0 },
+                        { "saturation", obj ({ { "mode", 1 }, { "drive_db", 6 }, { "tone_hz", 8000 }, { "auto_gain", 1 }, { "output_db", 0 } }), 0.4 } } },
             { "Kick", { { "eq", obj ({ { "highpass_hz", 30 } }), 1.0 },
                         { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", -2 } }), 1.0 },
                         { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 100 }, { "sc_hpf_hz", 20 }, { "colour", 0.4 } }), 1.0 },
@@ -218,6 +220,7 @@ private:
             { "Snare", { { "eq", obj ({ { "highpass_hz", 80 } }), 1.0 },
                          { "transient", obj ({ { "attack_db", 3 }, { "sustain_db", 0 } }), 1.0 },
                          { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 }, { "sc_hpf_hz", 60 }, { "colour", 0.4 } }), 1.0 },
+                        { "saturation", obj ({ { "mode", 0 }, { "drive_db", 5 }, { "tone_hz", 14000 }, { "auto_gain", 1 }, { "output_db", 0 } }), 0.3 },
                          { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 },
                          { "reverb", obj ({ { "space", 0 }, { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
             { "Toms", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
@@ -235,9 +238,11 @@ private:
             { "Percussion", { { "eq", obj ({ { "highpass_hz", 150 } }), 1.0 },
                               { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -18 }, { "ratio", 3 }, { "attack_ms", 5 }, { "release_ms", 120 }, { "sc_hpf_hz", 120 }, { "colour", 0.3 } }), 1.0 } } },
             { "Keys", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
-                        { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 60 }, { "colour", 0.4 } }), 1.0 } } },
+                        { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 60 }, { "colour", 0.4 } }), 1.0 },
+                        { "saturation", obj ({ { "mode", 0 }, { "drive_db", 4 }, { "tone_hz", 14000 }, { "auto_gain", 1 }, { "output_db", 0 } }), 0.3 } } },
             { "Piano", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
-                         { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 50 }, { "colour", 0.4 } }), 1.0 } } },
+                         { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 50 }, { "colour", 0.4 } }), 1.0 },
+                        { "saturation", obj ({ { "mode", 0 }, { "drive_db", 4 }, { "tone_hz", 14000 }, { "auto_gain", 1 }, { "output_db", 0 } }), 0.3 } } },
             { "Synth", { { "eq", obj ({ { "highpass_hz", 50 } }), 1.0 },
                          { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 50 }, { "colour", 0.4 } }), 1.0 } } },
             { "Strings", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
@@ -940,7 +945,7 @@ private:
         if (mixGlue() == nullptr && ! removedByUser ("master", "dominatrix") && ! removedByUser ("master", "compressor"))
             steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "dominatrix" }, { "position", 2 },
                               { "settings", obj ({ { "discipline", 0.3 }, { "saturation", 0.15 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }) },
-                              { "reason", "Mix glue: Dominatrix on the whole mix, its compressor following the music (punchy parts keep their "
+                              { "reason", "Mix glue (Dominatrix) on the whole mix, its compressor following the music (punchy parts keep their "
                                           "attack), with a touch of tape saturation; it holds the mix together and brings its loudest moments in, "
                                           "so mastering has little left to do" } }));
         // starting chains
@@ -2016,7 +2021,7 @@ private:
                         if (std::abs (glue->stored (glue->indexOf ("discipline")) - disc) >= 0.03)
                             steps.add (obj ({ { "command", "set-effect" }, { "track", "master" }, { "effect", glue->itemID.toString() },
                                               { "settings", obj ({ { "discipline", disc } }) },
-                                              { "reason", "Mix glue: Dominatrix's discipline at " + juce::String (juce::roundToInt (disc * 100)) + "%, "
+                                              { "reason", "Mix glue (Dominatrix): discipline at " + juce::String (juce::roundToInt (disc * 100)) + "%, "
                                                           + "so the whole mix's loud and quiet parts sit a little closer together" } }));
                     }
                 }
@@ -2435,7 +2440,7 @@ private:
         {
             const double disc = std::round ((0.15 + 0.05 * (k - 1)) * 100.0) / 100.0, sat = k == 1 ? 0.1 : k == 2 ? 0.05 : 0.0;
             auto settings = obj ({ { "discipline", disc }, { "saturation", sat }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 }, { "output_db", 0.0 } });
-            const juce::String why = "Stage " + juce::String (k) + " glue: Dominatrix at " + juce::String (juce::roundToInt (disc * 100)) + "% discipline"
+            const juce::String why = "Stage " + juce::String (k) + " glue (Dominatrix) at " + juce::String (juce::roundToInt (disc * 100)) + "% discipline"
                                      + (sat > 0 ? ", " + juce::String (juce::roundToInt (sat * 100)) + "% tape" : juce::String()) + ", working lightly";
             if (auto* d = stageFx (k, "dominatrix")) setMastering (d, settings, why);
             else addToStage (k, "dominatrix", settings, why);

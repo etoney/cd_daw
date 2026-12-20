@@ -94,7 +94,11 @@ public:
                     b->onClick = [this, i, c]
                     {
                         undoStep(); fx->set (i, (float) c);
-                        if (auto* co = dynamic_cast<CompressorEffect*> (fx.get()); co != nullptr && juce::String (fx->getParamDefs()[(size_t) i].id) == "mode") co->modeChosen();
+                        if (juce::String (fx->getParamDefs()[(size_t) i].id) == "mode")
+                        {
+                            if (auto* co = dynamic_cast<CompressorEffect*> (fx.get())) co->modeChosen();
+                            if (auto* sa = dynamic_cast<SaturationEffect*> (fx.get())) sa->modeChosen();
+                        }
                         refresh();
                     };
                     addChildComponent (b);
@@ -312,7 +316,7 @@ private:
     bool isRider() const { return kind() == "leveler"; }
     bool hasPicture() const
     {
-        static const juce::StringArray kinds { "eq", "ms-eq", "pitch", "leveler", "deadair", "delay", "reverb", "chorus", "compressor", "limiter", "clipper", "dominatrix",
+        static const juce::StringArray kinds { "eq", "ms-eq", "pitch", "leveler", "deadair", "delay", "reverb", "chorus", "compressor", "saturation", "limiter", "clipper", "dominatrix",
                                                "de-esser", "multiband", "ducker", "dynamic-eq", "gate", "transient", "resonance", "denoise" };
         return kinds.contains (kind());
     }
@@ -366,6 +370,12 @@ private:
             text (bits.isEmpty() ? juce::String ("flat") : bits.joinIntoString (midDot), neo::textDim);
         }
         else if (k == "pitch") text (((PitchEffect*) fx.get())->summary(), neo::textDim);
+        else if (k == "saturation")
+        {
+            auto* sa = (SaturationEffect*) fx.get();
+            text ((sa->fromBeforeModes() ? juce::String ("CLASSIC") : juce::String (sat::modeName (sa->settings().mode)).toUpperCase()) + midDot
+                  + juce::String (param ("drive_db"), 1) + " dB" + midDot + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
+        }
         else if (k == "leveler")
         {
             const float f = ((RiderEffect*) fx.get())->rideDb();
@@ -414,6 +424,33 @@ private:
             if (rightText.isNotEmpty()) { g.setColour (rc); g.drawText (rightText, plot.withHeight (11).toNearestInt(), juce::Justification::centredRight); }
         };
         auto xOfHz = [&] (double f) { return plot.getX() + (float) (std::log (f / 20.0) / std::log (1000.0)) * plot.getWidth(); };
+        if (k == "saturation")
+        {   // the curve: what a wave going in (across) comes out as (up), at this drive; the straight line is no change
+            auto* sa = (SaturationEffect*) fx.get();
+            const auto st = sa->settings();
+            const bool old = sa->fromBeforeModes();
+            caption (juce::String ("THE CURVE") + midDot + (old ? juce::String ("CLASSIC") : juce::String (sat::modeName (st.mode)).toUpperCase()),
+                     juce::String (st.driveDb, 1) + " dB DRIVE");
+            auto area = plot.withTrimmedTop (14);
+            auto sq = area.withSizeKeepingCentre (juce::jmin (area.getWidth(), area.getHeight() * 2.0f), area.getHeight());
+            g.setColour (juce::Colour (0xff2c2c32));
+            g.drawHorizontalLine ((int) sq.getCentreY(), sq.getX(), sq.getRight()); g.drawVerticalLine ((int) sq.getCentreX(), sq.getY(), sq.getBottom());
+            g.drawLine (sq.getX(), sq.getBottom(), sq.getRight(), sq.getY(), 1.0f);
+            const float drive = juce::Decibels::decibelsToGain (st.driveDb);
+            // shown as loud as it goes in (what AUTO GAIN keeps): the shape, not the level
+            float peak = 1.0e-6f;
+            for (int i = -50; i <= 50; ++i) peak = juce::jmax (peak, std::abs (old ? std::tanh (drive * i / 50.0f) : sat::shape (st.mode, drive * i / 50.0f)));
+            juce::Path c;
+            for (int i = -50; i <= 50; ++i)
+            {
+                const float x = i / 50.0f;
+                const float y = (old ? std::tanh (drive * x) : sat::shape (st.mode, drive * x)) / peak;
+                const juce::Point<float> pt (sq.getCentreX() + x * sq.getWidth() * 0.5f, sq.getCentreY() - y * sq.getHeight() * 0.5f);
+                if (i == -50) c.startNewSubPath (pt); else c.lineTo (pt);
+            }
+            g.setColour (neo::red); g.strokePath (c, juce::PathStrokeType (1.6f));
+            return;
+        }
         if (k == "pitch")
         {   // the sung pitch (grey) and where it ends up (red), over the notes of the key, around the playhead
             auto* pf = (PitchEffect*) fx.get();

@@ -285,7 +285,7 @@ public:
             const auto* rule = cleanup::ruleFor (Session::role (*t));
             if (rule == nullptr)
             {
-                out.add (obj ({ { "track", t->getName() }, { "skipped", "clean-up is for toms, vocals and bass (overheads, room and cymbals keep their bleed; guitars have Dead Air)" } }));
+                out.add (obj ({ { "track", t->getName() }, { "skipped", "clean-up is for toms, vocals and bass (overheads, room and cymbals keep their bleed; guitars have their gate, Dead Air)" } }));
                 continue;
             }
             const double rate = Session::stemRate (*t);
@@ -1255,7 +1255,10 @@ private:
                                         + "'. Settings: " + names.joinIntoString (", ").toStdString());
                 }
                 if (nv.name.toString() == "mode")
+                {
                     if (auto* co = dynamic_cast<CompressorEffect*> (&fx)) co->modeChosen();
+                    if (auto* sa = dynamic_cast<SaturationEffect*> (&fx)) sa->modeChosen();
+                }
                 if (nv.value.isString() && ! nv.value.toString().containsOnly ("0123456789.-"))
                 {   // a choice by its name ("mode": "Opto")
                     const auto choices = juce::StringArray::fromTokens (fx.getParamDefs()[(size_t) i].unit, "|", "");

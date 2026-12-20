@@ -2644,7 +2644,77 @@ int main (int argc, char** argv)
                 mb->deinitialise();
             }
         }
-        // 9. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
+        // 9. saturation: each character its own harmonics; 4x oversampling keeps hard drive clean; auto gain; the old sound kept
+        {
+            auto enginePtr = cdd::makeEngine ("DawTestsSaturation");
+            auto& engine = *enginePtr;
+            cdd::Session s (engine);
+            auto& tr = *s.edit().insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (s.edit()), nullptr);
+            tr.setName ("Bass");
+            auto* sa = dynamic_cast<cdd::SaturationEffect*> (cdd::Session::addEffect (tr, "saturation"));
+            check (sa != nullptr && ! sa->fromBeforeModes() && sa->settings().mode == cdd::sat::tape && sa->settings().autoGain,
+                   "a new saturation starts in Tape, as loud as it went in");
+            if (sa != nullptr)
+            {
+                sa->initialise ({ s.edit().getTransport().getPosition(), sr, 512 });
+                auto runSat = [&] (juce::AudioBuffer<float> b)
+                {
+                    sa->reset();
+                    for (int i = 0; i < b.getNumSamples(); i += 512)
+                    {
+                        juce::AudioBuffer<float> blk (b.getArrayOfWritePointers(), 2, i, juce::jmin (512, b.getNumSamples() - i));
+                        te::PluginRenderContext rc (&blk, juce::AudioChannelSet::stereo(), 0, blk.getNumSamples(), nullptr, 0.0,
+                                                    te::TimeRange (te::TimePosition::fromSeconds (i / sr), te::TimeDuration::fromSeconds (blk.getNumSamples() / sr)), true, false, false, true);
+                        sa->applyToBuffer (rc);
+                    }
+                    return b;
+                };
+                auto spectrumDb = [&] (const juce::AudioBuffer<float>& b, double hz) { double re = 0, im = 0; for (int i = (int) sr; i < (int) (2 * sr); ++i) { const double w = twoPi * hz * i / sr; re += b.getSample (0, i) * std::cos (w); im += b.getSample (0, i) * std::sin (w); }
+                                                                                       return 20 * std::log10 (std::sqrt (re * re + im * im) / (0.5 * sr) + 1e-12); };
+                auto sine = [&] (double hz, double amp) { juce::AudioBuffer<float> b (2, (int) (2 * sr)); for (int i = 0; i < b.getNumSamples(); ++i) { const float v = (float) (amp * std::sin (twoPi * hz * i / sr)); b.setSample (0, i, v); b.setSample (1, i, v); } return b; };
+                cdd::DawControl sc (s);
+                auto setSat = [&] (juce::var settings) { sc.run ("set-effect", cdd::obj ({ { "track", juce::String ("Bass") }, { "effect", sa->itemID.toString() }, { "settings", settings } })); };
+                const char* names[] { "Tape", "Tube", "Transistor", "Console" };
+                double h2[4], h3[4];
+                for (int m = 0; m < 4; ++m)
+                {
+                    setSat (cdd::obj ({ { "mode", names[m] }, { "drive_db", 18 }, { "tone_hz", 20000 } }));
+                    auto out = runSat (sine (200, 0.3));
+                    const double f = spectrumDb (out, 200); h2[m] = spectrumDb (out, 400) - f; h3[m] = spectrumDb (out, 600) - f;
+                    std::printf ("    %-10s 2nd %.0f dB, 3rd %.0f dB\n", names[m], h2[m], h3[m]);
+                }
+                check (h2[cdd::sat::tube] > h3[cdd::sat::tube], "Tube: even harmonics first (warm)");
+                check (h3[cdd::sat::transistor] > h2[cdd::sat::transistor] + 20 && h3[cdd::sat::transistor] > h3[cdd::sat::tape], "Transistor: odd harmonics, firmer than tape");
+                check (h3[cdd::sat::console] < h3[cdd::sat::tape] && h3[cdd::sat::console] < h3[cdd::sat::transistor], "Console: the gentlest");
+                // hard drive on a high note: what folds back below it (aliasing) stays far down thanks to 4x
+                setSat (cdd::obj ({ { "mode", "Transistor" }, { "drive_db", 24 }, { "tone_hz", 20000 } }));
+                auto hot = runSat (sine (5000, 0.5));
+                // 5 kHz's 5th harmonic (25 kHz) would fold back to 19.1 kHz, its 7th (35 kHz) to 9.1 kHz
+                const double fund = spectrumDb (hot, 5000), alias1 = spectrumDb (hot, 9100) - fund, alias2 = spectrumDb (hot, 19100) - fund;
+                std::printf ("    hard drive at 5 kHz: fold-back at 9.1 kHz %.0f dB, at 19.1 kHz %.0f dB under the note\n", alias1, alias2);
+                check (alias1 < -60 && alias2 < -50, "4x oversampling: hard drive doesn't fold harmonics back down as grit");
+                // auto gain: about as loud going out as coming in
+                setSat (cdd::obj ({ { "mode", "Tape" }, { "drive_db", 18 }, { "auto_gain", 1 }, { "output_db", 0 } }));
+                auto in = sine (220, 0.2); auto out = runSat (in);
+                const double dLevel = rmsDb (out, 1.0, 2.0) - rmsDb (in, 1.0, 2.0);
+                check (std::abs (dLevel) < 1.0, "auto gain: as loud as it went in, even with 18 dB of drive (" + juce::String (dLevel, 2) + " dB)");
+                // in time with the dry sound: a 50% blend doesn't comb
+                sa->set (sa->indexOf ("mix"), 0.5f); setSat (cdd::obj ({ { "drive_db", 0.0 } }));
+                auto blendIn = sine (8000, 0.1); auto blendOut = runSat (blendIn);
+                const double comb = rmsDb (blendOut, 1.0, 2.0) - rmsDb (blendIn, 1.0, 2.0);
+                check (std::abs (comb) < 0.5, "a 50% blend stays in time with the dry sound (8 kHz " + juce::String (comb, 2) + " dB)");
+                sa->set (sa->indexOf ("mix"), 1.0f);
+                sa->deinitialise();
+                // one from an older session: its old sound, shown as classic
+                juce::ValueTree old (te::IDs::PLUGIN);
+                old.setProperty (te::IDs::type, cdd::SaturationEffect::xmlTypeName, nullptr);
+                old.setProperty ("drive_db", 10.0f, nullptr);
+                auto made = s.edit().getPluginCache().createNewPlugin (old);
+                auto* os = dynamic_cast<cdd::SaturationEffect*> (made.get());
+                check (os != nullptr && os->fromBeforeModes() && std::abs (os->settings().driveDb - 10.0f) < 0.01f, "a saturation from an older session keeps its old sound");
+            }
+        }
+        // 10. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
         //    and upgrades an old compressor; a mode can be set by name
         {
             auto enginePtr = cdd::makeEngine ("DawTestsCompressor");
@@ -3858,7 +3928,7 @@ int main (int argc, char** argv)
         s.addStems ({ f });
         s.setMasterVolumeDb (0.0);
         auto* c = s.addMasterEffect ("clipper", -1);
-        check (c != nullptr && c->getName() == "Cutthroat", "the clipper is Cutthroat (" + (c != nullptr ? c->getName() : juce::String ("none")) + ")");
+        check (c != nullptr && c->getName() == "Clipper (Cutthroat)", "the clipper is Cutthroat, named for what it does first (" + (c != nullptr ? c->getName() : juce::String ("none")) + ")");
         c->set (c->indexOf ("drive_db"), 9.0f);
         c->set (c->indexOf ("ceiling_db"), -6.0f);
         auto out = dir.getChildFile ("cut.wav");
@@ -3970,7 +4040,7 @@ int main (int argc, char** argv)
         s.renderMix (out, 32);
         const float before = spread (out);
         auto* d = s.addMasterEffect ("dominatrix", -1);
-        check (d != nullptr && d->getName() == "Dominatrix", "the glue is Dominatrix");
+        check (d != nullptr && d->getName() == "Glue (Dominatrix)", "the glue is Dominatrix, named for what it does first");
         d->set (d->indexOf ("discipline"), 1.0f);
         d->set (d->indexOf ("saturation"), 0.0f);
         s.renderMix (out, 32);

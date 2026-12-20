@@ -9,6 +9,7 @@
 #include "FlatlinerEngine.h"
 #include "DeadAirEngine.h"
 #include "CompressorEngine.h"
+#include "SaturationEngine.h"
 #include "afterlife/AfterlifeEngine.h"
 
 namespace cdd
@@ -1594,7 +1595,7 @@ public:
         { "gate_db", "Gate", -80, -20, -55, "dB" },
         { "sections", "Sections", 0, 1, 1, "Off|On" },
         { "output_db", "Output", -12, 12, 0, "dB" } }, 1.0f) {}
-    CDD_EFFECT (RiderEffect, "cdRider", "Flatliner", "leveler")
+    CDD_EFFECT (RiderEffect, "cdRider", "Leveler (Flatliner)", "leveler")
     ~RiderEffect() override { cancelPendingUpdate(); }
     int latencySamples() const override { return lat; }
     /** Where the fader is now (dB): cuts below 0, boosts above. */
@@ -1831,7 +1832,7 @@ public:
     explicit DeadAirEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "release", "Release", 0, 1, 0.35f, "%" },   // 0 natural (gentle tails), 1 tight
         { "hear_removed", "Hear removed", 0, 1, 0, "Off|On" } }, 1.0f) {}
-    CDD_EFFECT (DeadAirEffect, "cdDeadAir", "Dead Air", "deadair")
+    CDD_EFFECT (DeadAirEffect, "cdDeadAir", "Gate (Dead Air)", "deadair")
     int latencySamples() const override { return lat; }
     /** What it has learned about the noise (dBFS), and whether it knows it yet. */
     float noiseFloorDb() const { return engine.tele.floorDb.load(); }
@@ -2135,21 +2136,61 @@ private:
     }
 };
 
+/** Castle Danger Saturation (SaturationEngine.h): Tape, Tube, Transistor or Console, at 4x the sample rate, with an
+    auto gain that keeps it as loud as what goes in. One saved before the modes keeps its old sound exactly (a plain
+    tanh at the session's rate), delayed by the same few samples so the timing never changes. */
 class SaturationEffect : public CDEffect
 {
 public:
     explicit SaturationEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "mode", "Mode", 0, 3, 0, sat::modeChoices() },
         { "drive_db", "Drive", 0, 36, 12, "dB" },
         { "tone_hz", "Tone", 1000, 20000, 12000, "Hz", 6000 },
-        { "output_db", "Output", -24, 6, -6, "dB" } }, 1.0f) {}
+        { "auto_gain", "Auto gain", 0, 1, 0, "Off|On" },
+        { "output_db", "Output", -24, 6, -6, "dB" } }, 1.0f)
+    {   // opened from a session saved before the modes: its settings are there but no mode
+        if (! state.hasProperty ("mode") && (state.hasProperty ("drive_db") || state.hasProperty ("output_db") || state.hasProperty ("tone_hz")))
+            state.setProperty (beforeModesId, true, nullptr);
+    }
     CDD_EFFECT (SaturationEffect, "cdSaturation", "Saturation", "saturation")
+    static inline const juce::Identifier beforeModesId { "cdBeforeModes" };
+    bool fromBeforeModes() const { return (bool) state.getProperty (beforeModesId, false); }
+    void modeChosen() { state.removeProperty (beforeModesId, nullptr); }
+    /** A new one (not from an older session): Tape, 6 dB of drive, as loud as it went in. */
+    void startNew()
+    {
+        setQuietly (indexOf ("mode"), (float) sat::tape); setQuietly (indexOf ("drive_db"), 6.0f);
+        setQuietly (indexOf ("auto_gain"), 1.0f); setQuietly (indexOf ("output_db"), 0.0f);
+    }
+    sat::Settings settings() const
+    {
+        sat::Settings st;
+        st.mode = juce::jlimit (0, 3, juce::roundToInt (p ("mode")));
+        st.driveDb = p ("drive_db"); st.toneHz = p ("tone_hz"); st.outputDb = p ("output_db"); st.autoGain = p ("auto_gain") > 0.5f;
+        return st;
+    }
+    int latencySamples() const override { return lat; }
 private:
-    juce::dsp::IIR::Filter<float> lp[2];
+    sat::Engine engine;
+    int lat = 0;
+    juce::dsp::IIR::Filter<float> lp[2];   // the old sound's tone
     float lastTone = -1;
-    void prepare (const juce::dsp::ProcessSpec&) override { for (auto& f : lp) f.reset(); lastTone = -1; }
-    void resetState() override { for (auto& f : lp) f.reset(); }
+    std::vector<float> delay[2];
+    int dPos = 0;
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        engine.prepare (s.sampleRate, (int) s.maximumBlockSize);
+        lat = engine.latency();
+        for (auto& d : delay) d.assign ((size_t) juce::jmax (1, lat), 0.0f);
+        dPos = 0;
+        for (auto& f : lp) f.reset();
+        lastTone = -1;
+    }
+    void resetState() override { engine.reset(); for (auto& f : lp) f.reset(); for (auto& d : delay) std::fill (d.begin(), d.end(), 0.0f); }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
+        if (! fromBeforeModes()) { engine.process (blk, settings()); return; }
+        // the old saturation, exactly, then delayed to match the new one's timing
         const float tone = p ("tone_hz");
         if (tone != lastTone)
         {
@@ -2158,12 +2199,20 @@ private:
             for (auto& f : lp) *f.coefficients = *c;
         }
         const float drive = juce::Decibels::decibelsToGain (p ("drive_db")), out = juce::Decibels::decibelsToGain (p ("output_db"));
-        for (size_t ch = 0; ch < blk.getNumChannels(); ++ch)
+        const int chans = (int) juce::jmin ((size_t) 2, blk.getNumChannels());
+        int pos = dPos;
+        for (int ch = 0; ch < chans; ++ch)
         {
-            auto* d = blk.getChannelPointer (ch);
+            auto* d = blk.getChannelPointer ((size_t) ch);
+            pos = dPos;
             for (size_t i = 0; i < blk.getNumSamples(); ++i)
-                d[i] = lp[ch].processSample (std::tanh (d[i] * drive)) * out;
+            {
+                const float y = lp[ch].processSample (std::tanh (d[i] * drive)) * out;
+                if (lat > 0) { d[i] = delay[ch][(size_t) pos]; delay[ch][(size_t) pos] = y; pos = (pos + 1) % lat; }
+                else d[i] = y;
+            }
         }
+        dPos = pos;
     }
 };
 
@@ -2518,7 +2567,7 @@ public:
         { "shape", "Shape", 0, 1, 1, "Hard|Soft" },
         { "color", "Color", 0, 1, 0, "%" },
         { "output_db", "Output", -24, 12, 0, "dB" } }, 1.0f) {}
-    CDD_EFFECT (ClipperEffect, "cdClipper", "Cutthroat", "clipper")
+    CDD_EFFECT (ClipperEffect, "cdClipper", "Clipper (Cutthroat)", "clipper")
     int latencySamples() const override { return lat; }
     /** How far over its ceiling it was driven (dB) since the last call: what it shaved off. */
     float takeChopDb() { return engine.chopDb.exchange (0.0f); }
@@ -2568,7 +2617,7 @@ public:
         { "analog", "Analog", 0, 1, 0, "%" },
         { "ceiling", "Ceiling", 0, 2, 2, "-1 dB|-6 dB|Off" },
         { "output_db", "Output", -12, 12, 0, "dB" } }, 1.0f) {}
-    CDD_EFFECT (DominatrixEffect, "cdDominatrix", "Dominatrix", "dominatrix")
+    CDD_EFFECT (DominatrixEffect, "cdDominatrix", "Glue (Dominatrix)", "dominatrix")
     int latencySamples() const override { return lat; }
 private:
     dom::Engine engine;
@@ -2818,10 +2867,10 @@ inline const std::vector<EffectType>& effectTypes()
         { "multiband", "Multiband Compressor", MultibandEffect::xmlTypeName },
         { "phase", "Phase", PhaseEffect::xmlTypeName },
         { "width", "Stereo Width", WidthEffect::xmlTypeName }, { "ms-eq", "Mid/Side EQ", MidSideEqEffect::xmlTypeName }, { "pitch", "Pitch", PitchEffect::xmlTypeName },
-        { "leveler", "Flatliner (leveler)", RiderEffect::xmlTypeName }, { "deadair", "Dead Air (gate)", DeadAirEffect::xmlTypeName },
+        { "leveler", "Leveler (Flatliner)", RiderEffect::xmlTypeName }, { "deadair", "Gate (Dead Air)", DeadAirEffect::xmlTypeName },
         { "denoise", "Noise Removal", DenoiseEffect::xmlTypeName }, { "cleanup", "Clean-up", CleanupEffect::xmlTypeName },
         { "de-esser", "De-esser", DeEsserEffect::xmlTypeName }, { "resonance", "Resonance Suppressor", ResonanceEffect::xmlTypeName },
-        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Cutthroat (clipper)", ClipperEffect::xmlTypeName }, { "dominatrix", "Dominatrix (glue)", DominatrixEffect::xmlTypeName } };
+        { "limiter", "Limiter", LimiterEffect::xmlTypeName }, { "clipper", "Clipper (Cutthroat)", ClipperEffect::xmlTypeName }, { "dominatrix", "Glue (Dominatrix)", DominatrixEffect::xmlTypeName } };
     return t;
 }
 

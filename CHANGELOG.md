@@ -9,6 +9,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 ## Next release (1.0.0)
 - The Castle Danger Compressor: five modes (Digital, Opto, FET, VCA, Vari-Mu), with knee, side-chain high-pass, colour and auto make-up. MIX picks the mode by track type. Older sessions sound as they did until a new MIX.
 - The Multiband Compressor runs each band through the new compressor, in any of its modes, with knee and colour. Older sessions sound the same (Digital).
+- Castle Danger Saturation: Tape, Tube, Transistor and Console, at four times the sample rate so hard drive stays clean, with auto gain and a picture of its curve. MIX adds a little, blended in, on bass, snare, lead vocal, keys and piano. Older sessions keep their old saturation sound.
 - The BUS button only shows or hides the bus rows; the buses keep working, so the mix sounds exactly the same either way.
 - One gate: Dead Air is the gate for any track. The plain Gate is gone from the effect list (sessions that use it still open and play).
 
