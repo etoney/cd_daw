@@ -32,11 +32,13 @@ function Uv([string[]]$a, [int]$timeoutS = 0, [string]$stdin = '') {
   if ($stdin) { $sp.RedirectStandardInput = $stdin }
   Add-Content -Path $Log -Value ("> uv " + (Join-Args $a)) -Encoding UTF8
   $p = Start-Process @sp
+  $null = $p.Handle   # Windows PowerShell only keeps the exit code of a process whose handle was taken at the start
   $code = 0
   if ($timeoutS -gt 0) {
     if (-not $p.WaitForExit($timeoutS * 1000)) { try { $p.Kill() } catch {}; $code = -1 }   # still running: it started
     else { $code = $p.ExitCode }
   } else { $p.WaitForExit(); $code = $p.ExitCode }
+  if ($null -eq $code) { $code = 1 }   # no exit code at all: count it as failed, and say so below
   foreach ($f in $o, $e) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content -Path $Log -Encoding UTF8; Remove-Item $f -ErrorAction SilentlyContinue }
   Add-Content -Path $Log -Value ("  exit " + $code) -Encoding UTF8
   return $code
