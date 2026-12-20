@@ -72,7 +72,8 @@ public:
         addAndMakeVisible (lazyBtn);
         lazyBtn.setClickingTogglesState (true);
         lazyBtn.getProperties().set ("redOn", true);
-        lazyBtn.setTooltip ("Lazy Mode: START MIX carries straight on through MASTER, with no stop for your changes. "
+        lazyBtn.setTooltip ("Lazy Mode: START MIX carries straight on through MASTER, with no stop for your changes. After your turn, "
+                            "START REFINE carries on through MASTER too, keeping your changes. "
                             "Claude reviews the master when it's done, and the master's folder opens.");
         lazyBtn.onClick = [this] { autoMix.setLazyMode (lazyBtn.getToggleState()); refresh(); };
         startBtn.onClick = [this] { startPage(); };
@@ -217,8 +218,8 @@ public:
         {   // START for the page you're on
             const auto what = page == "turn" ? juce::String ("refine") : page;
             const bool again = (what == "mix" && st != "stems") || (what == "master" && st == "mastered");
-            const bool lazy = autoMix.lazyMode() && what == "mix";
-            startBtn.setButtonText (running ? juce::String ("WORKING...") : lazy ? juce::String ("START MIX + MASTER")
+            const bool lazy = autoMix.lazyMode() && (what == "mix" || what == "refine");
+            startBtn.setButtonText (running ? juce::String ("WORKING...") : lazy ? "START " + what.toUpperCase() + " + MASTER"
                                                                                  : "START " + what.toUpperCase() + (again ? " AGAIN" : ""));
             lazyBtn.setToggleState (autoMix.lazyMode(), juce::dontSendNotification);
             lazyBtn.setEnabled (! running);
