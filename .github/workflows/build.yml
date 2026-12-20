@@ -20,7 +20,7 @@ jobs:
       matrix:
         os: [macos-15-intel, windows-latest]   # the Intel Mac builds universal (arm64 + x86_64)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: Configure

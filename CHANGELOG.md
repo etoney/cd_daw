@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## 0.1.0 build 77 - 2026-12-20
+## 0.1.0 build 78 - 2026-12-20
 - The EQ has three characters: Clean, Broad (wide, gentle, the classic passive-EQ low end and air) and Console (bells that tighten as you push them, punchy shelves). MIX picks one by track type. Its curves now follow an analog EQ's all the way to the top, so high boosts aren't narrow and brittle; the De-esser, Dynamic EQ, Mid/Side EQ and the rest use the same filters. Older sessions' EQs stay Clean until a new MIX.
 - The Limiter holds its ceiling as a true peak: a high note whose samples miss its peaks no longer slips past it.
 
