@@ -12,6 +12,8 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Castle Danger Saturation: Tape, Tube, Transistor and Console, at four times the sample rate so hard drive stays clean, with auto gain and a picture of its curve. MIX adds a little, blended in, on bass, snare, lead vocal, keys and piano. Older sessions keep their old saturation sound.
 - The BUS button only shows or hides the bus rows; the buses keep working, so the mix sounds exactly the same either way.
 - One gate: Dead Air is the gate for any track. The plain Gate is gone from the effect list (sessions that use it still open and play).
+- Effects with names say what they do first: Leveler (Flatliner), Gate (Dead Air), Clipper (Cutthroat), Glue (Dominatrix).
+- The Clipper (Cutthroat) stays clean when pushed hard: its ceiling no longer adds grit.
 
 ## 0.1.0 build 73 - 2026-12-19
 - Fades: drag a clip's top-left or top-right corner in for a fade in or fade out. Double-click the corner for no fade; right-click the clip for the shape (linear, fast, slow, S-curve). Claude can set them too.
