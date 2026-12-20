@@ -2130,7 +2130,7 @@ private:
                                  + " dBFS, ready for your changes and then MASTER.");
                 else
                     summary.add ("Done in " + juce::String (pass) + " pass" + (pass == 1 ? "" : "es") + ": left alone because they weren't getting closer: "
-                                 + leftAlone.joinIntoString (", ") + " (the reference may not fit this song: see CLAUDE'S CHANGES)"
+                                 + leftAlone.joinIntoString (", ") + " (the reference may not fit this song: see CHANGES)"
                                  + (band.isNotEmpty() ? juce::String ("; the other bands are within ") + juce::String (std::abs (worst), 1) + " dB" : juce::String())
                                  + ". The true peak is " + juce::String (m.truePeakDb, 1) + " dBFS.");
             }

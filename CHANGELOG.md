@@ -10,6 +10,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Reference suggestions have a PLAY button: hear the 30-second preview each one was checked on before you buy it. The previews now work on Windows too (they were skipped there).
 - Lazy Mode after your turn: START REFINE + MASTER refines around your changes and goes straight on to MASTER.
 - Claude's mode (Desktop or API) and Audio Settings are in the File menu.
+- The CLAUDE'S CHANGES tab is now CHANGES: most of what's in it is Crucible's own work. The changes Claude makes, from a review or working in Crucible, are marked BY CLAUDE.
 
 ## 0.1.0 build 78 - 2026-12-20
 - The EQ has three characters: Clean, Broad (wide, gentle, the classic passive-EQ low end and air) and Console (bells that tighten as you push them, punchy shelves). MIX picks one by track type. Its curves now follow an analog EQ's all the way to the top, so high boosts aren't narrow and brittle; the De-esser, Dynamic EQ, Mid/Side EQ and the rest use the same filters. Older sessions' EQs stay Clean until a new MIX.

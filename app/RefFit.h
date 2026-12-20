@@ -7,7 +7,7 @@
 //
 // The check measures the stems as they come (every part at its own level, no effects: a plain sum of the source files)
 // against the reference: the low end, the top end and how much the loudness moves. A gap a mix can't close is flagged,
-// in CLAUDE'S CHANGES, before MIX works toward it. It reads files only, so it runs off the message thread.
+// in CHANGES, before MIX works toward it. It reads files only, so it runs off the message thread.
 #include "Analysis.h"
 
 #if JUCE_WINDOWS
@@ -117,7 +117,7 @@ struct RefFit
         return result;
     }
 
-    /** Puts a check's result where CLAUDE'S CHANGES shows it (a poor fit only; a good one clears the card). */
+    /** Puts a check's result where CHANGES shows it (a poor fit only; a good one clears the card). */
     static void store (juce::ValueTree state, const juce::var& r)
     {
         state.removeChild (state.getChildWithName ("CDREFCHECK"), nullptr);

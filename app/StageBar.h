@@ -59,7 +59,7 @@ public:
         saveBtn.setTooltip ("Save the session (Cmd/Ctrl+S). A new session asks where.");
         saveBtn.onClick = [this] { if (onSave) onSave(); };
         reviewBtn.setTooltip ("Ask Claude to review the mix (before MIX: the setup; after MIX: what stands out against the reference; "
-                              "after MASTER: the master). Claude's findings show in CLAUDE'S CHANGES.");
+                              "after MASTER: the master). Claude's findings show in CHANGES.");
         reviewBtn.onClick = [this] { if (onReview) onReview(); };
         turnTab.setTooltip ("Your turn: change anything you like (levels, pans, effects), then START REFINE: it keeps your changes and fits the rest around them.");
         mixBtn.setTooltip ("The mix step. START MIX mixes the stems toward the reference song: DI tracks muted, drums lined up, gain staging, chains, "

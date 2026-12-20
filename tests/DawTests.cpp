@@ -990,9 +990,14 @@ int main (int argc, char** argv)
         s.renderMix (finalMix, 32);
         const double tp = cdd::truePeakDb (finalMix);
         check (std::abs (tp + 6.0) < 0.15, "Headroom: the mix ends at -6 dBFS true peak (" + juce::String (tp, 2) + ", master " + hr["master_db"].toString() + " dB)");
-        check (s.changes.getLast().what.contains ("set-master") && s.changes.getLast().reason.contains ("headroom for mastering"), "with its reason in Claude's changes");
+        check (s.changes.getLast().what.contains ("set-master") && s.changes.getLast().reason.contains ("headroom for mastering"), "with its reason in CHANGES");
+        check (! s.changes.getLast().byClaude, "a change Crucible makes itself isn't marked as Claude's");
         ai.run ("reject", cdd::obj ({ { "change", juce::String (s.changes.getLast().id) } }));
         check (std::abs (s.masterVolumeDb() - (double) hr["master_was_db"]) < 0.05, "rejecting it puts the master level back");
+        ai.runFromOutside ("set-master", cdd::obj ({ { "volume_db", s.masterVolumeDb() }, { "reason", "Claude's own move" } }));
+        check (s.changes.getLast().byClaude && (bool) ai.run ("changes", {})["changes"][s.changes.size() - 1]["by_claude"],
+               "a change Claude makes from outside is marked BY CLAUDE");
+        ai.run ("reject", cdd::obj ({ { "change", juce::String (s.changes.getLast().id) } }));
         ai.run ("remove-effect", cdd::obj ({ { "track", "master" }, { "effect", "compressor" } }));
         check (s.masterChain().isEmpty(), "master effects come off again");
         {   // tracks summing far too quietly for the master fader (+6 dB at most): a Mix level trim takes the rest
@@ -1348,7 +1353,7 @@ int main (int argc, char** argv)
             pump (1500);
             check (true, "the waveforms read again after a session swap without touching the closed session");
         }
-        {   // SUGGEST: Claude gets the song's profile and posts songs in the stems' genre; they show in CLAUDE'S CHANGES
+        {   // SUGGEST: Claude gets the song's profile and posts songs in the stems' genre; they show in CHANGES
             cdd::DawControl sc (s);
             sc.run ("suggest", cdd::obj ({ { "action", "request" } }));
             check ((bool) sc.run ("session", {})["suggest_request"], "SUGGEST leaves a request Claude sees in the session");
@@ -1606,7 +1611,7 @@ int main (int argc, char** argv)
         check (threw && said.contains ("change 2 of 2"), "a batch with a bad step fails and says which (" + said + ")");
         check (std::abs (cdd::Session::volumeDb (*s.tracks()[0]) - before) < 0.01, "and the step before it was taken back (fader "
                + juce::String (cdd::Session::volumeDb (*s.tracks()[0]), 2) + ")");
-        check (s.changes.size() == changesBefore, "with nothing left in CLAUDE'S CHANGES");
+        check (s.changes.size() == changesBefore, "with nothing left in CHANGES");
         ai.run ("batch", cdd::obj ({ { "steps", juce::Array<juce::var> { cdd::obj ({ { "command", "set-track" }, { "track", 1 }, { "change_db", -2.0 } }) } } }));
         check (std::abs (cdd::Session::volumeDb (*s.tracks()[0]) - (before - 2.0)) < 0.01, "a good batch still goes through, once");
 
@@ -2268,7 +2273,7 @@ int main (int argc, char** argv)
                    "the review's good change is made; one Crucible can't make, the master bus and a deleted track are skipped");
             check (s.changes.size() == changesBefore + 1 && s.changes.getLast().reason == "2 dB over the reference's low end"
                    && s.masterChain().size() == masterFxBefore && bassAfter > -999.0,
-                   "it's in CLAUDE'S CHANGES with its reason; the master bus and the tracks are untouched");
+                   "it's in CHANGES with its reason; the master bus and the tracks are untouched");
             check (s.edit().state.getChildWithName ("CDREVIEW")["summary"].toString().contains ("Claude made 1 change"),
                    "the review says what Claude changed");
         }
@@ -2426,13 +2431,13 @@ int main (int argc, char** argv)
             const double g = t < 5.0 ? 0.08 : 0.35;
             return (float) (g * (std::sin (twoPi * 523 * t) + 0.6 * std::sin (twoPi * 784 * t) + 0.4 * std::sin (twoPi * 1568 * t)));
         });
-        // 1. adding it flags a poor fit, in CLAUDE'S CHANGES
+        // 1. adding it flags a poor fit, in CHANGES
         auto added = ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
         auto fit = added["fit"];
         juce::String issues; if (auto* is = fit["issues"].getArray()) for (auto& i : *is) issues << i.toString() << " | ";
         check (fit.isObject() && ! (bool) fit["ok"] && issues.containsIgnoreCase ("sub"),
                "refcheck: a reference with no low end is flagged when it's added (" + issues + ")");
-        check (s.edit().state.getChildWithName ("CDREFCHECK").getNumChildren() > 0, "refcheck: the flag shows in CLAUDE'S CHANGES");
+        check (s.edit().state.getChildWithName ("CDREFCHECK").getNumChildren() > 0, "refcheck: the flag shows in CHANGES");
         // the same song as its own reference fits: no flag
         auto self = write ("Same song.wav", [&] (double t) { return (float) (0.5 * (kick (t) + bass (t) + gtr (t) + vox (t))); });
         auto fine = ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));

@@ -112,6 +112,7 @@ struct Change
     juce::var inverse;          // daw commands that take it back; void if it can only be undone
     enum Status { pending, kept, rejected } status = pending;
     juce::Time when;
+    bool byClaude = false;      // Claude made it (from outside, or a review); otherwise Crucible's MIX, REFINE or MASTER
 };
 
 /** Loudness of a file, K-weighted (like LUFS, ungated): for matching a reference to the mix by ear. */
@@ -1437,12 +1438,16 @@ public:
     }
 
     //==============================================================================
-    // Claude's changes, each with its reason (kept for this sitting; not saved in the file)
+    // The changes (Crucible's and Claude's), each with its reason (kept for this sitting; not saved in the file)
     juce::Array<Change> changes;
     std::function<void()> onChangesChanged;
+    /** While above 0, changes are marked as Claude's (see ClaudeAtWork). */
+    int claudeAtWork = 0;
+    struct ClaudeAtWork { Session& s; explicit ClaudeAtWork (Session& x) : s (x) { ++s.claudeAtWork; } ~ClaudeAtWork() { --s.claudeAtWork; } };
     int addChange (const juce::String& what, const juce::String& reason, const juce::var& inverse)
     {
         Change c; c.id = ++lastChangeId; c.what = what; c.reason = reason; c.inverse = inverse; c.when = juce::Time::getCurrentTime();
+        c.byClaude = claudeAtWork > 0;
         changes.add (c);
         if (onChangesChanged) onChangesChanged();
         return c.id;

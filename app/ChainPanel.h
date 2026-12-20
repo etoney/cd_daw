@@ -1021,7 +1021,7 @@ private:
 
 namespace cdd
 {
-/** Claude's changes, newest first, each with its reason. Nothing to approve: the user changes anything they like on the tracks. */
+/** The changes, Crucible's and Claude's (marked), newest first, each with its reason. Nothing to approve: the user changes anything they like on the tracks. */
 class ChangesPanel : public juce::Component
 {
 public:
@@ -1308,16 +1308,19 @@ private:
         {
             auto r = getLocalBounds().toFloat().reduced (2.0f);
             neo::drawPanel (g, r, 6.0f);
-            const auto col = change.status == Change::rejected ? neo::textFaint : neo::teal;
+            // Crucible's own changes in its red; Claude's (from a review, or Claude working through Overlord) in amber, marked
+            const auto col = change.status == Change::rejected ? neo::textFaint : change.byClaude ? neo::amber : neo::teal;
             g.setColour (col); g.fillRoundedRectangle (r.removeFromLeft (4.0f).reduced (0, 5.0f), 2.0f);
             auto area = getLocalBounds().reduced (12, 6);
             g.setFont (neo::font (12.0f, true));
             g.setColour (change.status == Change::rejected ? neo::textFaint : neo::text);
-            g.drawText (change.what, area.removeFromTop (18), juce::Justification::centredLeft, true);
-            if (change.status == Change::rejected)
-            {   // taken back by Claude at the user's request
+            g.drawText (change.what, area.removeFromTop (18).withTrimmedRight (change.byClaude ? 110 : (change.status == Change::rejected ? 80 : 0)),
+                        juce::Justification::centredLeft, true);
+            if (change.status == Change::rejected || change.byClaude)
+            {   // taken back at the user's request; or made by Claude
                 g.setFont (neo::caps (9.0f)); g.setColour (col);
-                g.drawText ("TAKEN BACK", getLocalBounds().reduced (12, 6).removeFromTop (18), juce::Justification::centredRight);
+                g.drawText (change.status == Change::rejected ? (change.byClaude ? "BY CLAUDE, TAKEN BACK" : "TAKEN BACK") : "BY CLAUDE",
+                            getLocalBounds().reduced (12, 6).removeFromTop (18), juce::Justification::centredRight);
             }
             g.setFont (neo::font (12.0f)); g.setColour (neo::textDim);
             g.drawFittedText (change.reason.isEmpty() ? "(no reason given)" : change.reason, area, juce::Justification::topLeft, 8, 1.0f);
@@ -1341,7 +1344,7 @@ private:
     juce::OwnedArray<Row> rows;
 };
 
-/** The right side: the selected track's chain, or Claude's changes. */
+/** The right side: the selected track's chain, or the changes. */
 class SidePanel : public juce::Component
 {
 public:
@@ -1374,7 +1377,7 @@ public:
     {
         int n = 0;   // every change Claude made that still stands (it stays after the run ends)
         for (auto& c : session.changes) if (c.status != Change::rejected) ++n;
-        changesTab.setButtonText (n > 0 ? "CLAUDE'S CHANGES (" + juce::String (n) + ")" : "CLAUDE'S CHANGES");
+        changesTab.setButtonText (n > 0 ? "CHANGES (" + juce::String (n) + ")" : "CHANGES");
         changes.refresh();
     }
     void paint (juce::Graphics& g) override
@@ -1395,7 +1398,7 @@ public:
     }
 private:
     Session& session;
-    juce::TextButton chainTab { "CHAIN" }, changesTab { "CLAUDE'S CHANGES" };
+    juce::TextButton chainTab { "CHAIN" }, changesTab { "CHANGES" };
     ChainPanel chain;
     ChangesPanel changes;
 };

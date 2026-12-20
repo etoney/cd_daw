@@ -45,7 +45,7 @@ bounce. daw_session shows every track (number, name, level, pan, mute, solo)
 and every clip (id, file, start/end in seconds). daw_add_stems puts files or a
 folder in, one track each at 0:00 (in a project they're copied into its Audio folder;
 daw_projects makes, lists and opens projects). daw_edit makes changes (one undo step per
-call; give every change a "reason", it shows in the DAW's CLAUDE'S CHANGES panel
+call; give every change a "reason", it shows in the DAW's CHANGES panel
 where the user sees each one with its reason): move or nudge clips to line them up, set levels/pans/mutes/solos, set what's
 on a track (role), and build each track's chain of separate effects (EQ, compressor (Castle Danger: mode Digital|Opto|FET|VCA|Vari-Mu; MIX picks it by track type),
 saturation (Castle Danger: mode Tape|Tube|Transistor|Console, at 4x the sample rate; settings drive_db, tone_hz, auto_gain 0/1 (as loud as it went in), output_db; MIX adds a little, blended, on bass (Tube), snare, lead vocal, keys and piano (Tape)), reverb (Afterlife convolution: space Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void, size = decay), delay (Afterlife: mode Clean|Analog|Tape|Ping-pong, sync to the tempo or free, drive), chorus (Castle Danger: mode Lush|Ensemble|Dimension|Vintage, 2-8 voices spread across the stereo field, rate, depth, delay, spread, width, feedback, tone, low cut; the low end stays out of the voices), dynamic EQ, ducker,
@@ -264,7 +264,7 @@ def build_server():
         "starting chain for what's on each track (its role), EQ moves on the tracks that carry each band that's off, "
         "compression from the dynamics, and pans for double-tracked rhythm guitars when the reference is wider. "
         "apply=false (default) returns the plan with a reason for every change: show the user and ask. apply=true sends "
-        "it as one step; each change then shows in the DAW's CLAUDE'S CHANGES panel with its reason (there is nothing to approve; the user adjusts anything they like). "
+        "it as one step; each change then shows in the DAW's CHANGES panel with its reason (there is nothing to approve; the user adjusts anything they like). "
         "Run it again after a render to refine: moves are partial (about 70%, at most 6 dB a pass)."))
     @_blocking
     def daw_fill_chains(reference_path: str | None = None, apply: bool = False) -> dict:
@@ -274,7 +274,7 @@ def build_server():
         "CDMC Crucible: the song's settings. Shows tempo, time_signature, key, loop, lead_in and tail; sets any given. "
         "lead_in = seconds of silence before the song: every stem moves together, and the sections, markers, notes and "
         "effects on part of a track move with them. tail = seconds of silence after the last note, so the last chord and "
-        "echoes fade away; renders and exports include it. Both show in CLAUDE'S CHANGES."))
+        "echoes fade away; renders and exports include it. Both show in CHANGES."))
     @_blocking
     def daw_song(tempo: float | None = None, time_signature: str | None = None, key: str | None = None,
                  lead_in: Annotated[float | None, Field(ge=0, le=30)] = None, tail: Annotated[float | None, Field(ge=0, le=30)] = None,
@@ -296,7 +296,7 @@ def build_server():
         "CDMC Crucible: sync. Checks each stem (default: every heard bass, guitar, keys and percussion track) against the "
         "drums (kick and snare, else the overheads) and moves a whole stem that came out a little late or early (up to "
         "max_ms, default 50) back in time. Only a lag that's the same all through the song counts: a player's feel is left "
-        "alone. Each move shows in CLAUDE'S CHANGES and can be taken back. A stem at 0:00 can't move earlier: give the song "
+        "alone. Each move shows in CHANGES and can be taken back. A stem at 0:00 can't move earlier: give the song "
         "a lead-in first (daw_song)."))
     @_blocking
     def daw_sync(tracks: list[str] | None = None, max_ms: Annotated[int, Field(ge=5, le=100)] = 50) -> dict:
@@ -352,7 +352,7 @@ def build_server():
         started = _daw("export", stems=stems, mix=mix, masters=masters, folder=folder)
         return _wait_done(started) if wait else started
 
-    @app.tool(description="CDMC Crucible: Claude's changes, each with its reason and status (pending, kept, rejected). "
+    @app.tool(description="CDMC Crucible: the changes in the CHANGES tab (Crucible's own and Claude's, by_claude), each with its reason and status (pending, kept, rejected). "
                           "action=keep or reject with change = its id or \"all\". Reject takes back just that change. "
                           "There are no keep or reject buttons in the DAW: only reject (take back) a change when the user asks you to.")
     @_blocking
@@ -365,7 +365,7 @@ def build_server():
                           "folder), remove, select (makes it the active one, used by daw_render compare and daw_fill_chains), "
                           "check, or list. The user switches between the mix and the reference with R in the DAW, loudness-matched. "
                           "add, select and check measure how well the active reference fits the song (fit: ok, issues): a poor "
-                          "fit shows in CLAUDE'S CHANGES; tell the user, because MIX pushes the mix toward the reference.")
+                          "fit shows in CHANGES; tell the user, because MIX pushes the mix toward the reference.")
     @_blocking
     def daw_references(action: Literal["list", "add", "remove", "select", "check"] = "list", path: str | None = None) -> dict:
         return _daw("references", timeout=300.0, action=action, path=path)
@@ -375,7 +375,7 @@ def build_server():
         "stage (before_mix: the setup; after_mix: the mix against the reference; after_master: the master), the session, "
         "MIX's report, and the mix (or master) and the reference measured with how they differ (renders the mix: takes a "
         "moment). Judge it, then action=post with a summary and findings [{kind: issue | good | suggestion, text, track}] so "
-        "they show in Crucible's CLAUDE'S CHANGES; propose changes and make only the ones the user agrees to (daw_edit with "
+        "they show in Crucible's CHANGES; propose changes and make only the ones the user agrees to (daw_edit with "
         "reasons), then REFINE (daw_stage) keeps them. stage defaults to where the mix is. The user's REVIEW button leaves "
         "a request (review_request in daw_session); action=clear removes the posted review."))
     @_blocking
@@ -391,7 +391,7 @@ def build_server():
         "studio recordings that match the band and energy first, then the sound and tempo (check facts with a web search; "
         "never invent a song), then action=post with genre and suggestions [{artist, title, album, year, why}]. Crucible "
         "measures each on its 30-second preview and lists only those that fit (left_out says which didn't and why; if fewer "
-        "than 3 are left, post again with others). They show in Crucible's CLAUDE'S CHANGES. No links. The user's "
+        "than 3 are left, post again with others). They show in Crucible's CHANGES. No links. The user's "
         "SUGGEST button leaves a request (suggest_request in daw_session); action=clear removes the posted suggestions."))
     @_blocking
     def daw_suggest(action: Literal["context", "post", "request", "clear"] = "context",
