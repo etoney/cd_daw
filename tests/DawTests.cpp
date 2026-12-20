@@ -2761,6 +2761,49 @@ int main (int argc, char** argv)
                 std::printf ("    pushed hard at 5 kHz, fold-back at 9.1 / 19.1 kHz: Dominatrix %.0f / %.0f dB, Cutthroat %.0f / %.0f dB\n", d1, d2, c1, c2);
                 check (d1 < -60 && d2 < -50, "Glue (Dominatrix) at 4x: hard saturation doesn't fold harmonics back down");
                 check (c1 < -60 && c2 < -50, "Clipper (Cutthroat) at 4x: hard clipping doesn't fold harmonics back down");
+                // the master limiter, pushed: true peak, low-end distortion, fold-back
+                {
+                    auto* lim = cdd::Session::addEffect (tr, "limiter");
+                    auto runLim = [&] (juce::AudioBuffer<float> b, float gainDb)
+                    {
+                        lim->initialise ({ s.edit().getTransport().getPosition(), sr, 512 });
+                        lim->set (lim->indexOf ("gain_db"), gainDb); lim->set (lim->indexOf ("ceiling_db"), -1.0f);
+                        lim->reset();
+                        for (int i = 0; i < b.getNumSamples(); i += 512)
+                        {
+                            juce::AudioBuffer<float> blk (b.getArrayOfWritePointers(), 2, i, juce::jmin (512, b.getNumSamples() - i));
+                            te::PluginRenderContext rc (&blk, juce::AudioChannelSet::stereo(), 0, blk.getNumSamples(), nullptr, 0.0,
+                                                        te::TimeRange (te::TimePosition::fromSeconds (i / sr), te::TimeDuration::fromSeconds (blk.getNumSamples() / sr)), true, false, false, true);
+                            lim->applyToBuffer (rc);
+                        }
+                        lim->deinitialise();
+                        return b;
+                    };
+                    auto tpOf = [&] (const juce::AudioBuffer<float>& b)
+                    {   // 8x upsampled peak of the last second
+                        juce::dsp::Oversampling<float> o (1, 3, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true);
+                        o.initProcessing ((size_t) b.getNumSamples());
+                        juce::AudioBuffer<float> c (1, b.getNumSamples()); c.copyFrom (0, 0, b, 0, 0, b.getNumSamples());
+                        juce::dsp::AudioBlock<float> blk (c);
+                        auto up = o.processSamplesUp (blk);
+                        float pk = 0; for (size_t i = up.getNumSamples() / 2; i < up.getNumSamples(); ++i) pk = juce::jmax (pk, std::abs (up.getSample (0, (int) i)));
+                        return juce::Decibels::gainToDecibels (pk);
+                    };
+                    // 11 kHz at an angle where the samples miss the wave's peaks
+                    juce::AudioBuffer<float> isp (2, (int) (2 * sr));
+                    for (int i = 0; i < isp.getNumSamples(); ++i) { const float v = (float) (0.5 * std::sin (twoPi * 11025.0 * i / sr + juce::MathConstants<double>::pi / 4)); isp.setSample (0, i, v); isp.setSample (1, i, v); }
+                    const double tp = tpOf (runLim (isp, 12.0f));
+                    // 60 Hz pushed 8 dB into it: how much distortion the gain riding the wave adds
+                    auto low = runLim (sine (60, 0.5), 12.0f);
+                    const double l1 = spectrumDb (low, 60), l3 = spectrumDb (low, 180) - l1, l2 = spectrumDb (low, 120) - l1;
+                    // 5 kHz pushed hard: fold-back
+                    auto hot5 = runLim (sine (5000, 0.5), 18.0f);
+                    const double f5 = spectrumDb (hot5, 5000), a1 = spectrumDb (hot5, 9100) - f5, a2 = spectrumDb (hot5, 19100) - f5;
+                    std::printf ("    limiter at -1 dB ceiling: 11 kHz true peak %.2f dB; 60 Hz pushed: 2nd %.0f dB, 3rd %.0f dB; 5 kHz fold-back %.0f / %.0f dB\n", tp, l2, l3, a1, a2);
+                    check (tp <= -0.95, "the limiter holds its ceiling as a true peak, even on a high note whose samples miss its peaks (" + juce::String (tp, 2) + " dBTP)");
+                    check (l3 < -55 && l2 < -55, "pushed 8 dB on 60 Hz, it adds almost no distortion (3rd harmonic " + juce::String (l3, 0) + " dB)");
+                    check (a1 < -90 && a2 < -90, "pushed hard on 5 kHz, nothing folds back");
+                }
                 // one from an older session: its old sound, shown as classic
                 juce::ValueTree old (te::IDs::PLUGIN);
                 old.setProperty (te::IDs::type, cdd::SaturationEffect::xmlTypeName, nullptr);
@@ -2770,7 +2813,55 @@ int main (int argc, char** argv)
                 check (os != nullptr && os->fromBeforeModes() && std::abs (os->settings().driveDb - 10.0f) < 0.01f, "a saturation from an older session keeps its old sound");
             }
         }
-        // 10. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
+        // 10. the EQ: matched filters (no cramping at the top), its three characters
+        {
+            namespace eq = cdd::eqd;
+            auto dbAt = [] (juce::dsp::IIR::Coefficients<float>::Ptr c, double hz, double rate) { return juce::Decibels::gainToDecibels (c->getMagnitudeForFrequency (hz, rate)); };
+            auto analogDb = [] (eq::Type ty, double hz, double f0, double q, double db) { return 10 * std::log10 (eq::analogMag2 (ty, hz / f0, q, juce::Decibels::decibelsToGain (db))); };
+            const double r44 = 44100.0;
+            // a bell at 12 kHz: the old filter was far too narrow above it; the matched one follows the analog curve
+            auto old = juce::dsp::IIR::Coefficients<float>::makePeakFilter (r44, 12000.0, 1.0f, juce::Decibels::decibelsToGain (6.0f));
+            auto now = eq::peak (r44, 12000.0, 1.0, juce::Decibels::decibelsToGain (6.0));
+            const double an16 = analogDb (eq::bell, 16000, 12000, 1.0, 6.0), old16 = dbAt (old, 16000, r44), new16 = dbAt (now, 16000, r44);
+            std::printf ("    bell at 12 kHz +6 dB, at 16 kHz: analog %.2f dB, old filter %.2f dB, matched %.2f dB\n", an16, old16, new16);
+            check (std::abs (new16 - an16) < 0.6 && std::abs (old16 - an16) > 2.0, "a high bell follows the analog curve (no cramping)");
+            double worst = 0;
+            for (double hz = 20; hz < 5000; hz *= 1.1)
+                for (double f0 : { 100.0, 1000.0, 3000.0 })
+                    worst = juce::jmax (worst, std::abs (dbAt (eq::peak (48000, f0, 1.2, 2.0), hz, 48000) - dbAt (juce::dsp::IIR::Coefficients<float>::makePeakFilter (48000, f0, 1.2f, 2.0f), hz, 48000)));
+            check (worst < 0.25, "below 5 kHz a bell sounds as it did (largest difference " + juce::String (worst, 2) + " dB)");
+            // a big high shelf boost up high: steady and close to the analog curve
+            auto hs = eq::highShelfC (r44, 16000.0, 0.71, juce::Decibels::decibelsToGain (18.0));
+            double hsWorst = 0, prev = -100; bool rising = true;
+            for (double hz = 100; hz < 21000; hz *= 1.05)
+            {
+                const double d = dbAt (hs, hz, r44);
+                hsWorst = juce::jmax (hsWorst, std::abs (d - analogDb (eq::highShelf, hz, 16000, 0.71, 18.0)));
+                rising = rising && d >= prev - 0.01; prev = d;
+            }
+            check (hsWorst < 1.0 && rising, "a +18 dB shelf at 16 kHz rises smoothly, within " + juce::String (hsWorst, 2) + " dB of the analog curve");
+            // the characters
+            const double cleanW = dbAt (eq::peak (48000, 1000, eq::characterQ (eq::clean, eq::bell, 1.0, 6), 2.0), 2000, 48000);
+            const double broadW = dbAt (eq::peak (48000, 1000, eq::characterQ (eq::broad, eq::bell, 1.0, 6), 2.0), 2000, 48000);
+            check (broadW > cleanW + 0.7, "Broad: the same bell reaches further (" + juce::String (cleanW, 1) + " vs " + juce::String (broadW, 1) + " dB an octave up)");
+            auto shapeAt = [&] (double db) { const double g = juce::Decibels::decibelsToGain (db);
+                                             return dbAt (eq::peak (48000, 1000, eq::characterQ (eq::console, eq::bell, 1.0, db), g), 1500, 48000) / db; };
+            check (shapeAt (12.0) < shapeAt (3.0) - 0.05, "Console: a bell tightens the harder it's pushed");
+            auto bump = eq::lowShelfC (48000, 100, eq::characterQ (eq::broad, eq::lowShelf, 0.71, 6), juce::Decibels::decibelsToGain (6.0));
+            double dip = 0; for (double hz = 100; hz < 1000; hz *= 1.05) dip = juce::jmin (dip, dbAt (bump, hz, 48000));
+            double over = 0; for (double hz = 20; hz < 100; hz *= 1.05) over = juce::jmax (over, dbAt (bump, hz, 48000));
+            check (over > 6.05 && dip < -0.05, "Broad: the low shelf lifts with a little bump and a dip above it, the classic passive-EQ low end");
+            // an EQ from an older session stays Clean, marked
+            auto engPtr = cdd::makeEngine ("DawTestsEq");
+            cdd::Session es (*engPtr);
+            juce::ValueTree oldEq (te::IDs::PLUGIN);
+            oldEq.setProperty (te::IDs::type, cdd::EqEffect::xmlTypeName, nullptr);
+            oldEq.setProperty ("low_db", 2.0f, nullptr);
+            auto made = es.edit().getPluginCache().createNewPlugin (oldEq);
+            auto* oe = dynamic_cast<cdd::EqEffect*> (made.get());
+            check (oe != nullptr && oe->fromBeforeCharacters(), "an EQ from an older session stays Clean, marked as from before the characters");
+        }
+        // 11. in a session: a new compressor isn't "from before the modes", an old one is; MIX gives each track type its mode
         //    and upgrades an old compressor; a mode can be set by name
         {
             auto enginePtr = cdd::makeEngine ("DawTestsCompressor");
@@ -2816,6 +2907,19 @@ int main (int argc, char** argv)
                         if (t->getName() == "Bass") bassComp = co;
                     }
             check (right == (int) want.size(), "MIX picks the mode by track type (" + got.dropLastCharacters (2) + ")");
+            {
+                std::map<juce::String, int> wantEq { { "Kick", cdd::eqd::console }, { "Bass", cdd::eqd::broad }, { "Rhythm Gtr", cdd::eqd::console }, { "Lead Vox", cdd::eqd::broad }, { "Synth", cdd::eqd::broad } };
+                int ok = 0; juce::String eqs;
+                for (auto* t : s.tracks())
+                    for (auto* fx : cdd::Session::chain (*t))
+                        if (juce::String (fx->kind()) == "eq")
+                        {
+                            const int c = juce::roundToInt (fx->stored (fx->indexOf ("character")));
+                            eqs << t->getName() << " " << cdd::eqd::characterName (c) << ", ";
+                            if (wantEq.count (t->getName()) && wantEq[t->getName()] == c) ++ok;
+                        }
+                check (ok == (int) wantEq.size(), "MIX picks the EQ character by track type (" + eqs.dropLastCharacters (2) + ")");
+            }
             if (bassComp != nullptr)
             {   // a compressor as an older session saved it (settings, no mode) opens as Digital, from before the modes
                 juce::ValueTree old (te::IDs::PLUGIN);

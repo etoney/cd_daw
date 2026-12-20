@@ -1,5 +1,9 @@
 # Changelog
 
+## Next release
+- The EQ has three characters: Clean, Broad (wide, gentle, the classic passive-EQ low end and air) and Console (bells that tighten as you push them, punchy shelves). MIX picks one by track type. Its curves now follow an analog EQ's all the way to the top, so high boosts aren't narrow and brittle; the De-esser, Dynamic EQ, Mid/Side EQ and the rest use the same filters. Older sessions' EQs stay Clean until a new MIX.
+- The Limiter holds its ceiling as a true peak: a high note whose samples miss its peaks no longer slips past it.
+
 What changed in each release of CDMC Crucible. castledangermusic.com reads this file: when a new installer goes up on the Crucible page, the section for its version appears in the Change log box there, usually within the hour.
 
 - One `## VERSION - YYYY-MM-DD` heading per release, newest first. VERSION must match the installer's file name (CDMC_Crucible-v0.1.0-b51-macOS.zip, so write `## 0.1.0 build 51 - 2026-12-16`).

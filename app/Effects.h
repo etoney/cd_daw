@@ -10,6 +10,7 @@
 #include "DeadAirEngine.h"
 #include "CompressorEngine.h"
 #include "SaturationEngine.h"
+#include "EqDesign.h"
 #include "afterlife/AfterlifeEngine.h"
 
 namespace cdd
@@ -313,6 +314,7 @@ class EqEffect : public CDEffect
 {
 public:
     explicit EqEffect (te::PluginCreationInfo i) : CDEffect (i, {
+        { "character", "Character", 0, 2, 0, eqd::characterChoices() },
         { "highpass_hz", "High-pass", 20, 1000, 20, "Hz", 120 },
         { "low_hz", "Low freq", 40, 500, 120, "Hz", 140 },
         { "low_db", "Low", -18, 18, 0, "dB" },
@@ -330,41 +332,71 @@ public:
         { "mid4_q", "Mid 4 width (Q)", 0.3f, 16, 4, "", 2.0f },
         { "high_hz", "High freq", 2000, 16000, 8000, "Hz", 6000 },
         { "high_db", "High", -18, 18, 0, "dB" },
-        { "lowpass_hz", "Low-pass", 1000, 20000, 20000, "Hz", 8000 } }, 1.0f) {}
+        { "lowpass_hz", "Low-pass", 1000, 20000, 20000, "Hz", 8000 } }, 1.0f)
+    {   // opened from a session saved before the characters: its settings are there but no character (it stays Clean)
+        if (! state.hasProperty ("character") && state.getNumProperties() > 3)
+            for (auto* id : { "low_db", "mid1_db", "mid2_db", "high_db", "highpass_hz", "mid1_hz", "low_hz" })
+                if (state.hasProperty (id)) { state.setProperty (beforeCharId, true, nullptr); break; }
+    }
     CDD_EFFECT (EqEffect, "cdEq", "EQ", "eq")
+    static inline const juce::Identifier beforeCharId { "cdBeforeCharacters" };
+    bool fromBeforeCharacters() const { return (bool) state.getProperty (beforeCharId, false) && juce::roundToInt (p ("character")) == eqd::clean; }
+    void characterChosen() { state.removeProperty (beforeCharId, nullptr); }
 private:
     using F = juce::dsp::IIR::Filter<float>;
     using C = juce::dsp::IIR::Coefficients<float>;
     static constexpr int bands = 8;
-    static constexpr int nv = 18;
+    static constexpr int nv = 19;
     F f[bands][2];
     float last[nv] {};
     bool used[bands] {};
     void prepare (const juce::dsp::ProcessSpec&) override { for (auto& b : f) for (auto& x : b) x.reset(); std::fill (std::begin (last), std::end (last), -1.0f); }
     void resetState() override { for (auto& b : f) for (auto& x : b) x.reset(); }
+public:
+    /** Band b's filter (0 high-pass, 1 low shelf, 2-5 bells, 6 high shelf, 7 low-pass) for settings v, in its character. */
+    static C::Ptr band (int b, const float* v, double sr)
+    {
+        const int ch = juce::jlimit (0, 2, juce::roundToInt (v[0]));
+        const double nyq = sr * 0.499;
+        auto hz = [nyq] (float x) { return juce::jmin ((double) x, nyq); };
+        auto g = [] (float db) { return (double) juce::Decibels::decibelsToGain (db); };
+        switch (b)
+        {
+            case 0: return eqd::highPassC (sr, hz (v[1]));
+            case 1: return eqd::lowShelfC (sr, hz (v[2]), eqd::characterQ (ch, eqd::lowShelf, 0.71, v[3]), g (v[3]));
+            case 6: return eqd::highShelfC (sr, hz (v[16]), eqd::characterQ (ch, eqd::highShelf, 0.71, v[17]), g (v[17]));
+            case 7: return eqd::lowPassC (sr, hz (v[18]));
+            default:
+            {
+                const int k = 4 + (b - 2) * 3;   // mid1 at v[4..6], mid2 at v[7..9], ...
+                return eqd::peak (sr, hz (v[k]), eqd::characterQ (ch, eqd::bell, v[k + 2], v[k + 1]), g (v[k + 1]));
+            }
+        }
+    }
+    /** All the settings, in band()'s order. */
+    void settingsInto (float* v) const
+    {
+        static const char* ids[nv] { "character", "highpass_hz", "low_hz", "low_db", "mid1_hz", "mid1_db", "mid1_q", "mid2_hz", "mid2_db", "mid2_q",
+                                     "mid3_hz", "mid3_db", "mid3_q", "mid4_hz", "mid4_db", "mid4_q", "high_hz", "high_db", "lowpass_hz" };
+        for (int i = 0; i < nv; ++i) v[i] = stored (indexOf (ids[i]));
+    }
+private:
     void update()
     {
-        static const char* ids[nv] { "highpass_hz", "low_hz", "low_db", "mid1_hz", "mid1_db", "mid1_q", "mid2_hz", "mid2_db", "mid2_q",
+        static const char* ids[nv] { "character", "highpass_hz", "low_hz", "low_db", "mid1_hz", "mid1_db", "mid1_q", "mid2_hz", "mid2_db", "mid2_q",
                                      "mid3_hz", "mid3_db", "mid3_q", "mid4_hz", "mid4_db", "mid4_q", "high_hz", "high_db", "lowpass_hz" };
         float v[nv];
         for (int i = 0; i < nv; ++i) v[i] = p (ids[i]);
         if (std::equal (std::begin (v), std::end (v), std::begin (last))) return;
         std::copy (std::begin (v), std::end (v), std::begin (last));
-        const double sr = sampleRate, nyq = sr * 0.49;
-        auto g = [] (float db) { return juce::Decibels::decibelsToGain (db); };
-        auto hz = [nyq] (float x) { return juce::jmin ((double) x, nyq); };
-        C::Ptr c[bands] = {
-            C::makeHighPass (sr, hz (v[0])),
-            C::makeLowShelf (sr, hz (v[1]), 0.71f, g (v[2])),
-            C::makePeakFilter (sr, hz (v[3]), v[5], g (v[4])),
-            C::makePeakFilter (sr, hz (v[6]), v[8], g (v[7])),
-            C::makePeakFilter (sr, hz (v[9]), v[11], g (v[10])),
-            C::makePeakFilter (sr, hz (v[12]), v[14], g (v[13])),
-            C::makeHighShelf (sr, hz (v[15]), 0.71f, g (v[16])),
-            C::makeLowPass (sr, hz (v[17])) };
-        for (int b = 0; b < bands; ++b) for (auto& x : f[b]) *x.coefficients = *c[b];
-        const bool u[bands] = { v[0] > 20.5f, std::abs (v[2]) > 0.01f, std::abs (v[4]) > 0.01f, std::abs (v[7]) > 0.01f,
-                                std::abs (v[10]) > 0.01f, std::abs (v[13]) > 0.01f, std::abs (v[16]) > 0.01f, v[17] < 19990.0f };
+        const double sr = sampleRate;
+        for (int b = 0; b < bands; ++b)
+        {
+            auto c = band (b, v, sr);
+            for (auto& x : f[b]) *x.coefficients = *c;
+        }
+        const bool u[bands] = { v[1] > 20.5f, std::abs (v[3]) > 0.01f, std::abs (v[5]) > 0.01f, std::abs (v[8]) > 0.01f,
+                                std::abs (v[11]) > 0.01f, std::abs (v[14]) > 0.01f, std::abs (v[17]) > 0.01f, v[18] < 19990.0f };
         std::copy (std::begin (u), std::end (u), std::begin (used));
     }
     void process (juce::dsp::AudioBlock<float>& blk) override
@@ -1022,15 +1054,15 @@ public:
         double mag = 1.0;
         if (which == 0)
         {
-            mag *= C::makeLowShelf (sr, f (v ("mid_low_hz")), 0.71f, g (v ("mid_low_db")))->getMagnitudeForFrequency (hz, sr);
-            mag *= C::makePeakFilter (sr, f (v ("mid_mid_hz")), 0.9f, g (v ("mid_mid_db")))->getMagnitudeForFrequency (hz, sr);
-            mag *= C::makeHighShelf (sr, f (v ("mid_high_hz")), 0.71f, g (v ("mid_high_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= eqd::lowShelfC (sr, f (v ("mid_low_hz")), 0.71f, g (v ("mid_low_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= eqd::peak (sr, f (v ("mid_mid_hz")), 0.9f, g (v ("mid_mid_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= eqd::highShelfC (sr, f (v ("mid_high_hz")), 0.71f, g (v ("mid_high_db")))->getMagnitudeForFrequency (hz, sr);
         }
         else
         {
             if (v ("side_cut_hz") >= 20.0f) mag *= std::pow (C::makeHighPass (sr, f (v ("side_cut_hz")))->getMagnitudeForFrequency (hz, sr), 2.0);
-            mag *= C::makePeakFilter (sr, f (v ("side_mid_hz")), 0.9f, g (v ("side_mid_db")))->getMagnitudeForFrequency (hz, sr);
-            mag *= C::makeHighShelf (sr, f (v ("side_high_hz")), 0.71f, g (v ("side_high_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= eqd::peak (sr, f (v ("side_mid_hz")), 0.9f, g (v ("side_mid_db")))->getMagnitudeForFrequency (hz, sr);
+            mag *= eqd::highShelfC (sr, f (v ("side_high_hz")), 0.71f, g (v ("side_high_db")))->getMagnitudeForFrequency (hz, sr);
             mag *= g (v ("side_db"));
         }
         return juce::Decibels::gainToDecibels (mag, -60.0);
@@ -1052,13 +1084,13 @@ private:
         const double sr = sampleRate, nyq = sr * 0.49;
         auto g = [] (float d) { return juce::Decibels::decibelsToGain (d); };
         auto hz = [nyq] (float x) { return juce::jmin ((double) x, nyq); };
-        *mLow.coefficients = *C::makeLowShelf (sr, hz (v[0]), 0.71f, g (v[1]));
-        *mMid.coefficients = *C::makePeakFilter (sr, hz (v[2]), 0.9f, g (v[3]));
-        *mHigh.coefficients = *C::makeHighShelf (sr, hz (v[4]), 0.71f, g (v[5]));
+        *mLow.coefficients = *eqd::lowShelfC (sr, hz (v[0]), 0.71f, g (v[1]));
+        *mMid.coefficients = *eqd::peak (sr, hz (v[2]), 0.9f, g (v[3]));
+        *mHigh.coefficients = *eqd::highShelfC (sr, hz (v[4]), 0.71f, g (v[5]));
         auto hp = C::makeHighPass (sr, hz (juce::jmax (20.0f, v[6])));
         *sCut1.coefficients = *hp; *sCut2.coefficients = *hp;
-        *sMid.coefficients = *C::makePeakFilter (sr, hz (v[7]), 0.9f, g (v[8]));
-        *sHigh.coefficients = *C::makeHighShelf (sr, hz (v[9]), 0.71f, g (v[10]));
+        *sMid.coefficients = *eqd::peak (sr, hz (v[7]), 0.9f, g (v[8]));
+        *sHigh.coefficients = *eqd::highShelfC (sr, hz (v[9]), 0.71f, g (v[10]));
     }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
@@ -2282,7 +2314,7 @@ private:
                 if (std::abs (c - lastCut[b]) > 0.05f)
                 {
                     lastCut[b] = c;
-                    auto co = C::makePeakFilter (sampleRate, f, q, juce::Decibels::decibelsToGain (-c));
+                    auto co = eqd::peak (sampleRate, f, q, juce::Decibels::decibelsToGain (-c));
                     for (auto& fl : cut[b]) *fl.coefficients = *co;
                 }
                 for (int ch = 0; ch < chans; ++ch)
@@ -2348,7 +2380,7 @@ private:
             if (std::abs (duck - lastDuck) > 0.1f || hz != lastHz)
             {
                 lastDuck = duck; lastHz = hz;
-                auto c = juce::dsp::IIR::Coefficients<float>::makeLowShelf (sampleRate, juce::jmin ((double) hz, sampleRate * 0.45), 0.71f,
+                auto c = eqd::lowShelfC (sampleRate, juce::jmin ((double) hz, sampleRate * 0.45), 0.71f,
                                                                             juce::Decibels::decibelsToGain (-duck));
                 for (auto& f : shelf) *f.coefficients = *c;
             }
@@ -2409,7 +2441,7 @@ private:
             if (std::abs (cut - lastCut) > 0.1f)
             {
                 lastCut = cut;
-                auto c = C::makeHighShelf (sampleRate, hz, 0.71f, juce::Decibels::decibelsToGain (-cut));
+                auto c = eqd::highShelfC (sampleRate, hz, 0.71f, juce::Decibels::decibelsToGain (-cut));
                 for (auto& f : shelf) *f.coefficients = *c;
             }
             for (int ch = 0; ch < chans; ++ch)
@@ -2536,7 +2568,7 @@ private:
                 if (std::abs (sl.cut - sl.lastCut) > 0.1f || sl.hz != sl.lastHz || q != sl.lastQ)
                 {
                     sl.lastCut = sl.cut; sl.lastHz = sl.hz; sl.lastQ = q;
-                    auto c = juce::dsp::IIR::Coefficients<float>::makePeakFilter (sampleRate, sl.hz, q, juce::Decibels::decibelsToGain (-sl.cut));
+                    auto c = eqd::peak (sampleRate, sl.hz, q, juce::Decibels::decibelsToGain (-sl.cut));
                     for (auto& f : sl.f) *f.coefficients = *c;
                 }
                 for (int ch = 0; ch < chans; ++ch)
@@ -2662,7 +2694,7 @@ public:
         { "release_ms", "Release", 10, 1000, 100, "ms", 100 },
         { "output_db", "Output", -30, 0, 0, "dB" } }, 1.0f) {}   // on a track: gain in, the same out, so only the peaks change
     CDD_EFFECT (LimiterEffect, "cdLimiter", "Limiter", "limiter")
-    int latencySamples() const override { return look; }
+    int latencySamples() const override { return look + truePeak.latency(); }
     /** The most it turned the sound down (dB) since the last call: the mastering page's gain-reduction meter. */
     float takeReductionDb() { return reduction.exchange (0.0f); }
 private:
@@ -2673,8 +2705,10 @@ private:
     double boxSum = 0;
     float rel = 1.0f;
     float hist[2][4] {};
+    dom::TruePeakStage truePeak;   // the last word on the ceiling: measured at 4x, held with a short look-ahead dip
     void prepare (const juce::dsp::ProcessSpec& s) override
     {
+        truePeak.prepare (s.sampleRate, (int) s.maximumBlockSize);
         look = juce::jmax (8, (int) std::lround (s.sampleRate * 0.005));
         delayL.assign ((size_t) look, 0.0f); delayR.assign ((size_t) look, 0.0f);
         box.assign ((size_t) look, 1.0f);
@@ -2729,9 +2763,16 @@ private:
             const float outL = delayL[(size_t) pos] * g, outR = delayR[(size_t) pos] * g;
             delayL[(size_t) pos] = l; delayR[(size_t) pos] = r;
             pos = (pos + 1) % look;
-            L[i] = juce::jlimit (-ceiling, ceiling, outL) * outG;
-            if (R != nullptr) R[i] = juce::jlimit (-ceiling, ceiling, outR) * outG;
+            L[i] = outL;
+            if (R != nullptr) R[i] = outR;
         }
+        // what slips past the estimate above (a high note whose samples miss its peaks) is caught here, between the
+        // samples too, without clipping: the ceiling holds as a true peak
+        {
+            float* ptrs[2] { L, R != nullptr ? R : L };
+            truePeak.process (ptrs, R != nullptr ? 2 : 1, (int) blk.getNumSamples(), ceiling * 0.999f, true);
+        }
+        if (outG != 1.0f) blk.multiplyBy (outG);
         const float red = -juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, lowest));
         float prev = reduction.load();
         while (red > prev && ! reduction.compare_exchange_weak (prev, red)) {}

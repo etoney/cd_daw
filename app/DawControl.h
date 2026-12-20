@@ -565,7 +565,9 @@ public:
             r.getDynamicObject()->setProperty ("did", pf->summary());
         }
         if (auto* co = dynamic_cast<CompressorEffect*> (&fx); co != nullptr && co->fromBeforeModes())
-            r.getDynamicObject()->setProperty ("before_modes", true);   // saved before the modes: the plain (Digital, hard knee) sound
+            r.getDynamicObject()->setProperty ("before_modes", true);
+        if (auto* eq = dynamic_cast<EqEffect*> (&fx); eq != nullptr && eq->fromBeforeCharacters())
+            r.getDynamicObject()->setProperty ("before_modes", true);   // an EQ from before the characters (Clean)   // saved before the modes: the plain (Digital, hard knee) sound
         if (auto* cu = dynamic_cast<CleanupEffect*> (&fx))
         {
             const auto [secs, breaths] = cu->totals();
@@ -1286,6 +1288,8 @@ private:
                     if (auto* co = dynamic_cast<CompressorEffect*> (&fx)) co->modeChosen();
                     if (auto* sa = dynamic_cast<SaturationEffect*> (&fx)) sa->modeChosen();
                 }
+                if (nv.name.toString() == "character")
+                    if (auto* eq = dynamic_cast<EqEffect*> (&fx)) eq->characterChosen();
                 if (nv.value.isString() && ! nv.value.toString().containsOnly ("0123456789.-"))
                 {   // a choice by its name ("mode": "Opto")
                     const auto choices = juce::StringArray::fromTokens (fx.getParamDefs()[(size_t) i].unit, "|", "");

@@ -20,18 +20,16 @@ struct EqResponse
 {
     static double db (CDEffect& eq, double hz, double sr = 48000.0)
     {
-        using C = juce::dsp::IIR::Coefficients<float>;
-        auto v = [&eq] (const juce::String& id) { return eq.stored (eq.indexOf (id)); };
-        auto gain = [] (float d) { return juce::Decibels::decibelsToGain (d); };
-        const double nyq = sr * 0.49;
-        auto f = [nyq] (float x) { return (float) juce::jmin ((double) x, nyq); };
+        auto* e = dynamic_cast<EqEffect*> (&eq);
+        if (e == nullptr) return 0.0;
+        float v[19];
+        e->settingsInto (v);
         double mag = 1.0;
-        if (v ("highpass_hz") > 20.5f) mag *= C::makeHighPass (sr, f (v ("highpass_hz")))->getMagnitudeForFrequency (hz, sr);
-        mag *= C::makeLowShelf (sr, f (v ("low_hz")), 0.71f, gain (v ("low_db")))->getMagnitudeForFrequency (hz, sr);
-        for (juce::String b : { "mid1", "mid2", "mid3", "mid4" })
-            mag *= C::makePeakFilter (sr, f (v (b + "_hz")), v (b + "_q"), gain (v (b + "_db")))->getMagnitudeForFrequency (hz, sr);
-        mag *= C::makeHighShelf (sr, f (v ("high_hz")), 0.71f, gain (v ("high_db")))->getMagnitudeForFrequency (hz, sr);
-        if (v ("lowpass_hz") < 19990.0f) mag *= C::makeLowPass (sr, f (v ("lowpass_hz")))->getMagnitudeForFrequency (hz, sr);
+        for (int b = 0; b < 8; ++b)
+        {
+            if ((b == 0 && v[1] <= 20.5f) || (b == 7 && v[18] >= 19990.0f)) continue;
+            mag *= EqEffect::band (b, v, sr)->getMagnitudeForFrequency (hz, sr);
+        }
         return juce::Decibels::gainToDecibels (mag, -60.0);
     }
 };
@@ -99,6 +97,8 @@ public:
                             if (auto* co = dynamic_cast<CompressorEffect*> (fx.get())) co->modeChosen();
                             if (auto* sa = dynamic_cast<SaturationEffect*> (fx.get())) sa->modeChosen();
                         }
+                        if (juce::String (fx->getParamDefs()[(size_t) i].id) == "character")
+                            if (auto* eq = dynamic_cast<EqEffect*> (fx.get())) eq->characterChosen();
                         refresh();
                     };
                     addChildComponent (b);
