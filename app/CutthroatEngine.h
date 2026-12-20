@@ -10,6 +10,7 @@
 //           SCRAPS (listen to only what the clipper chops off), and a final
 //           safety clamp so the output never goes past the CEILING.
 #include <juce_dsp/juce_dsp.h>
+#include "DominatrixEngine.h"   // its true-peak stage: the ceiling, held without clipping at the base rate
 #include <array>
 #include <cmath>
 
@@ -81,7 +82,8 @@ public:
                 (size_t) maxCh, (size_t) f, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
             os[(size_t) f]->initProcessing ((size_t) blockMax);
         }
-        maxLatency = (int) std::lround (os[3]->getLatencyInSamples()) + 4;
+        peak.prepare (sampleRate, blockMax);
+        maxLatency = (int) std::lround (os[3]->getLatencyInSamples()) + peak.latency() + 4;
         dry.setSize (maxCh, blockMax);
         for (auto& d : dryDelay) { d.assign ((size_t) maxLatency + (size_t) blockMax + 8, 0.0f); }
         writePos = 0;
@@ -94,7 +96,7 @@ public:
 
     int latencyFor (int osIndex) const
     {
-        return osIndex <= 0 || os[(size_t) osIndex] == nullptr ? 0 : (int) std::lround (os[(size_t) osIndex]->getLatencyInSamples());
+        return (osIndex <= 0 || os[(size_t) osIndex] == nullptr ? 0 : (int) std::lround (os[(size_t) osIndex]->getLatencyInSamples())) + peak.latency();
     }
     int getLatency() const { return latencyFor (activeOs < 0 ? 0 : activeOs); }
 
@@ -199,6 +201,21 @@ private:
         float outPk = 0.0f;
         std::array<float, kChunk> gMix, gOut;
         for (int i = 0; i < n; ++i) { gMix[(size_t) i] = mixAmt.getNextValue(); gOut[(size_t) i] = outGain.getNextValue(); }
+        if (dcOn)
+            for (int c = 0; c < numCh; ++c)
+            {
+                auto* y = ch[c] + off;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float o = y[i] - dcX[(size_t) c] + dcCoef * dcY[(size_t) c];
+                    dcX[(size_t) c] = y[i]; dcY[(size_t) c] = o; y[i] = o;
+                }
+            }
+        {   // the guaranteed ceiling: a look-ahead dip on the small overshoot that band-limiting the clipped wave leaves
+            // (clipping it again here, at the base rate, would fold harmonics back down as grit)
+            float* ptrs[maxCh] = { ch[0] + off, numCh > 1 ? ch[1] + off : ch[0] + off };
+            peak.process (ptrs, numCh, n, gCeil[n - 1] * 0.999f, ! delta);   // a hair under: its estimate can be a thousandth of a dB short
+        }
         for (int c = 0; c < numCh; ++c)
         {
             auto* y = ch[c] + off;
@@ -206,12 +223,6 @@ private:
             for (int i = 0; i < n; ++i)
             {
                 float v = y[i];
-                if (dcOn)
-                {
-                    const float o = v - dcX[(size_t) c] + dcCoef * dcY[(size_t) c];
-                    dcX[(size_t) c] = v; dcY[(size_t) c] = o; v = o;
-                }
-                if (! delta) v = juce::jlimit (-gCeil[i], gCeil[i], v);   // guaranteed ceiling
                 const float m = gMix[(size_t) i];
                 // SCRAPS: only what was chopped off. Otherwise blend the dry signal back in
                 // (with GAIN MATCH the dry is lifted by the input gain too, so the
@@ -233,6 +244,7 @@ private:
     int blockMax = 512, maxLatency = 0, activeOs = -1, lastMode = -1;
     Params prm;
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 4> os;
+    dom::TruePeakStage peak;
     juce::AudioBuffer<float> dry;
     std::array<std::vector<float>, maxCh> dryDelay;
     size_t writePos = 0;

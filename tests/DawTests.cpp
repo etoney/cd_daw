@@ -2705,6 +2705,29 @@ int main (int argc, char** argv)
                 check (std::abs (comb) < 0.5, "a 50% blend stays in time with the dry sound (8 kHz " + juce::String (comb, 2) + " dB)");
                 sa->set (sa->indexOf ("mix"), 1.0f);
                 sa->deinitialise();
+                // Glue (Dominatrix) and Clipper (Cutthroat) run at 4x too: pushed hard on a high note, nothing folds back down
+                auto foldBack = [&] (cdd::CDEffect* fx, juce::var settings, double& a1, double& a2)
+                {
+                    fx->initialise ({ s.edit().getTransport().getPosition(), sr, 512 });
+                    for (auto& nv : settings.getDynamicObject()->getProperties()) fx->set (fx->indexOf (nv.name.toString()), (float) (double) nv.value);
+                    auto b = sine (5000, 0.5);
+                    fx->reset();
+                    for (int i = 0; i < b.getNumSamples(); i += 512)
+                    {
+                        juce::AudioBuffer<float> blk (b.getArrayOfWritePointers(), 2, i, juce::jmin (512, b.getNumSamples() - i));
+                        te::PluginRenderContext rc (&blk, juce::AudioChannelSet::stereo(), 0, blk.getNumSamples(), nullptr, 0.0,
+                                                    te::TimeRange (te::TimePosition::fromSeconds (i / sr), te::TimeDuration::fromSeconds (blk.getNumSamples() / sr)), true, false, false, true);
+                        fx->applyToBuffer (rc);
+                    }
+                    const double f = spectrumDb (b, 5000); a1 = spectrumDb (b, 9100) - f; a2 = spectrumDb (b, 19100) - f;
+                    fx->deinitialise();
+                };
+                double d1, d2, c1, c2;
+                foldBack (cdd::Session::addEffect (tr, "dominatrix"), cdd::obj ({ { "discipline", 1.0 }, { "saturation", 1.0 }, { "type", 4 }, { "ceiling", 0 } }), d1, d2);
+                foldBack (cdd::Session::addEffect (tr, "clipper"), cdd::obj ({ { "drive_db", 18 }, { "ceiling_db", -12 }, { "mode", 1 }, { "shape", 0 } }), c1, c2);
+                std::printf ("    pushed hard at 5 kHz, fold-back at 9.1 / 19.1 kHz: Dominatrix %.0f / %.0f dB, Cutthroat %.0f / %.0f dB\n", d1, d2, c1, c2);
+                check (d1 < -60 && d2 < -50, "Glue (Dominatrix) at 4x: hard saturation doesn't fold harmonics back down");
+                check (c1 < -60 && c2 < -50, "Clipper (Cutthroat) at 4x: hard clipping doesn't fold harmonics back down");
                 // one from an older session: its old sound, shown as classic
                 juce::ValueTree old (te::IDs::PLUGIN);
                 old.setProperty (te::IDs::type, cdd::SaturationEffect::xmlTypeName, nullptr);
@@ -3943,7 +3966,7 @@ int main (int argc, char** argv)
         s.renderMix (out, 32);
         auto r2 = readWav (out);
         check (peak (r2) <= juce::Decibels::decibelsToGain (-6.0f) + 1e-4f && std::abs (rms (r2.buf) - masterRms) > 1e-3f,
-               "Cutthroat Aggressive: a different (denser) sound, the same ceiling");
+               "Cutthroat Aggressive: a different (denser) sound, the same ceiling (peak " + juce::String (juce::Decibels::gainToDecibels (peak (r2)), 3) + " dB)");
     }
 
     if (only.isEmpty() || only == "afterlife")
