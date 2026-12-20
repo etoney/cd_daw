@@ -5,6 +5,7 @@
 // choices. Under each card, the level coming out of it. The spectrum of what you hear stays pinned under the chain.
 #include "Session.h"
 #include "NeonTheme.h"
+#include "PreviewPlayer.h"
 
 namespace cdd
 {
@@ -1026,6 +1027,11 @@ class ChangesPanel : public juce::Component
 public:
     /** keep / reject: (command, change id or "all") -> runs it through the DAW's commands */
     std::function<void(const juce::String&, const juce::String&)> onDecide;
+    /** The suggestions' PLAY: the player, and what a press does (the view stops the song first). */
+    PreviewPlayer* previewPlayer = nullptr;
+    std::function<void (const juce::File&)> onPlayPreview;
+    /** What's playing changed: the PLAY buttons follow. */
+    void previewChanged() { if (songs != nullptr) songs->update(); }
 
     explicit ChangesPanel (Session& s) : session (s)
     {
@@ -1049,7 +1055,8 @@ public:
         auto sg = session.edit().state.getChildWithName ("CDSUGGEST");
         if (sg.isValid() && sg.getNumChildren() > 0)
         {
-            songs = std::make_unique<SongsCard> (sg);
+            songs = std::make_unique<SongsCard> (sg, previewPlayer);
+            songs->onPlay = [this] (const juce::File& f) { if (onPlayPreview) onPlayPreview (f); };
             list.addAndMakeVisible (*songs);
         }
         auto rv = session.edit().state.getChildWithName ("CDREVIEW");
@@ -1129,33 +1136,84 @@ private:
     };
     std::unique_ptr<ReviewCard> review;
 
-    /** Claude's reference suggestions: songs in the stems' own genre, each with why it fits. */
+    /** Claude's reference suggestions: songs in the stems' own genre, each with why it fits, and PLAY for the
+        30-second preview each was checked on. */
     struct SongsCard : public juce::Component
     {
-        explicit SongsCard (juce::ValueTree v) : songs (v) {}
-        juce::ValueTree songs;
-        juce::AttributedString text() const
+        SongsCard (juce::ValueTree v, PreviewPlayer* p) : songs (v), player (p)
         {
-            juce::AttributedString a;
-            bool first = true;
             for (auto s : songs)
             {
-                a.append (juce::String (first ? "" : "\n\n") + s["artist"].toString() + "  /  " + s["title"].toString(), neo::font (12.5f, true), neo::text);
-                juce::StringArray more;
-                if (s["album"].toString().isNotEmpty()) more.add (s["album"].toString());
-                if (s["year"].toString().isNotEmpty()) more.add (s["year"].toString());
-                if (! more.isEmpty()) a.append ("\n" + more.joinIntoString (", "), neo::font (11.5f), neo::textFaint);
-                if (s["why"].toString().isNotEmpty()) a.append ("\n" + s["why"].toString(), neo::font (12.0f), neo::textDim);
-                if (s["checked"].toString().isNotEmpty()) a.append ("\n" + s["checked"].toString().substring (0, 1).toUpperCase() + s["checked"].toString().substring (1), neo::font (11.0f), neo::textFaint);
-                first = false;
+                auto* b = buttons.add (new juce::TextButton ("PLAY"));
+                const juce::File f (s["preview"].toString());
+                const bool can = player != nullptr && s["preview"].toString().isNotEmpty() && f.existsAsFile();
+                b->setEnabled (can);
+                b->setTooltip (can ? "Play the 30-second preview Crucible checked this song on (your song stops while it plays)"
+                                   : "No preview kept for this one");
+                b->onClick = [this, f]
+                {
+                    if (player == nullptr) return;
+                    if (player->current() == f) player->stop();
+                    else if (onPlay) onPlay (f);
+                };
+                addAndMakeVisible (b);
             }
-            a.append ("\n\nDrop your copy of one on the REFERENCE lane to use it.", neo::font (11.5f), neo::textFaint);
+            update();
+        }
+        juce::ValueTree songs;
+        PreviewPlayer* player = nullptr;
+        std::function<void (const juce::File&)> onPlay;   // stops the song, then plays the preview
+        juce::OwnedArray<juce::TextButton> buttons;
+        static constexpr int buttonW = 58;
+
+        /** The buttons follow what's playing. */
+        void update()
+        {
+            int i = 0;
+            for (auto s : songs)
+                if (auto* b = buttons[i++])
+                {
+                    const bool on = player != nullptr && s["preview"].toString().isNotEmpty() && player->current() == juce::File (s["preview"].toString());
+                    b->setButtonText (on ? "STOP" : "PLAY");
+                    b->setToggleState (on, juce::dontSendNotification);
+                }
+            repaint();
+        }
+        static juce::AttributedString songText (const juce::ValueTree& s)
+        {
+            juce::AttributedString a;
+            a.append (s["artist"].toString() + "  /  " + s["title"].toString(), neo::font (12.5f, true), neo::text);
+            juce::StringArray more;
+            if (s["album"].toString().isNotEmpty()) more.add (s["album"].toString());
+            if (s["year"].toString().isNotEmpty()) more.add (s["year"].toString());
+            if (! more.isEmpty()) a.append ("\n" + more.joinIntoString (", "), neo::font (11.5f), neo::textFaint);
+            if (s["why"].toString().isNotEmpty()) a.append ("\n" + s["why"].toString(), neo::font (12.0f), neo::textDim);
+            if (s["checked"].toString().isNotEmpty()) a.append ("\n" + s["checked"].toString().substring (0, 1).toUpperCase() + s["checked"].toString().substring (1), neo::font (11.0f), neo::textFaint);
             return a;
         }
+        static juce::AttributedString footText()
+        {
+            juce::AttributedString a;
+            a.append ("Drop your copy of one on the REFERENCE lane to use it.", neo::font (11.5f), neo::textFaint);
+            return a;
+        }
+        static int layoutHeight (const juce::AttributedString& a, int w) { juce::TextLayout t; t.createLayout (a, (float) w); return (int) std::ceil (t.getHeight()); }
         int heightFor (int w) const
         {
-            juce::TextLayout t; t.createLayout (text(), (float) (w - 28));
-            return 34 + (int) std::ceil (t.getHeight()) + 12;
+            const int tw = w - 28 - buttonW - 8;
+            int h = 34;
+            for (auto s : songs) h += juce::jmax (24, layoutHeight (songText (s), tw)) + 14;
+            return h + layoutHeight (footText(), w - 28) + 12;
+        }
+        void resized() override
+        {
+            const int tw = getWidth() - 28 - buttonW - 8;
+            int y = 8 + 18 + 6, i = 0;
+            for (auto s : songs)
+            {
+                if (auto* b = buttons[i++]) b->setBounds (getWidth() - 14 - buttonW, y, buttonW, 22);
+                y += juce::jmax (24, layoutHeight (songText (s), tw)) + 14;
+            }
         }
         void paint (juce::Graphics& g) override
         {
@@ -1167,7 +1225,27 @@ private:
             g.setFont (neo::caps (10.5f)); g.setColour (neo::amber);
             g.drawText ("REFERENCE SUGGESTIONS" + (genre.isEmpty() ? juce::String() : "  /  " + genre.toUpperCase()), area.removeFromTop (18), juce::Justification::centredLeft, true);
             area.removeFromTop (6);
-            juce::TextLayout t; t.createLayout (text(), (float) area.getWidth());
+            const int tw = area.getWidth() - buttonW - 8;
+            int i = 0;
+            for (auto s : songs)
+            {
+                const auto a = songText (s);
+                const int h = juce::jmax (24, layoutHeight (a, tw));
+                juce::TextLayout t; t.createLayout (a, (float) tw);
+                t.draw (g, area.removeFromTop (h).withWidth (tw).toFloat());
+                if (player != nullptr && s["preview"].toString().isNotEmpty() && player->current() == juce::File (s["preview"].toString()))
+                {   // how far through the preview
+                    if (auto* b = buttons[i])
+                    {
+                        auto bar = b->getBounds().toFloat().withY ((float) b->getBottom() + 3.0f).withHeight (2.0f);
+                        g.setColour (neo::textFaint.withAlpha (0.4f)); g.fillRect (bar);
+                        g.setColour (neo::amber); g.fillRect (bar.withWidth (bar.getWidth() * (float) juce::jlimit (0.0, 1.0, player->progress())));
+                    }
+                }
+                area.removeFromTop (14);
+                ++i;
+            }
+            juce::TextLayout t; t.createLayout (footText(), (float) area.getWidth());
             t.draw (g, area.toFloat());
         }
     };

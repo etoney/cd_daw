@@ -239,7 +239,7 @@
   <ul>
     <li><b>Add it</b> by dropping the file on the REFERENCE lane (it lights up and says <i>Drop to add as a reference</i>), or with <span class="pill">+</span>. Use a lossless copy if you can (see below); an MP3 or AAC is accepted. You can keep several and switch between them in the lane's list; <span class="pill">X</span> removes one.</li>
     <li><b>Hold REF</b> (or <kbd>R</kbd>) to hear it in place of your mix, from the same spot and matched in loudness, so you compare the sound, not the volume.</li>
-    <li><b>SUGGEST</b> asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with the same kind of band and energy, then a similar sound and tempo, each with why it fits. Before they're listed, Crucible measures each one on its free 30-second preview from Apple against your song and leaves out any that don't fit, so you don't buy a song only to find it's a poor reference. Each says <i>Checked on a 30-second preview</i>, or that no preview could be found. They appear in CLAUDE'S CHANGES. Crucible can't download songs: drop your own copy of the one you like on the lane.</li>
+    <li><b>SUGGEST</b> asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with the same kind of band and energy, then a similar sound and tempo, each with why it fits. Before they're listed, Crucible measures each one on its free 30-second preview from Apple against your song and leaves out any that don't fit, so you don't buy a song only to find it's a poor reference. Each says <i>Checked on a 30-second preview</i>, or that no preview could be found. They appear in CLAUDE'S CHANGES, each with <b>PLAY</b> to hear the preview it was checked on (your song stops while it plays; press again, or play your song, to stop it). Crucible can't download whole songs: drop your own copy of the one you like on the lane.</li>
     <li><b>The reference check.</b> When you add or pick a reference, Crucible measures it against your stems: the low end, the top end and how much the loudness moves. If it's far off (a piano ballad for a full-band song, say), an amber <i>REFERENCE CHECK</i> card at the top of CLAUDE'S CHANGES says what's off, before MIX starts. MIX also stops moving a band that isn't getting closer pass after pass and adds it to that card, rather than cutting or boosting more and more tracks to chase it.</li>
   </ul>
   <div class="tip"><b>USE A LOSSLESS REFERENCE.</b> We strongly recommend a WAV, AIFF, FLAC or ALAC copy of the reference (a CD rip, a download from Bandcamp or Qobuz, or a lossless purchase), not an MP3, AAC or a recording from a streaming service. Crucible measures the reference closely and mixes and masters toward those numbers, so whatever the file has lost is copied into your song:
@@ -304,6 +304,7 @@
   <figure><img src="img/working.jpg" style="max-width:420px" alt="The working window while mixing, with a STOP button"><figcaption>The working window.</figcaption></figure>
   <h3>Lazy Mode</h3>
   <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes. After your turn, START REFINE reads <b>START REFINE + MASTER</b>: it refines around your changes, keeps them, and goes straight on to MASTER without going back to MIX. The session remembers it.</p>
+  <p><b>Changing the reference after a mix:</b> the new one is checked when you pick it, and the old one's warning goes. Nothing reruns by itself. MIX AGAIN fits the whole mix to the new reference (best if you haven't made changes of your own yet); REFINE keeps your changes and moves toward it, but only part of the way if the two references are very different.</p>
   <h3>The report</h3>
   <p>Mix › <b>Report</b> shows what Crucible did and why, step by step: what it found, what it changed, how close it got to the reference.</p>
 </section>
@@ -378,11 +379,11 @@
     <li><b>A review before MIX</b> fixes the setup (track types, mutes, levels); then press MIX.</li>
   </ul>
   <ol class="steps">
-    <li>Mix › Claude › <b>API Key and Model…</b></li>
+    <li>File › Claude › <b>API Key and Model…</b></li>
     <li>Paste your API key and pick the model: Claude Opus 5.5 (best, the default), Sonnet 5.5, or Haiku 5.5 (quickest).</li>
     <li>Save. Crucible switches to API Mode.</li>
   </ol>
-  <p><b>Switching back and forth:</b> Mix › Claude › <b>Desktop Mode (the Claude App)</b> or <b>API Mode (Your API Key)</b>. The key stays saved either way, so you can go back to API Mode any time without typing it again. The menu shows which mode is on. To remove the key, clear it in API Key and Model.</p>
+  <p><b>Switching back and forth:</b> File › Claude › <b>Desktop Mode (the Claude App)</b> or <b>API Mode (Your API Key)</b>. The key stays saved either way, so you can go back to API Mode any time without typing it again. The menu shows which mode is on. To remove the key, clear it in API Key and Model.</p>
   <div class="warn">Use is billed to your API account by Anthropic, separately from a Claude subscription. The key is kept in Crucible's settings on this computer.</div>
 </section>
 
@@ -428,10 +429,10 @@
   <p>On the Mac, Crucible's menus are in the menu bar at the top of the screen; on Windows, along the top of the window.</p>
   <div class="tbl"><table>
     <tr><th style="width:18%">MENU</th><th>WHAT'S IN IT</th></tr>
-    <tr><td>File</td><td>New Project, Open, Projects, Save, Save As, Add Stems, Add a Reference Song, Song Settings (Lead-in and Tail), Export, Show the Exports Folder.</td></tr>
+    <tr><td>File</td><td>New Project, Open, Projects, Save, Save As, Add Stems, Add a Reference Song, Song Settings (Lead-in and Tail), Export, Show the Exports Folder, Claude (Desktop Mode or API Mode, the API key and model), Audio Settings.</td></tr>
     <tr><td>Edit</td><td>Undo, Redo, Drop a Section Marker, Remove the Picked Marker.</td></tr>
-    <tr><td>Transport</td><td>Play/Stop, Back to the Start, Loop, Snap to Beats, Audio Settings.</td></tr>
-    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions, Claude (Desktop Mode or API Mode, the API key and model).</td></tr>
+    <tr><td>Transport</td><td>Play/Stop, Back to the Start, Loop, Snap to Beats.</td></tr>
+    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions.</td></tr>
     <tr><td>View</td><td>Buses, Chain, Claude's Changes, Mastering Page, Zoom In, Zoom Out.</td></tr>
     <tr><td>Help</td><td>Keyboard Shortcuts, Report a Bug, Crucible on castledangermusic.com, About Crucible.</td></tr>
   </table></div>
@@ -447,7 +448,7 @@
     <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
     <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
     <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>
-    <tr><td>No sound</td><td>Transport › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>
+    <tr><td>No sound</td><td>File › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>
   </table></div>
   <p>Found a bug? Help › <b>Report a Bug</b> opens the bug tracker on castledangermusic.com.</p>
 </section>

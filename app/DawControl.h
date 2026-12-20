@@ -1672,6 +1672,7 @@ private:
                     juce::ValueTree song ("SONG");
                     for (auto* k : { "artist", "title", "album", "year", "why" }) song.setProperty (k, x.getProperty (k, "").toString(), nullptr);
                     song.setProperty ("checked", fit["note"].toString(), nullptr);
+                    if (fit["preview"].toString().isNotEmpty()) song.setProperty ("preview", fit["preview"].toString(), nullptr);   // for PLAY
                     sg.appendChild (song, nullptr);
                 }
             if (offered == 0) throw CommandError ("post suggestions [{artist, title, album, year, why}] and the genre");
@@ -1685,6 +1686,16 @@ private:
                 }
                 throw CommandError ("none of these fit the song when measured on their 30-second previews: " + why.joinIntoString (", ").toStdString()
                                     + ". Suggest others whose band and energy match the stems (see lineup and sound_now), and post again.");
+            }
+            {   // previews of songs no longer listed go
+                juce::StringArray keep;
+                for (auto song : sg) if (song["preview"].toString().isNotEmpty()) keep.add (song["preview"].toString());
+                for (auto song : state.getChildWithName ("CDSUGGEST"))
+                {
+                    const auto p = song["preview"].toString();
+                    if (p.isNotEmpty() && ! keep.contains (p) && juce::File (p).isAChildOf (RefFit::previewFolder())) juce::File (p).deleteFile();
+                }
+                RefFit::tidyPreviews (keep);
             }
             state.removeChild (state.getChildWithName ("CDSUGGEST"), nullptr);
             state.appendChild (sg, nullptr);
@@ -1736,6 +1747,9 @@ private:
         return result;
     }
     Measure suggestSong;   // the song as it sounded when suggestions were asked for
+public:
+    Measure measureMixNowForTests() { return measureMixNow(); }
+private:
     Measure measureMixNow()
     {
         if (session.tracks().isEmpty()) return {};

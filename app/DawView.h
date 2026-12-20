@@ -4,6 +4,7 @@
 #include "NeonTheme.h"
 #include "ChainPanel.h"
 #include "ReferencePlayer.h"
+#include "PreviewPlayer.h"
 #include "ProjectsScreen.h"
 #include "ClaudeApi.h"
 #include "MeterBar.h"
@@ -1776,6 +1777,14 @@ public:
         addAndMakeVisible (side);
         addAndMakeVisible (refLane);
         chainPanel.setFooter (&spectrum, SpectrumView::height);   // the spectrum stays put under the chain
+        side.getChanges().previewPlayer = &previewPlayer;
+        side.getChanges().onPlayPreview = [this] (const juce::File& f)
+        {   // the song stops while a preview plays
+            if (session.transport().isPlaying()) session.transport().stop (false, false);
+            if (! previewPlayer.play (f)) showActivity ("That preview couldn't be played on this computer", false);
+            repaintAll();
+        };
+        previewPlayer.onChange = [this] { side.getChanges().previewChanged(); };
         side.getChanges().onDecide = [this] (const juce::String& cmd, const juce::String& id)
         {
             try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
@@ -2788,7 +2797,7 @@ private:
         auto* w = new juce::AlertWindow ("API Mode",
             "With your own Anthropic API key, Crucible asks Claude directly: the review after MASTER, REVIEW and SUGGEST answer "
             "right here, no pasting, and reviews make their own changes (after MASTER: REFINE, MASTER and review again, up to 3 rounds). Use is billed to your API account by Anthropic. The key is kept in Crucible's settings on this "
-            "computer. Mix > Claude switches between API Mode and Desktop Mode (requests copied to paste into the Claude app) "
+            "computer. File > Claude switches between API Mode and Desktop Mode (requests copied to paste into the Claude app) "
             "without clearing the key.",
             juce::MessageBoxIconType::NoIcon, this);
         w->addTextEditor ("key", ClaudeApi::key(), "API key", true);
@@ -2842,6 +2851,16 @@ private:
                 m.addSeparator();
                 m.addItem (item (108, "Export...", cmd + "E", any));
                 m.addItem (item (109, "Show the Exports Folder"));
+                m.addSeparator();
+                {   // which way Claude is asked: the Claude app (Desktop Mode) or your own API key (API Mode); the key stays either way
+                    juce::PopupMenu mode;
+                    mode.addItem (item (411, "Desktop Mode (the Claude App)", {}, true, ! ClaudeApi::on()));
+                    mode.addItem (item (412, ClaudeApi::hasKey() ? juce::String ("API Mode (Your API Key)") : juce::String ("API Mode (Add a Key First)"), {}, ClaudeApi::hasKey(), ClaudeApi::on()));
+                    mode.addSeparator();
+                    mode.addItem (item (410, "API Key and Model..."));
+                    m.addSubMenu (ClaudeApi::on() ? "Claude: API Mode" : "Claude: Desktop Mode", mode);
+                }
+                m.addItem (item (305, "Audio Settings..."));
                 break;
             case 1:
                 m.addItem (item (201, "Undo", cmd + "Z", session.edit().getUndoManager().canUndo()));
@@ -2855,8 +2874,6 @@ private:
                 m.addItem (item (302, "Back to the Start", "Home"));
                 m.addItem (item (303, "Loop", "L", true, session.looping()));
                 m.addItem (item (304, "Snap to Beats", {}, true, view.snap));
-                m.addSeparator();
-                m.addItem (item (305, "Audio Settings..."));
                 break;
             case 3:
                 m.addItem (item (401, autoMix.lazyMode() ? "Start Mix + Master" : "Start Mix", {}, any && ! running));
@@ -2870,15 +2887,6 @@ private:
                 m.addItem (item (407, "Suggest Reference Songs", {}, any));
                 m.addItem (item (408, "What Crucible Did (Report)"));
                 m.addItem (item (409, "Mix Versions..."));
-                m.addSeparator();
-                {   // which way Claude is asked: the Claude app (Desktop Mode) or your own API key (API Mode); the key stays either way
-                    juce::PopupMenu mode;
-                    mode.addItem (item (411, "Desktop Mode (the Claude App)", {}, true, ! ClaudeApi::on()));
-                    mode.addItem (item (412, ClaudeApi::hasKey() ? juce::String ("API Mode (Your API Key)") : juce::String ("API Mode (Add a Key First)"), {}, ClaudeApi::hasKey(), ClaudeApi::on()));
-                    mode.addSeparator();
-                    mode.addItem (item (410, "API Key and Model..."));
-                    m.addSubMenu (ClaudeApi::on() ? "Claude: API Mode" : "Claude: Desktop Mode", mode);
-                }
                 break;
             case 4:
                 m.addItem (item (501, "Show Buses", {}, true, busesShown()));
@@ -3334,7 +3342,7 @@ private:
         startedByHold = false;   // play/stop now belongs to you
         auto& tr = session.transport();
         if (tr.isPlaying()) tr.stop (false, false);
-        else tr.play (false);
+        else { previewPlayer.stop(); tr.play (false); }   // a suggestion's preview stops when the song plays
     }
 
     /** Hold BEFORE or REF: you hear it from the playhead, in step, until you let go. If nothing was
@@ -3534,6 +3542,7 @@ private:
         stageBar.refresh();
     }
     ReferencePlayer refPlayer { engine };
+    PreviewPlayer previewPlayer { engine };   // the reference suggestions' PLAY
     SidePanel side { session };
     ChainPanel& chainPanel = side.getChain();
     ReferenceLane refLane { session, view, refPlayer };

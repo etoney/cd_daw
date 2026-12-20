@@ -10,6 +10,11 @@
 // in CLAUDE'S CHANGES, before MIX works toward it. It reads files only, so it runs off the message thread.
 #include "Analysis.h"
 
+#if JUCE_WINDOWS
+/** MediaFoundationDecode.cpp: decodes an audio file (AAC .m4a included) to interleaved floats. */
+bool cddMediaFoundationDecode (const wchar_t* path, std::vector<float>& out, int& channels, int& sampleRate);
+#endif
+
 namespace cdd
 {
 struct RefFit
@@ -141,6 +146,62 @@ struct RefFit
     // the song, and one that doesn't fit isn't listed. 30 seconds tells the low end, the top and the band's weight,
     // not the whole song's loudness range, so only the bands are compared.
 
+    /** Any file the computer can decode (Apple's .m4a previews included) as a 16-bit WAV. */
+    static bool decodeToWav (const juce::File& in, const juce::File& out)
+    {
+        juce::AudioBuffer<float> buf;
+        double sr = 0;
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (in) })
+        {
+            if (rd->lengthInSamples <= 0 || rd->lengthInSamples > (juce::int64) (rd->sampleRate * 600)) return false;
+            buf.setSize ((int) juce::jlimit (1u, 2u, rd->numChannels), (int) rd->lengthInSamples);
+            rd->read (&buf, 0, buf.getNumSamples(), 0, true, buf.getNumChannels() > 1);
+            sr = rd->sampleRate;
+        }
+       #if JUCE_WINDOWS
+        else
+        {
+            std::vector<float> data; int ch = 0, rate = 0;
+            if (! cddMediaFoundationDecode (in.getFullPathName().toWideCharPointer(), data, ch, rate) || ch <= 0 || rate <= 0) return false;
+            const int n = (int) (data.size() / (size_t) ch), keep = juce::jmin (ch, 2);
+            if (n <= 0 || n > rate * 600) return false;
+            buf.setSize (keep, n);
+            for (int c = 0; c < keep; ++c)
+                for (int i = 0; i < n; ++i) buf.setSample (c, i, data[(size_t) i * (size_t) ch + (size_t) c]);
+            sr = rate;
+        }
+       #endif
+        if (sr <= 0 || buf.getNumSamples() == 0) return false;
+        out.deleteFile();
+        juce::WavAudioFormat wavFormat;
+        std::unique_ptr<juce::OutputStream> os (out.createOutputStream().release());
+        if (os == nullptr) return false;
+        auto w = wavFormat.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (buf.getNumChannels()).withBitsPerSample (16));
+        if (w == nullptr) return false;
+        const bool ok = w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+        w.reset();
+        return ok && out.getSize() > 1000;
+    }
+
+    /** Where the previews of the listed suggestions are kept, for PLAY. */
+    static juce::File previewFolder()
+    {
+       #if JUCE_MAC
+        auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support/Castle Danger");
+       #else
+        auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Castle Danger");
+       #endif
+        return base.getChildFile ("Crucible").getChildFile ("Previews");
+    }
+    /** Clears out previews no longer listed (and any over 30 days old). */
+    static void tidyPreviews (const juce::StringArray& keep)
+    {
+        const auto cutoff = juce::Time::getCurrentTime() - juce::RelativeTime::days (30);
+        for (auto& f : previewFolder().findChildFiles (juce::File::findFiles, false, "*.wav"))
+            if (! keep.contains (f.getFullPathName()) && f.getLastModificationTime() < cutoff) f.deleteFile();
+    }
+
     /** Finds a song's preview and saves it to a temporary file; an empty File if there's none (or no connection).
         Replaceable (the checks give it local files). */
     static inline std::function<juce::File (const juce::String& artist, const juce::String& title)> fetchPreview =
@@ -176,7 +237,12 @@ struct RefFit
         if (! out.openedOk()) return {};
         out.writeFromInputStream (*dl, 8 * 1024 * 1024);
         out.flush();
-        return f.getSize() > 10000 ? f : juce::File();
+        if (f.getSize() <= 10000) { f.deleteFile(); return {}; }
+        // a WAV of it: the Mac reads Apple's AAC itself, Windows through Media Foundation; the check and PLAY both read the WAV
+        auto wav = f.withFileExtension ("wav");
+        const bool ok = decodeToWav (f, wav);
+        f.deleteFile();
+        return ok ? wav : juce::File();
     };
 
     /** {checked, ok, issues[], note}: the song's preview against the song (the low end and the top, 9 dB or more apart = not a fit). */
@@ -187,8 +253,12 @@ struct RefFit
         auto f = fetchPreview ? fetchPreview (artist, title) : juce::File();
         if (! f.existsAsFile()) { o->setProperty ("checked", false); o->setProperty ("ok", true); o->setProperty ("note", "no preview found to check it on"); return r; }
         const auto ref = analysis::measureFile (f);
-        if (f.getFileName().startsWith ("crucible-preview-")) f.deleteFile();
-        if (! ref.ok || ! song.ok) { o->setProperty ("checked", false); o->setProperty ("ok", true); o->setProperty ("note", "its preview couldn't be read on this computer"); return r; }
+        const bool downloaded = f.getFileName().startsWith ("crucible-preview-");
+        if (! ref.ok || ! song.ok)
+        {
+            if (downloaded) f.deleteFile();
+            o->setProperty ("checked", false); o->setProperty ("ok", true); o->setProperty ("note", "its preview couldn't be read on this computer"); return r;
+        }
         juce::StringArray issues;
         for (int k : { 0, 1, 5, 6 })
         {
@@ -198,6 +268,19 @@ struct RefFit
         }
         o->setProperty ("checked", true);
         o->setProperty ("ok", issues.isEmpty());
+        if (issues.isEmpty())
+        {   // kept, for PLAY on the suggestion
+            auto kept = f;
+            if (downloaded)
+            {
+                previewFolder().createDirectory();
+                kept = previewFolder().getChildFile (f.getFileName());
+                kept.deleteFile();
+                if (! f.moveFileTo (kept)) kept = juce::File();
+            }
+            if (kept.existsAsFile()) o->setProperty ("preview", kept.getFullPathName());
+        }
+        else if (downloaded) f.deleteFile();
         o->setProperty ("issues", juce::var (issues));
         o->setProperty ("note", "checked on a 30-second preview");
         return r;

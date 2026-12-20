@@ -2460,6 +2460,35 @@ int main (int argc, char** argv)
                && sgTree.getChild (0)["checked"].toString().contains ("30-second preview")
                && sgTree.getChild (1)["checked"].toString().contains ("no preview"),
                "refcheck: a suggestion that doesn't fit on its preview isn't listed; one without a preview says so");
+        check (juce::File (sgTree.getChild (0)["preview"].toString()) == self && sgTree.getChild (1)["preview"].toString().isEmpty(),
+               "refcheck: a listed suggestion keeps the preview it was checked on, for PLAY");
+        {   // a downloaded preview is kept as a WAV in the previews folder; the card's PLAY buttons match
+            auto dl = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-preview-test.wav");
+            check (cdd::RefFit::decodeToWav (self, dl), "refcheck: a preview is made a WAV (both computers read it)");
+            cdd::RefFit::fetchPreview = [&] (const juce::String&, const juce::String&) { return dl; };
+            auto fitDl = cdd::RefFit::previewFit (ai.measureMixNowForTests(), "Heavy Band", "Loud One");
+            const juce::File kept (fitDl["preview"].toString());
+            check (kept.existsAsFile() && kept.isAChildOf (cdd::RefFit::previewFolder()) && ! dl.existsAsFile(),
+                   "refcheck: a downloaded preview that fits moves to the previews folder (" + kept.getFullPathName() + ")");
+            kept.deleteFile();
+            cdd::ChangesPanel panel (s);
+            panel.setSize (360, 800);
+            panel.refresh();
+            int enabled = 0, total = 0;
+            std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+            {
+                if (auto* b = dynamic_cast<juce::TextButton*> (&c)) if (b->getButtonText() == "PLAY") { ++total; if (b->isEnabled()) ++enabled; }
+                for (auto* k : c.getChildren()) walk (*k);
+            };
+            walk (panel);
+            check (total == 2 && enabled == 0, "refcheck: each suggestion has PLAY, off without a player (" + juce::String (enabled) + "/" + juce::String (total) + ")");
+            cdd::RefFit::fetchPreview = [&] (const juce::String& artist, const juce::String&) -> juce::File
+            {
+                if (artist == "Ballad Band") return ref;
+                if (artist == "Heavy Band") return self;
+                return {};
+            };
+        }
         bool none = false;
         try { ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "suggestions", juce::Array<juce::var> { song ("Ballad Band", "Quiet One") } } })); }
         catch (const std::exception& e) { none = juce::String (e.what()).contains ("none of these fit"); }
@@ -2484,6 +2513,52 @@ int main (int argc, char** argv)
                 if (auto* ch = t["chain"].getArray())
                     for (auto& fx : *ch) if (fx["type"] == "eq" && (double) fx["settings"].getProperty ("low_db", 0.0) < -0.5) voxCut = true;
         check (! voxCut, "refcheck: the lead vocal isn't cut at 60 Hz to chase the sub");
+        // 4. after the mix, the reference is swapped for one that fits (a suggestion): the old one's warning goes, and REFINE
+        //    (or MIX AGAIN) works toward the new one from where the mix is, walking back what was done for the old one
+        auto gaps = [&] (const juce::File& reference, const char* label)
+        {
+            auto out = td.getChildFile (juce::String ("swap ") + label + ".wav"); out.deleteFile();
+            s.renderMix (out, 24);
+            const auto m = cdd::analysis::measureFile (out), r = cdd::analysis::measureFile (reference);
+            double worst = 0; juce::String line;
+            for (int k = 0; k < 7; ++k) { const double d = m.share[k] - r.share[k]; line << juce::String (d, 1) << " "; worst = juce::jmax (worst, std::abs (d)); }
+            std::printf ("    %s: band gaps to the new reference %s(worst %.1f dB)\n", label, line.toRawUTF8(), worst);
+            return worst;
+        };
+        ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
+        ai.run ("references", cdd::obj ({ { "action", "select" }, { "path", self.getFullPathName() } }));
+        cdd::RefFit::store (s.edit().state, cdd::RefFit::check (ai.run ("session", {}), self));   // what the view does when it's picked
+        check (! s.edit().state.getChildWithName ("CDREFCHECK").isValid(), "refcheck: picking a reference that fits clears the old one's warning (stuck bands too)");
+        const double beforeRefine = gaps (self, "mixed toward the ballad");
+        auto st2 = am.runNow ("refine");
+        const double afterRefine = gaps (self, "after REFINE toward the new one");
+        auto st3 = am.runNow ("mix");
+        const double afterMix = gaps (self, "after MIX AGAIN toward the new one");
+        bool newStuck = false; for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) newStuck = newStuck || c.hasType ("STUCK");
+        // the yardstick: the same stems mixed toward the new reference from the start (these test tones can't match it closely)
+        double fresh = 0;
+        {
+            auto e2 = cdd::makeEngine ("DawTestsRefCheckFresh");
+            cdd::Session s2 (*e2);
+            cdd::DawControl ai2 (s2);
+            cdd::AutoMix am2 (s2, ai2);
+            ai2.onStage = [&am2] (const juce::String& c, const juce::var& a) { return am2.command (c, a); };
+            s2.addStems ({ td.getChildFile ("Kick.wav"), td.getChildFile ("Bass.wav"), td.getChildFile ("Rhythm Gtr.wav"), td.getChildFile ("Lead Vox.wav") });
+            ai2.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
+            ai2.run ("references", cdd::obj ({ { "action", "select" }, { "path", self.getFullPathName() } }));
+            am2.runNow ("mix");
+            auto out = td.getChildFile ("swap fresh.wav"); out.deleteFile();
+            s2.renderMix (out, 24);
+            const auto m = cdd::analysis::measureFile (out), r = cdd::analysis::measureFile (self);
+            juce::String line;
+            for (int k = 0; k < 7; ++k) { const double d = m.share[k] - r.share[k]; line << juce::String (d, 1) << " "; fresh = juce::jmax (fresh, std::abs (d)); }
+            std::printf ("    mixed toward the new one from the start: band gaps %s(worst %.1f dB)\n", line.toRawUTF8(), fresh);
+        }
+        check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix <= afterRefine + 0.5,
+               "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
+               + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
+        check (afterMix < fresh + 2.0, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
+               + juce::String (afterMix, 1) + " vs " + juce::String (fresh, 1) + " dB)");
     }
 
     if (only.isEmpty() || only == "compressor")
