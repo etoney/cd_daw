@@ -1209,6 +1209,69 @@ public:
         c.setStart (newStart < 0s ? te::TimePosition() : newStart, false, true);
     }
 
+    /** Where the clip's sound starts and ends (seconds from the clip's start), above -60 dBFS; {-1, -1} if silent or
+        unreadable. Reads only as far as it needs from each end. */
+    static std::pair<double, double> soundBounds (te::Clip& c)
+    {
+        auto* w = dynamic_cast<te::WaveAudioClip*> (&c);
+        if (w == nullptr) return { -1, -1 };
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (w->getOriginalFile()) };
+        if (rd == nullptr) return { -1, -1 };
+        const auto pos = c.getPosition();
+        const double sr = rd->sampleRate;
+        const auto from = (juce::int64) std::llround (pos.getOffset().inSeconds() * sr);
+        const auto len = juce::jmin ((juce::int64) std::llround (pos.getLength().inSeconds() * sr), rd->lengthInSamples - from);
+        if (len <= 0) return { -1, -1 };
+        const float thr = juce::Decibels::decibelsToGain (-60.0f);
+        const int block = juce::jmax (1, (int) (sr * 0.05));
+        juce::AudioBuffer<float> b ((int) rd->numChannels, block);
+        auto loudAt = [&] (juce::int64 p, int n, bool fromEnd) -> int
+        {   // the first (or last) sample in this block over the threshold, or -1
+            rd->read (&b, 0, n, from + p, true, true);
+            for (int k = 0; k < n; ++k)
+            {
+                const int i = fromEnd ? n - 1 - k : k;
+                for (int ch = 0; ch < b.getNumChannels(); ++ch) if (std::abs (b.getSample (ch, i)) > thr) return i;
+            }
+            return -1;
+        };
+        double first = -1, last = -1;
+        for (juce::int64 p = 0; p < len && first < 0; p += block)
+        {
+            const int n = (int) juce::jmin ((juce::int64) block, len - p);
+            if (const int i = loudAt (p, n, false); i >= 0) first = (double) (p + i) / sr;
+        }
+        if (first < 0) return { -1, -1 };
+        for (juce::int64 e = len; e > 0 && last < 0; e -= block)
+        {
+            const auto p = juce::jmax ((juce::int64) 0, e - block);
+            if (const int i = loudAt (p, (int) (e - p), true); i >= 0) last = (double) (p + i + 1) / sr;
+        }
+        return { first, last };
+    }
+    /** Before a fade: the silence at that end of the clip is trimmed off (non-destructively; the file is untouched), so a
+        fade in starts where the sound starts and a fade out ends where it ends. A stem that's silent for its first seconds
+        would otherwise spend most of its fade on nothing. Keeps 10 ms. True if it trimmed. */
+    static bool trimSilenceFor (te::Clip& c, bool head, bool tail)
+    {
+        const auto [first, last] = soundBounds (c);
+        if (first < 0) return false;
+        bool did = false;
+        const auto pos = c.getPosition();
+        if (tail && pos.getLength().inSeconds() - last > 0.05)
+        {
+            c.setEnd (pos.getStart() + te::TimeDuration::fromSeconds (last + 0.01), true);
+            did = true;
+        }
+        if (head && first > 0.05)
+        {
+            c.setStart (c.getPosition().getStart() + te::TimeDuration::fromSeconds (first - 0.01), true, false);
+            did = true;
+        }
+        return did;
+    }
+
     /** A clip's fades (seconds; < 0 leaves one as it is). They can't overlap: together they fit in the clip. */
     static void setFades (te::Clip& c, double in, double out)
     {
@@ -1308,9 +1371,19 @@ public:
                     juce::AudioBuffer<float> b ((int) rd->numChannels, n);
                     rd->read (&b, 0, n, (juce::int64) std::llround ((pos.getOffset().inSeconds() + from - cs) * rate), true, true);
                     const auto at = (size_t) std::llround ((from - start) * rate);
-                    for (int ch = 0; ch < b.getNumChannels(); ++ch)
-                        for (int i = 0; i < n && at + (size_t) i < out.size(); ++i)
-                            out[at + (size_t) i] += b.getSample (ch, i) / (float) b.getNumChannels();
+                    // the clip's fades, as they're heard (so a stage measures a faded part as faded)
+                    const double fi = w->getFadeIn().inSeconds(), fo = w->getFadeOut().inSeconds();
+                    const auto ti = w->getFadeInType(), to2 = w->getFadeOutType();
+                    for (int i = 0; i < n && at + (size_t) i < out.size(); ++i)
+                    {
+                        const double t = from + i / rate;
+                        float g = 1.0f;
+                        if (fi > 0 && t - cs < fi) g *= te::AudioFadeCurve::alphaToGainForType (ti, (float) ((t - cs) / fi));
+                        if (fo > 0 && ce - t < fo) g *= te::AudioFadeCurve::alphaToGainForType (to2, (float) ((ce - t) / fo));
+                        float sum = 0;
+                        for (int ch = 0; ch < b.getNumChannels(); ++ch) sum += b.getSample (ch, i);
+                        out[at + (size_t) i] += g * sum / (float) b.getNumChannels();
+                    }
                 }
         return out;
     }

@@ -914,6 +914,8 @@ private:
             for (auto* k : { "shape_in", "shape_out" })
                 if (a.hasProperty (k) && ! Session::fadeShapes().contains (a[k].toString().toLowerCase()))
                     throw CommandError (std::string (k) + " is linear, fast, slow or s-curve");
+            // a fade in starts where the sound starts, a fade out ends where it ends (silence at that end is trimmed off)
+            Session::trimSilenceFor (c, (double) a.getProperty ("fade_in", 0.0) > 0.0, (double) a.getProperty ("fade_out", 0.0) > 0.0);
             if (a.hasProperty ("fade_in") && a.hasProperty ("fade_out")) Session::setFades (c, 0.0, 0.0);   // both at once: neither squeezes the other
             Session::setFades (c, a.hasProperty ("fade_in") ? juce::jmax (0.0, seconds (a, "fade_in", 0.0)) : -1.0,
                                a.hasProperty ("fade_out") ? juce::jmax (0.0, seconds (a, "fade_out", 0.0)) : -1.0);

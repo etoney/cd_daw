@@ -223,6 +223,8 @@ public:
                 view.select (clip.get());
                 fadeDrag = h;
                 clip->edit.getUndoManager().beginNewTransaction (h == 1 ? "Fade in" : "Fade out");
+                // the fade starts where the sound does: silence at this end is trimmed off first (undone with the fade)
+                if (Session::trimSilenceFor (*clip, h == 1, h == 2)) { if (auto* p = getParentComponent()) p->resized(); }
                 repaint();
                 return;
             }

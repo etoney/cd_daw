@@ -6,6 +6,9 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- A fade in now starts where the sound starts, and a fade out ends where it ends: a stem that's silent for its first seconds has that silence trimmed off the clip first, so you hear the whole fade. MIX, REFINE and MASTER measure faded parts as faded.
+
 ## 0.1.0 build 75 - 2026-12-19
 - The Castle Danger Compressor: five modes (Digital, Opto, FET, VCA, Vari-Mu), with knee, side-chain high-pass, colour and auto make-up. MIX picks the mode by track type. Older sessions sound as they did until a new MIX.
 - The Multiband Compressor runs each band through the new compressor, in any of its modes, with knee and colour. Older sessions sound the same (Digital).

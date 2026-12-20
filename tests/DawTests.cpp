@@ -2807,6 +2807,43 @@ int main (int argc, char** argv)
             }
         }
     }
+    if (only.isEmpty() || only == "fades")
+    {   // a fade starts where the sound does: a stem that's silent for its first seconds has that silence trimmed off first
+        auto enginePtr = cdd::makeEngine ("DawTestsFades");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        auto fd = dir.getChildFile ("fades"); fd.createDirectory();
+        const double sr = 44100.0;
+        auto f = fd.getChildFile ("SFX.wav"); f.deleteFile();
+        {
+            juce::AudioBuffer<float> b (1, (int) (11 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) { const double t = i / sr; b.setSample (0, i, t >= 3.0 && t < 9.0 ? (float) (0.3 * std::sin (2 * juce::MathConstants<double>::pi * 300 * t)) : 0.0f); }
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        s.addStems ({ f });
+        auto& tr = *s.tracks()[0];
+        auto* c = tr.getClips()[0];
+        const double start0 = c->getPosition().getStart().inSeconds();
+        ai.run ("fade-clip", cdd::obj ({ { "clip", c->itemID.toString() }, { "fade_in", 2.0 }, { "fade_out", 2.0 } }));
+        const double start1 = c->getPosition().getStart().inSeconds(), end1 = c->getPosition().getEnd().inSeconds();
+        std::printf ("    clip was %.2f s, now %.2f-%.2f s (sound %.2f-%.2f s)\n", start0, start1, end1, start0 + 3.0, start0 + 9.0);
+        check (std::abs (start1 - (start0 + 2.99)) < 0.02 && std::abs (end1 - (start0 + 9.01)) < 0.02,
+               "a fade on a stem with silence at its ends: the silence is trimmed off, so the fades start and end at the sound");
+        check (std::abs (cdd::Session::fadeIn (*c) - 2.0) < 0.01 && std::abs (cdd::Session::fadeOut (*c) - 2.0) < 0.01, "the fades are as long as asked");
+        auto out = fd.getChildFile ("faded.wav");
+        s.renderTrack (tr, out, 32, {}, false);
+        auto w = readWav (out);
+        auto lvl = [&] (double a, double b) { double sum = 0; int n = 0; for (int i = (int) (a * w.sr); i < (int) (b * w.sr) && i < w.buf.getNumSamples(); ++i) { sum += w.buf.getSample (0, i) * w.buf.getSample (0, i); ++n; } return 10 * std::log10 (sum / juce::jmax (1, n) + 1e-20); };
+        const double first = lvl (start0 + 3.0, start0 + 3.2), half = lvl (start0 + 4.0, start0 + 4.2), full = lvl (start0 + 5.5, start0 + 6.0);
+        std::printf ("    the sound's first 0.2 s %.1f dB, a second in %.1f dB, after the fade %.1f dB\n", first, half, full);
+        check (full - first > 12.0 && half > first + 3.0 && full > half, "the fade in is heard over the sound, from its start");
+        ai.run ("undo", {});
+        check (std::abs (c->getPosition().getStart().inSeconds() - start0) < 0.001 && cdd::Session::fadeIn (*c) == 0.0, "undo puts the clip and its fades back");
+    }
     if (only.isEmpty() || only == "tonecap")
     {   // the tone pass never turns one track harsh: a band far short of the reference is boosted at most +6 dB on any one
         // track, the next tracks take the rest, and a band at its limit isn't "changed" again to the same value
