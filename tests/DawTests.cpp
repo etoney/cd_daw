@@ -995,6 +995,23 @@ int main (int argc, char** argv)
         check (std::abs (s.masterVolumeDb() - (double) hr["master_was_db"]) < 0.05, "rejecting it puts the master level back");
         ai.run ("remove-effect", cdd::obj ({ { "track", "master" }, { "effect", "compressor" } }));
         check (s.masterChain().isEmpty(), "master effects come off again");
+        {   // tracks summing far too quietly for the master fader (+6 dB at most): a Mix level trim takes the rest
+            std::vector<double> faders;
+            for (auto* t : s.tracks()) { faders.push_back (cdd::Session::volumeDb (*t)); s.setVolumeDb (*t, cdd::Session::volumeDb (*t) - 24.0); }
+            auto q = ai.run ("headroom", {})["result"];
+            auto quiet = sd.getChildFile ("quiet tracks.wav");
+            s.renderMix (quiet, 32);
+            const double qtp = cdd::truePeakDb (quiet);
+            check (std::abs (qtp + 6.0) < 0.2 && std::abs (s.masterVolumeDb() - 6.0) < 0.05 && (double) q["mix_level_db"] > 5.0,
+                   "quiet tracks: the master fader stops at +6 dB, a Mix level trim adds the rest, the mix still ends at -6 dBFS ("
+                   + juce::String (qtp, 2) + " dBFS, Mix level +" + q["mix_level_db"].toString() + " dB)");
+            for (int i = 0; i < s.tracks().size(); ++i) s.setVolumeDb (*s.tracks()[i], faders[(size_t) i]);
+            ai.run ("headroom", {});
+            bool liftGone = true;
+            for (auto* fx : s.masterChain()) if (juce::String (fx->kind()) == "trim" && std::abs (fx->stored (fx->indexOf ("gain_db"))) > 0.05) liftGone = false;
+            check (liftGone, "the tracks back up: the Mix level trim goes back to 0 dB");
+            for (auto* fx : s.masterChain()) cdd::Session::removeEffect (*fx);
+        }
     }
 
     // width and mono bass, the leveler, noise and hum removal, more EQ bands
@@ -1975,6 +1992,22 @@ int main (int argc, char** argv)
             check (std::abs (ms.lufs + 14.0) < 0.5, "MASTER aims at the main target (Spotify: " + juce::String (ms.lufs, 1) + " LUFS)");
             ai.run ("targets", cdd::obj ({ { "action", "main" }, { "target", "loud-rock" } }));
             st = am.runNow ("master");
+            // MASTER again: the tone before the stages is set fresh, not piled onto the last one's
+            auto toneEq0 = [&]
+            {
+                juce::String out;
+                for (auto* fx : s.masterChain())
+                    if ((bool) fx->state["cdMastering"] && (int) fx->state.getProperty ("cdMasterStage", 0) == 0 && juce::String (fx->kind()) == "eq")
+                        for (auto* id : { "low_db", "mid1_db", "mid2_db", "high_db" }) out << juce::String (fx->stored (fx->indexOf (id)), 1) << " ";
+                return out.trim();
+            };
+            const auto first = toneEq0();
+            am.runNow ("master");
+            const auto second = toneEq0();
+            am.runNow ("master");
+            const auto third = toneEq0();
+            check (first == second && second == third, "MASTER again and again: the tone EQ before the stages stays the same ("
+                   + (first.isEmpty() ? juce::String ("no EQ") : first) + " | " + (third.isEmpty() ? juce::String ("no EQ") : third) + ")");
         }
         if (shots != juce::File())   // the mastering page
         {

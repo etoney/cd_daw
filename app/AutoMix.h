@@ -2321,6 +2321,22 @@ private:
     void masterPlan()
     {
         auto m = renderMeasure ("Mastering: listening to the mix");
+        if (m.truePeakDb < -7.0)
+        {   // the mix arrives quieter than it should (true peak -6 dBFS): the stage-0 trim brings it up first, so the stages
+            // climb from a healthy level instead of making up gain inside the chain (sessions mixed before the Mix level trim)
+            if (auto* trim = stageFx (0, "trim"))
+            {
+                const double lift = std::round (juce::jmin (24.0 - trim->stored (trim->indexOf ("gain_db")), -6.0 - m.truePeakDb) * 10.0) / 10.0;
+                if (lift > 0.5)
+                {
+                    setMastering (trim, obj ({ { "gain_db", trim->stored (trim->indexOf ("gain_db")) + lift } }),
+                                  "The mix arrived " + juce::String (lift, 1) + " dB lower than it should (true peak " + juce::String (m.truePeakDb, 1)
+                                  + " dBFS): brought up to -6 dBFS before the stages");
+                    m.lufs += lift; m.truePeakDb += lift; m.topLufs += lift;   // a level change only: the shape is the same
+                    for (auto& l : m.level) l += lift;
+                }
+            }
+        }
         mixLufsAtMaster = m.lufs;
         mixPlrAtMaster = m.plr;
         const double need = masterLufs - m.lufs;   // how much louder the master has to get
@@ -2354,17 +2370,25 @@ private:
         const double low = move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), presence = move (0.5 * (d (4) + d (5))), air = move (d (6));
         auto* eq = stageFx (k, "eq");
         if (low == 0 && lowMid == 0 && presence == 0 && air == 0)
-        {
-            if (eq != nullptr && k == 0) eq->setOnQuietly (true);   // the tone set before stays
+        {   // already close: no tone move (an EQ left from an earlier master goes flat, not on with its old settings)
+            if (eq != nullptr && k == 0)
+            {
+                setMastering (eq, obj ({ { "low_db", 0.0 }, { "mid1_db", 0.0 }, { "mid2_db", 0.0 }, { "high_db", 0.0 } }),
+                              "Tone before the stages: the mix is already within 1 dB of the reference in every band");
+                eq->setOnQuietly (true);
+            }
             return;
         }
         const double was[4] { eq ? eq->stored (eq->indexOf ("low_db")) : 0.0, eq ? eq->stored (eq->indexOf ("mid1_db")) : 0.0,
                               eq ? eq->stored (eq->indexOf ("mid2_db")) : 0.0, eq ? eq->stored (eq->indexOf ("high_db")) : 0.0 };
+        // set fresh each time from what's measured (the mix is measured with this EQ off), never added onto an earlier
+        // master's settings: after a few MASTERs (or a new reference) those piled up against the cap
+        juce::ignoreUnused (was);
         const double cap = k == 0 ? 3.0 : 1.5;
-        auto settings = obj ({ { "low_db", juce::jlimit (-cap, cap, (k == 0 ? was[0] : 0.0) + low) }, { "low_hz", 100 },
-                               { "mid1_db", juce::jlimit (-cap, cap, (k == 0 ? was[1] : 0.0) + lowMid) }, { "mid1_hz", 350 }, { "mid1_q", 0.7 },
-                               { "mid2_db", juce::jlimit (-cap, cap, (k == 0 ? was[2] : 0.0) + presence) }, { "mid2_hz", 4000 }, { "mid2_q", 0.7 },
-                               { "high_db", juce::jlimit (-cap, cap, (k == 0 ? was[3] : 0.0) + air) }, { "high_hz", 10000 } });
+        auto settings = obj ({ { "low_db", juce::jlimit (-cap, cap, low) }, { "low_hz", 100 },
+                               { "mid1_db", juce::jlimit (-cap, cap, lowMid) }, { "mid1_hz", 350 }, { "mid1_q", 0.7 },
+                               { "mid2_db", juce::jlimit (-cap, cap, presence) }, { "mid2_hz", 4000 }, { "mid2_q", 0.7 },
+                               { "high_db", juce::jlimit (-cap, cap, air) }, { "high_hz", 10000 } });
         const juce::String why = (k == 0 ? juce::String ("Tone before the stages: ") : "Stage " + juce::String (k) + " nudges the tone: ")
                                  + "broad moves toward the reference (low end " + juce::String (0.5 * (d (0) + d (1)), 1) + " dB, low mids " + juce::String (d (2), 1)
                                  + ", presence " + juce::String (0.5 * (d (4) + d (5)), 1) + ", air " + juce::String (d (6), 1) + " dB against it)";

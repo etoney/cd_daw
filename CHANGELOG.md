@@ -7,6 +7,8 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## Next release
+- MASTER's tone EQ before the stages is set fresh each time. It used to add onto the last MASTER's settings, so after a few passes (or a new reference) it piled up to -3 dB cuts the later stages then had to undo.
+- A mix that sums too quietly for the master fader (+6 dB at most) gets a Mix level trim at the end of its chain, so it always ends at -6 dBFS and reaches MASTER at a healthy level. MASTER also brings up a mix that arrives low before its stages.
 - A fade in now starts where the sound starts, and a fade out ends where it ends: a stem that's silent for its first seconds has that silence trimmed off the clip first, so you hear the whole fade. MIX, REFINE and MASTER measure faded parts as faded.
 
 ## 0.1.0 build 75 - 2026-12-19

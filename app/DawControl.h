@@ -364,6 +364,7 @@ public:
 
     /** The end of a mix: the master level set so the mix's true peak lands at `peak_db` (default -6 dBFS),
         headroom for a mastering chain later. Renders the mix to measure it; one change with its reason. */
+    static inline const juce::Identifier mixLevelId { "cdMixLevel" };
     juce::var headroom (const juce::var& a)
     {
         if (session.tracks().isEmpty()) throw CommandError ("the session is empty: add stems first");
@@ -373,17 +374,41 @@ public:
         const double peak = truePeakDb (tmp);
         tmp.deleteFile();
         if (peak <= -99.0) throw CommandError ("the mix is silent");
+        // the master fader goes up to +6 dB; past that, a Mix level trim at the end of the mix's own chain (before any
+        // mastering) takes the rest, so the mix always ends at the target and reaches MASTER at a healthy level
+        CDEffect* lift = nullptr;
+        for (auto* fx : session.masterChain()) if ((bool) fx->state[mixLevelId]) lift = fx;
+        const double liftWas = lift != nullptr ? lift->stored (lift->indexOf ("gain_db")) : 0.0;
         const double was = session.masterVolumeDb();
-        const double wanted = was + (target - peak);
+        const double wanted = was + liftWas + (target - peak);
         const double now = juce::jlimit (-60.0, 6.0, std::round (wanted * 10.0) / 10.0);
-        const double expected = peak + (now - was);
+        const double liftNow = juce::jlimit (0.0, 24.0, std::round ((wanted - now) * 10.0) / 10.0);
+        const double expected = peak + (now + liftNow - was - liftWas);
         juce::String reason = "The mix peaks at " + juce::String (peak, 1) + " dBFS (true peak); the master level goes from "
                               + juce::String (was, 1) + " to " + juce::String (now, 1) + " dB so it ends at " + juce::String (expected, 1)
                               + " dBFS, leaving headroom for mastering";
-        if (std::abs (wanted - now) > 0.15) reason << " (the master level can't go past +6 dB; the tracks need to come up)";
+        if (liftNow > 0.05) reason << " (the master level stops at +6 dB: a Mix level trim adds the other " + juce::String (liftNow, 1) + " dB)";
         if (std::abs (now - was) >= 0.05)
             recorded ("set-master", obj ({ { "volume_db", now }, { "reason", reason } }), {});
-        return obj ({ { "true_peak_db", round3 (peak) }, { "master_was_db", round3 (was) }, { "master_db", round3 (now) },
+        if (std::abs (liftNow - liftWas) >= 0.05)
+        {
+            const juce::String why = "Mix level: the tracks sum " + juce::String (liftNow, 1) + " dB under where the mix should end, more than the master "
+                                     "fader can add (+6 dB), so this trim at the end of the mix's chain brings it up to " + juce::String (expected, 1)
+                                     + " dBFS. Nothing in the mix changes but its level";
+            if (lift != nullptr)
+                recorded ("set-effect", obj ({ { "track", "master" }, { "effect", lift->itemID.toString() }, { "settings", obj ({ { "gain_db", liftNow } }) }, { "reason", why } }), {});
+            else
+            {
+                int at = 0;   // after the mix's own effects, before the mastering stages
+                auto chain = session.masterChain();
+                for (int i = 0; i < chain.size(); ++i) if (! (bool) chain[i]->state["cdMastering"]) at = i + 1;
+                auto r = recorded ("add-effect", obj ({ { "track", "master" }, { "type", "trim" }, { "position", at + 1 },
+                                                        { "settings", obj ({ { "gain_db", liftNow } }) }, { "reason", why } }), {});
+                for (auto* fx : session.masterChain())
+                    if (fx->itemID.toString() == r.getProperty ("id", "").toString()) fx->state.setProperty (mixLevelId, true, nullptr);
+            }
+        }
+        return obj ({ { "true_peak_db", round3 (peak) }, { "master_was_db", round3 (was) }, { "master_db", round3 (now) }, { "mix_level_db", round3 (liftNow) },
                       { "peak_now_db", round3 (expected) }, { "target_db", target } });
     }
 
