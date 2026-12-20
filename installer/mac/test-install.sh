@@ -40,6 +40,12 @@ assert s["other"]["args"] == ["hi"] and "overlord" in s and cfg["keepMe"] is Tru
 print("Claude settings: ok")
 PY
   [ -f "$CFG.before-crucible" ] || err "no copy of the Claude settings was kept"
+  python3 - "$HOME/.claude.json" "$MCP" <<'PY' || fail=1
+import json, sys
+s = json.load(open(sys.argv[1]))["mcpServers"]
+assert s["crucible"] == {"type": "stdio", "command": sys.argv[2], "args": []}, s.get("crucible")
+print("Claude Code settings: ok")
+PY
   # it answers Claude: an MCP initialize over stdio, then the list of tools
   python3 - "$MCP" <<'PY' || fail=1
 import json, subprocess, sys

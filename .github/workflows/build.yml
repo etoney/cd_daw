@@ -111,6 +111,8 @@ jobs:
           $pkcfg = "$env:LOCALAPPDATA\Packages\Claude_citest\LocalCache\Roaming\Claude\claude_desktop_config.json"
           New-Item -ItemType Directory -Force (Split-Path $pkcfg) | Out-Null
           Set-Content -Path $pkcfg -Value '{ "mcpServers": { "packagedOther": { "command": "echo", "args": ["hi"] } } }'
+          # and Claude Code's own settings, with state and another server in them
+          Set-Content -Path "$env:USERPROFILE\.claude.json" -Value '{ "numStartups": 3, "mcpServers": { "codeOther": { "type": "stdio", "command": "echo" } } }'
 
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
@@ -121,9 +123,16 @@ jobs:
           $app = "${env:ProgramFiles}\Castle Danger Music Company\CDMC Crucible"
           if (-not (Test-Path "$app\CDMC Crucible.exe")) { Write-Host "::error::CDMC Crucible.exe isn't installed"; exit 1 }
           Write-Host "installed"
-          # Crucible's Overlord: set up for this user, and connected to Claude with everything else kept
+          # Crucible's Overlord: set up for this user (its libraries really there: -Check installs nothing), and
+          # connected to Claude and Claude Code with everything else kept
+          $od = "$env:LOCALAPPDATA\Castle Danger\Crucible Overlord"
+          if (-not (Test-Path "$od\setup-ok")) { Write-Host "::error::Overlord's setup didn't finish during the install"; Get-Content "$od\setup.log" -Tail 60 -ErrorAction SilentlyContinue; exit 1 }
           powershell -NoProfile -ExecutionPolicy Bypass -File "$app\Overlord\bin\overlord.ps1" -Check
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Crucible's Overlord isn't ready after the install"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Crucible's Overlord isn't ready after the install"; Get-Content "$od\setup.log" -Tail 60; exit 1 }
+          $cc = Get-Content "$env:USERPROFILE\.claude.json" -Raw | ConvertFrom-Json
+          if (-not $cc.mcpServers.crucible -or $cc.mcpServers.crucible.command -ne "$app\Overlord\bin\uv.exe" -or $cc.mcpServers.crucible.type -ne 'stdio') { Write-Host "::error::Crucible isn't in Claude Code's settings"; Get-Content "$env:USERPROFILE\.claude.json"; Get-Content "$od\setup.log" -Tail 30; exit 1 }
+          if (-not $cc.mcpServers.codeOther -or $cc.numStartups -ne 3) { Write-Host "::error::Claude Code's other settings weren't kept"; exit 1 }
+          Write-Host "Claude Code settings: ok"
           $cfg = Get-Content "$env:APPDATA\Claude\claude_desktop_config.json" -Raw | ConvertFrom-Json
           if (-not $cfg.mcpServers.crucible -or $cfg.mcpServers.crucible.command -ne "$app\Overlord\bin\uv.exe") { Write-Host "::error::Crucible isn't in the Claude settings"; Get-Content "$env:APPDATA\Claude\claude_desktop_config.json"; exit 1 }
           if (-not $cfg.mcpServers.other -or -not $cfg.keepMe) { Write-Host "::error::the other Claude settings weren't kept"; exit 1 }

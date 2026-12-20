@@ -1,9 +1,12 @@
-# Crucible's Overlord on Windows: its Python and libraries, and its place in the Claude app's settings.
-#   overlord.ps1 -Setup        install or update its Python and libraries (the installer runs this; needs the internet)
-#   overlord.ps1 -Check        say whether everything is in place
-#   overlord.ps1 -Connect      add it to Claude (claude_desktop_config.json) as "crucible", keeping everything else
-#   overlord.ps1 -Disconnect   take it out again (the uninstaller runs this)
+# Crucible's Overlord on Windows: its Python and libraries, and its place in Claude's settings.
+#   overlord.ps1 -Setup        install or update its Python and libraries, then make sure the server starts (the
+#                              installer runs this; needs the internet). Up to 3 tries; everything goes to setup.log.
+#   overlord.ps1 -Check        say whether everything is in place (installs nothing)
+#   overlord.ps1 -Connect      add it as "crucible" to the Claude app (claude_desktop_config.json) and to Claude Code
+#                              (~\.claude.json, user scope), keeping everything else
+#   overlord.ps1 -Disconnect   take it out of both again (the uninstaller runs this)
 # Everything per user lives in %LOCALAPPDATA%\Castle Danger\Crucible Overlord; Claude starts it with uv directly.
+# Exit codes: 0 ready, 1 failed (setup.log says why).
 param([switch]$Setup, [switch]$Check, [switch]$Connect, [switch]$Disconnect)
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $PSScriptRoot                  # ...\CDMC Crucible\Overlord
@@ -16,7 +19,38 @@ $UvEnv = [ordered]@{
 }
 foreach ($k in $UvEnv.Keys) { Set-Item "env:$k" $UvEnv[$k] }
 New-Item -ItemType Directory -Force $Data | Out-Null
+$Log = Join-Path $Data 'setup.log'
 $Sync = @('--project', $Here, '--frozen', '--no-dev', '--no-editable', '--python', '3.12')
+
+function Say([string]$s) { Write-Host $s; Add-Content -Path $Log -Value $s -Encoding UTF8 }
+function Join-Args([string[]]$a) { ($a | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ' }
+# Runs uv with its output (both streams) into setup.log, not to the console, so nothing is lost when the installer
+# runs this hidden. Returns uv's exit code.
+function Uv([string[]]$a, [int]$timeoutS = 0, [string]$stdin = '') {
+  $o = [IO.Path]::GetTempFileName(); $e = [IO.Path]::GetTempFileName()
+  $sp = @{ FilePath = $UV; ArgumentList = (Join-Args $a); NoNewWindow = $true; PassThru = $true; RedirectStandardOutput = $o; RedirectStandardError = $e }
+  if ($stdin) { $sp.RedirectStandardInput = $stdin }
+  Add-Content -Path $Log -Value ("> uv " + (Join-Args $a)) -Encoding UTF8
+  $p = Start-Process @sp
+  $code = 0
+  if ($timeoutS -gt 0) {
+    if (-not $p.WaitForExit($timeoutS * 1000)) { try { $p.Kill() } catch {}; $code = -1 }   # still running: it started
+    else { $code = $p.ExitCode }
+  } else { $p.WaitForExit(); $code = $p.ExitCode }
+  foreach ($f in $o, $e) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content -Path $Log -Encoding UTF8; Remove-Item $f -ErrorAction SilentlyContinue }
+  Add-Content -Path $Log -Value ("  exit " + $code) -Encoding UTF8
+  return $code
+}
+# Ready = the libraries import without installing anything, and the server itself starts. With its input closed the
+# MCP server either ends cleanly (0) or keeps waiting for Claude (still running after 20 s): both mean it started.
+function Ready {
+  if ((Uv (@('run', '--no-sync') + $Sync + @('python', '-c', 'import crucible_overlord.server, numpy, scipy, soundfile, mcp'))) -ne 0) { return $false }
+  $empty = [IO.Path]::GetTempFileName()
+  $c = Uv (@('run', '--no-sync') + $Sync + @('crucible-overlord')) 20 $empty
+  Remove-Item $empty -ErrorAction SilentlyContinue
+  return ($c -eq 0 -or $c -eq -1)
+}
+
 # Claude's settings file. Claude for Windows from claude.ai installs as a packaged (MSIX) app: once it has saved its
 # own settings it reads them from its package folder (...\Packages\Claude_<id>\LocalCache\Roaming\Claude), not from
 # %APPDATA%\Claude. So both are written: the plain one (older installs, and where the packaged app looks first-time)
@@ -31,7 +65,6 @@ function Config-Files {
   }
   return $list
 }
-
 function Read-Config($Cfg) {
   if ((Test-Path $Cfg) -and (Get-Content $Cfg -Raw).Trim()) { return (Get-Content $Cfg -Raw | ConvertFrom-Json) }
   return New-Object PSObject
@@ -40,14 +73,38 @@ function Write-Config($Cfg, $c) {
   New-Item -ItemType Directory -Force (Split-Path $Cfg) | Out-Null
   [IO.File]::WriteAllText($Cfg, ($c | ConvertTo-Json -Depth 30) + "`n", (New-Object Text.UTF8Encoding $false))
 }
+# Claude Code (the desktop app's Code view, and the claude command) keeps its own list in ~\.claude.json, a big file
+# it also keeps its state in. It's edited by claude_code.py with the Python Overlord already installed (Python keeps
+# the file as it is, which PowerShell's JSON can't promise).
+function Claude-Code([string]$mode, $entry) {
+  $py = Join-Path $PSScriptRoot 'claude_code.py'
+  $args2 = @('run', '--no-project', '--python', '3.12', 'python', $py, $mode)
+  if ($entry) {
+    $f = Join-Path $Data 'claude-code-entry.json'
+    [IO.File]::WriteAllText($f, ($entry | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
+    $args2 += $f
+  }
+  $c = Uv $args2 60
+  if ($c -eq 0) { Write-Host "Claude Code: $mode done" } else { Write-Host "Claude Code: $mode didn't work (see $Log)" }
+}
 
 if ($Setup) {
-  & $UV python install 3.12; if ($LASTEXITCODE) { exit $LASTEXITCODE }
-  & $UV sync @Sync; exit $LASTEXITCODE
+  Remove-Item (Join-Path $Data 'setup-ok'), (Join-Path $Data 'setup-failed') -ErrorAction SilentlyContinue
+  Say "== Setup $(Get-Date -Format s) as $env:USERNAME, uv $((& $UV --version) 2>$null)"
+  for ($try = 1; $try -le 3; $try++) {
+    $ok = ((Uv @('python', 'install', '3.12')) -eq 0) -and ((Uv (@('sync') + $Sync)) -eq 0) -and (Ready)
+    if ($ok) { Say 'Crucible Overlord is ready'; Set-Content (Join-Path $Data 'setup-ok') (Get-Date -Format s); exit 0 }
+    Say "try $try didn't work"
+    if ($try -lt 3) { Start-Sleep -Seconds (5 * $try) }
+  }
+  Say "Crucible Overlord's setup failed. What went wrong is in $Log"
+  Set-Content (Join-Path $Data 'setup-failed') $Log
+  exit 1
 }
 if ($Check) {
-  & $UV run @Sync python -c "import crucible_overlord.server, numpy, scipy, soundfile, mcp; print('Crucible Overlord is ready')"
-  exit $LASTEXITCODE
+  Say "== Check $(Get-Date -Format s)"
+  if (Ready) { Say 'Crucible Overlord is ready'; exit 0 }
+  Say "Crucible Overlord isn't ready: run the installer again (details in $Log)"; exit 1
 }
 if ($Connect) {
   $entry = [ordered]@{ command = $UV; args = @('run') + $Sync + @('crucible-overlord'); env = $UvEnv }
@@ -60,6 +117,8 @@ if ($Connect) {
     Write-Config $Cfg $c
     Write-Host "Crucible is in $Cfg"
   }
+  $cc = [ordered]@{ type = 'stdio'; command = $UV; args = @('run') + $Sync + @('crucible-overlord'); env = $UvEnv }
+  Claude-Code 'add' $cc
   Write-Host 'Crucible is connected to Claude (quit Claude fully, from the tray too, and reopen it)'
   exit 0
 }
@@ -71,6 +130,7 @@ if ($Disconnect) {
       $c.mcpServers.PSObject.Properties.Remove('crucible'); Write-Config $Cfg $c
     }
   }
+  try { Claude-Code 'remove' $null } catch {}
   exit 0
 }
 Write-Host 'overlord.ps1 -Setup | -Check | -Connect | -Disconnect'

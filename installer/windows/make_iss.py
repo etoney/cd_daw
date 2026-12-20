@@ -1,7 +1,8 @@
 """Writes Crucible's Windows setup script (Inno Setup).
    python installer/windows/make_iss.py <folder with CDMC Crucible.exe and LICENSE.txt> <version> <out folder> [<staged Overlord folder>]
 With the Overlord folder (installer/overlord/stage.sh windows) the setup also installs Crucible's own Overlord,
-sets up its Python and libraries for the person installing, and connects it to the Claude app."""
+sets up its Python and libraries for the person installing (saying so if that fails, with its log), and connects
+it to the Claude app and Claude Code."""
 import os, sys
 
 src, ver, out = (os.path.abspath(sys.argv[1]), sys.argv[2], os.path.abspath(sys.argv[3]))
@@ -10,8 +11,7 @@ ps = r'powershell.exe'
 args = lambda sw: f'-NoProfile -ExecutionPolicy Bypass -File ""{{app}}\\Overlord\\bin\\overlord.ps1"" {sw}'
 ov_tasks = 'Name: "claude"; Description: "Connect Crucible to the Claude app (lets Claude mix in Crucible)"\n' if over else ''
 ov_files = f'Source: "{over}\\*"; DestDir: "{{app}}\\Overlord"; Flags: ignoreversion recursesubdirs createallsubdirs\n' if over else ''
-ov_run = (f'Filename: "{ps}"; Parameters: "{args("-Setup")}"; StatusMsg: "Setting up Overlord (its Python and libraries)..."; Flags: runhidden runasoriginaluser waituntilterminated\n'
-          f'Filename: "{ps}"; Parameters: "{args("-Connect")}"; StatusMsg: "Connecting Crucible to Claude..."; Tasks: claude; Flags: runhidden runasoriginaluser waituntilterminated\n') if over else ''
+ov_run = ''   # Overlord's setup and connection run from [Code] (CurStepChanged), so their results can be checked
 ov_uninst = f'[UninstallRun]\nFilename: "{ps}"; Parameters: "{args("-Disconnect")}"; RunOnceId: "CrucibleClaude"; Flags: runhidden\n' if over else ''
 ov_uninst_del = '[UninstallDelete]\nType: filesandordirs; Name: "{app}\\Overlord"\n' if over else ''
 # no Claude app on this computer: at the end, say so and offer its download page (not in a silent install). The
@@ -24,10 +24,35 @@ begin
   if (not Result) and FindFirst(ExpandConstant('{localappdata}\Packages\Claude_*'), R) then begin Result := True; FindClose(R); end;
 end;
 
+{ overlord.ps1 as the person installing (not the admin account), hidden, waiting for it; its exit code (-1: didn't run) }
+function RunOverlord(Switch: String): Integer;
+var Code: Integer;
+begin
+  if not ExecAsOriginalUser(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\Overlord\bin\overlord.ps1') + '" ' + Switch,
+      '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := -1;
+  Result := Code;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var Code: Integer;
 begin
-  if (CurStep = ssPostInstall) and (not WizardSilent) and (not ClaudeInstalled()) then
+  if CurStep <> ssPostInstall then exit;
+  WizardForm.StatusLabel.Caption := 'Setting up Overlord (its Python and libraries)...';
+  Code := RunOverlord('-Setup');
+  if Code <> 0 then begin
+    Log('Crucible Overlord setup failed, exit code ' + IntToStr(Code) + '; see %LOCALAPPDATA%\Castle Danger\Crucible Overlord\setup.log');
+    if not WizardSilent then
+      MsgBox('Crucible is installed, but setting up its Overlord (the part Claude uses to work in Crucible) didn''t work.' + #13#10#13#10 +
+             'Crucible itself works. To let Claude mix in Crucible, check your internet connection and run this installer again.' + #13#10#13#10 +
+             'What went wrong is written in:' + #13#10 + '%LOCALAPPDATA%\Castle Danger\Crucible Overlord\setup.log' + #13#10 +
+             '(paste that line into the File Explorer address bar to open it)', mbError, MB_OK);
+  end;
+  if WizardIsTaskSelected('claude') then begin
+    WizardForm.StatusLabel.Caption := 'Connecting Crucible to Claude...';
+    RunOverlord('-Connect');
+  end;
+  if (not WizardSilent) and (not ClaudeInstalled()) then
     if MsgBox('The Claude desktop app isn''t installed on this computer. Crucible works on its own, but Claude can only mix in Crucible through the Claude desktop app.' + #13#10#13#10 +
               'Get it from claude.ai/download and install it, then open Crucible and Claude. Crucible connects itself to Claude.' + #13#10#13#10 +
               'Open the Claude download page now?', mbConfirmation, MB_YESNO) = IDYES then

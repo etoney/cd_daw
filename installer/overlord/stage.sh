@@ -19,7 +19,7 @@ if [ "$OS" = macos ]; then
   lipo -create -output "$O/bin/uv" "$t/aarch64/uv" "$t/x86_64/uv"; chmod +x "$O/bin/uv"
   UVX="$O/bin/uv"
 else
-  cp "$HERE/windows/overlord.ps1" "$O/bin/"
+  cp "$HERE/windows/overlord.ps1" "$HERE/windows/claude_code.py" "$O/bin/"
   curl -fsSL -o "$t/uv.zip" "$URL/uv-x86_64-pc-windows-msvc.zip"
   (cd "$t" && python -c "import zipfile; zipfile.ZipFile('uv.zip').extractall('.')")
   cp "$t/uv.exe" "$O/bin/uv.exe"
