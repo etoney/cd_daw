@@ -1656,6 +1656,17 @@ private:
         {
             juce::ValueTree sg ("CDSUGGEST");
             sg.setProperty ("genre", a.getProperty ("genre", "").toString(), nullptr);
+            {   // where the vocals sit in these songs: Claude's recommendation, which the user can take with one press
+                const auto v = a.getProperty ("vocals", "").toString().trim();
+                if (v.isNotEmpty())
+                {
+                    static const juce::StringArray names { "Buried", "In the band", "Balanced", "Forward", "Up front" };
+                    int i = -1; for (int k = 0; k < names.size(); ++k) if (names[k].equalsIgnoreCase (v.replace ("_", " "))) i = k;
+                    if (i < 0) throw CommandError ("vocals: one of Buried, In the band, Balanced, Forward, Up front");
+                    sg.setProperty ("vocals", names[i], nullptr);
+                    sg.setProperty ("vocals_why", a.getProperty ("vocals_why", "").toString(), nullptr);
+                }
+            }
             sg.setProperty ("when", juce::Time::getCurrentTime().formatted ("%b %d, %H:%M"), nullptr);
             // each one is measured on its 30-second preview against the song first: one that doesn't fit isn't listed,
             // so the user never buys a song only to hear it's a poor reference (RefFit::previewFit)
@@ -1729,8 +1740,13 @@ private:
             "two rhythm guitars, strings on top\"), not only the tempo or key.",
             "Check anything you're not sure of (that the song exists, its album and year) with a web search. Never invent one.",
             "Leave out songs already among the references.",
-            "Post them: suggest {action: post, genre, suggestions: [{artist, title, album, year, why}]} where why is one line on what "
-            "matches. No links. Crucible measures each on its 30-second preview against the song and leaves out any that don't fit "
+            "Say where the vocal sits against the band in these songs, as one of Buried (the voice is one of the instruments: "
+            "shoegaze, some doom and sludge), In the band (wall of guitars, the vocal inside it: a lot of metal), Balanced (just on "
+            "top: the default), Forward (the singer leads: classic and hard rock, most radio rock), Up front (well over everything: "
+            "ballads, singer-led songs); judge it from the songs you pick, not the genre alone. It's shown as your recommendation; "
+            "the user decides.",
+            "Post them: suggest {action: post, genre, vocals, vocals_why, suggestions: [{artist, title, album, year, why}]} where why is one line on what "
+            "matches and vocals_why one line on where the vocal sits in them. No links. Crucible measures each on its 30-second preview against the song and leaves out any that don't fit "
             "(left_out in the answer, with why); if fewer than 3 are left, suggest others and post again (all of them). Then tell the "
             "user, briefly; they add the file they own by dropping it on the REFERENCE lane." }));
         out->setProperty ("song", describeSong());

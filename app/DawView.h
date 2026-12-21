@@ -1785,6 +1785,14 @@ public:
             repaintAll();
         };
         previewPlayer.onChange = [this] { side.getChanges().previewChanged(); };
+        side.getChanges().currentVocals = [this] { return juce::String (AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name); };
+        side.getChanges().onUseVocals = [this] (const juce::String& v)
+        {
+            const int i = AutoMix::vocalPlacementByName (v);
+            if (i < 0 || autoMix.isRunning()) return;
+            menuItemSelected (420 + i, 0);
+            side.getChanges().previewChanged();
+        };
         side.getChanges().onDecide = [this] (const juce::String& cmd, const juce::String& id)
         {
             try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
@@ -2763,13 +2771,15 @@ private:
             "You are Claude, suggesting reference songs inside CDMC Crucible, Castle Danger Music Company's stem mixing app. "
             "You get the song's profile as JSON with 'how' (the rules to follow). Use web search to check that each song exists "
             "and its album and year. Reply with only a JSON object, nothing else: {\"genre\": \"the genre and style\", "
+            "\"vocals\": \"Buried | In the band | Balanced | Forward | Up front\", \"vocals_why\": \"one line\", "
             "\"suggestions\": [{\"artist\": \"\", \"title\": \"\", \"album\": \"\", \"year\": \"\", \"why\": \"one line\"}]} with 3 to 5 songs."
             + juce::String (again ? " Some of your earlier picks didn't fit when measured on their previews (left_out_before): don't suggest those "
                                     "again. Include every song in kept_from_before, plus new ones, so there are 3 to 5 in all." : "");
         apiRun (again ? "finding more reference songs" : "suggesting reference songs", ctx, system, true, [this, again] (juce::var a)
         {
             juce::var r;
-            try { r = control.run ("suggest", obj ({ { "action", "post" }, { "genre", a["genre"] }, { "suggestions", a["suggestions"] } })); }
+            try { r = control.run ("suggest", obj ({ { "action", "post" }, { "genre", a["genre"] }, { "vocals", a["vocals"] },
+                                                     { "vocals_why", a["vocals_why"] }, { "suggestions", a["suggestions"] } })); }
             catch (const std::exception& e)
             {   // none fit: one more try with what was left out, then say so
                 if (! again) { apiSuggest (obj ({ { "kept", juce::Array<juce::var>() }, { "left_out", a["suggestions"] } })); return; }
@@ -2882,6 +2892,17 @@ private:
                 m.addItem (item (404, "Stop", {}, running));
                 m.addSeparator();
                 m.addItem (item (405, "Lazy Mode (Mix Straight Through Master)", {}, ! running, autoMix.lazyMode()));
+                {   // where the vocals sit against the band (MIX and REFINE use it)
+                    juce::PopupMenu vp;
+                    int i = 0;
+                    for (auto& v : AutoMix::vocalPlacements())
+                    {
+                        vp.addItem (item (420 + i, juce::String (v.name) + " (" + (v.db > 0 ? "+" : "") + juce::String (v.db, 1) + " dB): " + v.sound,
+                                          {}, ! running, autoMix.vocalPlacement() == i));
+                        ++i;
+                    }
+                    m.addSubMenu ("Vocal Placement: " + juce::String (AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name), vp, ! running);
+                }
                 m.addSeparator();
                 m.addItem (item (406, "Ask Claude for a Review", {}, any));
                 m.addItem (item (407, "Suggest Reference Songs", {}, any));
@@ -2959,6 +2980,23 @@ private:
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "What Crucible did", autoMix.report().joinIntoString ("\n\n"), "OK", this);
                 break;
             case 409: showVersions(); break;
+            case 420: case 421: case 422: case 423: case 424:
+            {
+                const int i = id - 420;
+                if (i == autoMix.vocalPlacement()) break;
+                try
+                {
+                    const double moved = autoMix.changeVocalPlacement (i);
+                    showActivity (juce::String ("Vocals: ") + AutoMix::vocalPlacements()[(size_t) i].name
+                                  + (moved != 0.0 ? ". Every vocal " + juce::String (moved > 0 ? "up " : "down ") + juce::String (std::abs (moved), 1)
+                                                    + " dB now: have a listen (Undo takes it back)."
+                                                  : juce::String (". MIX uses it.")), false);
+                }
+                catch (const std::exception& e) { showActivity (e.what(), false); }
+                needsRefresh = true;
+                stageBar.refresh();
+                break;
+            }
             case 410: apiSettings(); break;
             case 411: ClaudeApi::setMode (false); showActivity ("Desktop Mode: requests go to the Claude app", true); break;
             case 412: ClaudeApi::setMode (true); showActivity ("API Mode: Crucible asks Claude itself", true); break;

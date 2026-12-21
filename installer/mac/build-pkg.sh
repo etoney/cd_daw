@@ -87,11 +87,7 @@ productbuild --distribution "$B/distribution.xml" --resources "$B/res" --package
 if [ ${#SIGN[@]} -gt 0 ]; then
   pkgutil --check-signature "$OUT"
   if [ -n "${NOTARY_KEY_P8:-}" ]; then
-    KEY="$RUNNER_TEMP/notary.p8"; echo "$NOTARY_KEY_P8" | base64 --decode > "$KEY"
-    xcrun notarytool submit "$OUT" --key "$KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait --timeout 30m --output-format json | tee "$B/notary.json"
-    STATUS=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['status'])" "$B/notary.json")
-    rm -f "$KEY"
-    [ "$STATUS" = "Accepted" ] || { echo "::error::notarization of the installer: $STATUS"; exit 1; }
+    "$(cd "$(dirname "$0")/../.." && pwd)/scripts/notarize.sh" "$OUT" "$B/notary.json" || exit 1   # retries when Apple's service times out
     xcrun stapler staple "$OUT" && xcrun stapler validate "$OUT"
   fi
 fi

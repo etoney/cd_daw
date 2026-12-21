@@ -123,22 +123,36 @@ public:
         if (what == "mix") { askPitchThenMix(); return; }
         go (what);
     }
-    /** Before MIX: pitch correction or not. Without a yes, MIX adds no Pitch anywhere. */
+    /** Before MIX: pitch correction or not, and where the vocals sit. Without a yes, MIX adds no Pitch anywhere. */
     void askPitchThenMix()
     {
+        auto* w = new juce::AlertWindow ("Before MIX", {}, juce::MessageBoxIconType::QuestionIcon);
+        w->addTextBlock ("PITCH CORRECTION\n"
+                         "MIX can add pitch correction to vocals with notes clearly off.\n"
+                         "If you use it, listen to the result closely for artifacts (a warbly, robotic or jumpy voice). If you hear any, "
+                         "you may want to tune the vocals in a more advanced tool before mixing them in Crucible. "
+                         "Without it, MIX leaves the vocals' pitch as they are.");
+        juce::String places;
+        for (auto& v : AutoMix::vocalPlacements())
+            places << "\n" << v.name << " (" << (v.db > 0 ? "+" : "") << juce::String (v.db, 1) << " dB): " << v.sound;
+        w->addTextBlock ("WHERE THE VOCALS SIT\n"
+                         "How far the lead vocal sits over the band (its doubles and the backing vocals move with it):" + places
+                         + "\nYou can change it later in REFINE from Mix › Vocal Placement.");
+        juce::StringArray names;
+        for (auto& v : AutoMix::vocalPlacements()) names.add (v.name);
+        w->addComboBox ("vocals", names, "Vocals");
+        if (auto* cb = w->getComboBoxComponent ("vocals")) cb->setSelectedItemIndex (autoMix.vocalPlacement(), juce::dontSendNotification);
+        w->addButton ("USE PITCH CORRECTION", 1);
+        w->addButton ("NO PITCH CORRECTION", 2);
+        w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
         juce::Component::SafePointer<StageBar> safe (this);
-        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Pitch correction?",
-            "MIX can add pitch correction to vocals with notes clearly off.\n\n"
-            "If you use it, listen to the result closely for artifacts (a warbly, robotic or jumpy voice). If you hear any, "
-            "you may want to tune the vocals in a more advanced tool before mixing them in Crucible.\n\n"
-            "Without it, MIX leaves the vocals' pitch as they are.",
-            "USE PITCH CORRECTION", "NO PITCH CORRECTION", "CANCEL", nullptr,
-            juce::ModalCallbackFunction::create ([safe] (int r)
-            {
-                if (safe == nullptr || r == 0) return;   // CANCEL: nothing starts
-                safe->autoMix.withPitch = r == 1;
-                safe->go ("mix");
-            }));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+        {
+            if (safe == nullptr || r == 0) return;   // CANCEL: nothing starts
+            if (auto* cb = w->getComboBoxComponent ("vocals")) safe->autoMix.setVocalPlacement (cb->getSelectedItemIndex());
+            safe->autoMix.withPitch = r == 1;
+            safe->go ("mix");
+        }), true);
     }
 
     void paint (juce::Graphics& g) override

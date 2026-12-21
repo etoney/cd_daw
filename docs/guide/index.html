@@ -190,7 +190,7 @@
     <li><b>NEW PROJECT.</b> Name it, choose whether to copy the stems into the project folder (recommended), then choose where the folder goes.</li>
     <li><b>Add your stems.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
     <li><b>Add a reference song</b>: a released song you want your mix to sound like. Drop it on the REFERENCE lane, or press <span class="pill">SUGGEST</span> for ideas.</li>
-    <li><b>Press START MIX.</b> Crucible mixes toward the reference, then it's your turn.</li>
+    <li><b>Press START MIX.</b> It asks two things first: pitch correction or not, and where the vocals sit. Then Crucible mixes toward the reference, and it's your turn.</li>
   </ol>
   <h3>A project that moved</h3>
   <p>If you move or rename a project's folder, the list shows it as <i>Not found</i>. Click it (or right-click › <b>Locate…</b>) and point at the project's new folder or its <i>.crucible</i> file. The list follows it to the new place and the project opens, its stems included. Right-click › <b>Remove from this list</b> only takes it off the list; the files stay where they are.</p>
@@ -303,6 +303,15 @@
   <p>While Crucible works, the working window shows what it's doing. <span class="pill">STOP</span> stops at once: what's done stays (undo takes it back). Stopped during MIX's passes, the mix counts as mixed: make your changes, then REFINE carries on. While it works, the session is locked: the keys, Save, Undo, New and Open wait until it's done, and so does anything Claude tries to change.</p>
   <figure><img src="img/working.jpg" style="max-width:420px" alt="The working window while mixing, with a STOP button"><figcaption>The working window.</figcaption></figure>
   <h3>Lazy Mode</h3>
+  <p><b>Where the vocals sit</b> (asked when you press START MIX; Mix › Vocal Placement any time): how far the lead vocal sits over the band. Its doubles and the backing vocals move with it.</p>
+  <table>
+    <tr><td><b>Buried</b> (−1.5 dB)</td><td>the voice is one of the instruments (shoegaze, some doom and sludge)</td></tr>
+    <tr><td><b>In the band</b> (0 dB)</td><td>wall of guitars, the vocal inside it (a lot of metal)</td></tr>
+    <tr><td><b>Balanced</b> (+1 dB)</td><td>the vocal just on top of the band (the default)</td></tr>
+    <tr><td><b>Forward</b> (+3 dB)</td><td>the singer leads (classic and hard rock, most radio rock)</td></tr>
+    <tr><td><b>Up front</b> (+4.5 dB)</td><td>the vocal well over everything (ballads, singer-led songs)</td></tr>
+  </table>
+  <p>After a mix, a new setting moves every vocal right away, so you can hear it before REFINE or MASTER (one Undo takes it back). When Claude suggests reference songs it also recommends a setting from those songs; press <b>USE</b> on the suggestions card to take it.</p>
   <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes. After your turn, START REFINE reads <b>START REFINE + MASTER</b>: it refines around your changes, keeps them, and goes straight on to MASTER without going back to MIX. The session remembers it.</p>
   <p><b>Changing the reference after a mix:</b> the new one is checked when you pick it, and the old one's warning goes. Nothing reruns by itself. MIX AGAIN fits the whole mix to the new reference (best if you haven't made changes of your own yet); REFINE keeps your changes and moves toward it, but only part of the way if the two references are very different.</p>
   <h3>The report</h3>
@@ -432,7 +441,7 @@
     <tr><td>File</td><td>New Project, Open, Projects, Save, Save As, Add Stems, Add a Reference Song, Song Settings (Lead-in and Tail), Export, Show the Exports Folder, Claude (Desktop Mode or API Mode, the API key and model), Audio Settings.</td></tr>
     <tr><td>Edit</td><td>Undo, Redo, Drop a Section Marker, Remove the Picked Marker.</td></tr>
     <tr><td>Transport</td><td>Play/Stop, Back to the Start, Loop, Snap to Beats.</td></tr>
-    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions.</td></tr>
+    <tr><td>Mix</td><td>Start Mix (or Mix + Master), Start Refine, Start Master, Stop, Lazy Mode, Vocal Placement, Ask Claude for a Review, Suggest Reference Songs, the report, Mix Versions.</td></tr>
     <tr><td>View</td><td>Buses, Chain, Changes, Mastering Page, Zoom In, Zoom Out.</td></tr>
     <tr><td>Help</td><td>Keyboard Shortcuts, Report a Bug, Crucible on castledangermusic.com, About Crucible.</td></tr>
   </table></div>
