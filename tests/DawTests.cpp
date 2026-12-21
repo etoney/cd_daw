@@ -132,8 +132,10 @@ int main (int argc, char** argv)
     juce::SystemStats::setApplicationCrashHandler ([] (void* info)
     {
        #if JUCE_WINDOWS
-        if (auto* ep = static_cast<EXCEPTION_POINTERS*> (info); ep != nullptr && ep->ExceptionRecord != nullptr)
-            std::fprintf (stderr, "\nCRASH: exception 0x%08lX at %p\n", (unsigned long) ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+        struct ExRec { unsigned long code, flags; void* next; void* address; };   // EXCEPTION_RECORD's start (no <windows.h> here)
+        struct ExPtrs { ExRec* rec; void* context; };                            // EXCEPTION_POINTERS
+        if (auto* ep = static_cast<ExPtrs*> (info); ep != nullptr && ep->rec != nullptr)
+            std::fprintf (stderr, "\nCRASH: exception 0x%08lX at %p\n", ep->rec->code, ep->rec->address);
        #else
         std::fprintf (stderr, "\nCRASH: signal %d\n", (int) (juce::pointer_sized_int) info);
        #endif
