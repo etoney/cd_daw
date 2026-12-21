@@ -104,7 +104,7 @@ public:
         return start (cmd);
     }
 
-    /** Where the vocals sit against the band (asked with pitch correction before MIX; Mix › Vocal Placement; Claude
+    /** Where the vocals sit against the band (asked with pitch correction before MIX; Mix > Vocal Placement; Claude
         recommends one with its reference suggestions). Moves the lead vocal's balance target, with its doubles and
         the backing vocals; the session remembers it. Balanced (+1 dB) unless set. */
     struct VocalPlacement { const char* name; double db; const char* sound; };
@@ -161,7 +161,7 @@ public:
         }
         if (! steps.isEmpty())
             control.run ("batch", obj ({ { "steps", steps },
-                                         { "reason", juce::String ("Vocals ") + vocalPlacements()[(size_t) was].name + " → " + vocalPlacements()[(size_t) i].name + ": "
+                                         { "reason", juce::String ("Vocals ") + vocalPlacements()[(size_t) was].name + " to " + vocalPlacements()[(size_t) i].name + ": "
                                                      + (bandMoved ? "the band down " + juce::String (std::abs (delta), 1) + " dB (the vocals' faders are near the top)"
                                                                   : "every vocal " + juce::String (delta > 0 ? "up " : "down ") + juce::String (std::abs (delta), 1) + " dB") } }));
         setVocalPlacement (i, ! steps.isEmpty());
@@ -2241,7 +2241,7 @@ private:
         if ((runKind == "mix" || runKind == "refine") && ! stopping)
         {
             const auto& vp = vocalPlacements()[(size_t) vocalPlacement()];
-            summary.add (juce::String ("Vocals: ") + vp.name + " (" + vp.sound + "). Change it in Mix › Vocal Placement, then REFINE.");
+            summary.add (juce::String ("Vocals: ") + vp.name + " (" + vp.sound + "). Change it in Mix > Vocal Placement, then REFINE.");
         }
         if ((runKind == "mix" || runKind == "refine") && lazyMode() && ! stopping)
         {   // Lazy Mode: no stop for the user; straight on to MASTER (after REFINE: your changes kept, as REFINE keeps them)

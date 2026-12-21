@@ -3078,6 +3078,23 @@ int main (int argc, char** argv)
         ai.run ("undo", {});
         check (std::abs (c->getPosition().getStart().inSeconds() - start0) < 0.001 && cdd::Session::fadeIn (*c) == 0.0, "undo puts the clip and its fades back");
     }
+    if (only.isEmpty() || only == "beforemix")
+    {   // the Before MIX screen: pitch correction and where the vocals sit
+        neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
+        cdd::StageBar::BeforeMixPanel panel (3);
+        juce::AlertWindow w ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);
+        w.addCustomComponent (&panel);
+        w.addButton ("START MIX", 1);
+        w.addButton ("CANCEL", 0);
+        w.setVisible (true);
+        snapshot (w, shots.getChildFile ("before_mix.png"));
+        check (panel.vocals() == 3 && ! panel.pitch() && panel.vocalsBox.getText().contains ("+3.0 dB"),
+               "Before MIX: vocals as last set (Forward, +3.0 dB on the list), pitch correction off unless turned on");
+        panel.pitchOn.setToggleState (true, juce::sendNotification);   // as a click does (radio group: OFF goes off)
+        check (panel.pitch(), "Before MIX: ON turns pitch correction on");
+        w.removeChildComponent (&panel);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
     if (only.isEmpty() || only == "sectionlevels")
     {   // a section's level move: up inside the section, exactly back to where it was after it (master effects with latency too)
         auto enginePtr = cdd::makeEngine ("DawTestsSectionLevels");

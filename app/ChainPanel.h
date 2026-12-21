@@ -1166,7 +1166,7 @@ private:
             }
             if (songs["vocals"].toString().isNotEmpty())
             {   // Claude's recommendation for where the vocals sit: USE moves them (after a mix, right away)
-                useVocals.setTooltip ("Set Mix › Vocal Placement to this");
+                useVocals.setTooltip ("Set Mix > Vocal Placement to this");
                 useVocals.onClick = [this] { if (onUseVocals) onUseVocals (songs["vocals"].toString()); };
                 addAndMakeVisible (useVocals);
             }
@@ -1181,7 +1181,7 @@ private:
             if (songs["vocals"].toString().isEmpty()) return a;
             a.append ("Vocals: " + songs["vocals"].toString(), neo::font (12.0f, true), neo::amber);
             if (songs["vocals_why"].toString().isNotEmpty()) a.append ("\n" + songs["vocals_why"].toString(), neo::font (11.5f), neo::textDim);
-            a.append ("\nClaude's recommendation for where the vocals sit (Mix › Vocal Placement).", neo::font (11.0f), neo::textFaint);
+            a.append ("\nClaude's recommendation for where the vocals sit (Mix > Vocal Placement).", neo::font (11.0f), neo::textFaint);
             return a;
         }
         int vocalsHeight (int w) const { return songs["vocals"].toString().isEmpty() ? 0 : juce::jmax (24, layoutHeight (vocalsText(), w - 28 - buttonW - 8)) + 14; }
