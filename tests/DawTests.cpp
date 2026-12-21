@@ -128,6 +128,18 @@ int main (int argc, char** argv)
         std::abort();
     });
     keepProjectsListAway();
+    // a crash says what it was and where, before the program goes (on Windows CI it had only shown "exit code 127")
+    juce::SystemStats::setApplicationCrashHandler ([] (void* info)
+    {
+       #if JUCE_WINDOWS
+        if (auto* ep = static_cast<EXCEPTION_POINTERS*> (info); ep != nullptr && ep->ExceptionRecord != nullptr)
+            std::fprintf (stderr, "\nCRASH: exception 0x%08lX at %p\n", (unsigned long) ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+       #else
+        std::fprintf (stderr, "\nCRASH: signal %d\n", (int) (juce::pointer_sized_int) info);
+       #endif
+        std::fprintf (stderr, "%s\n", juce::SystemStats::getStackBacktrace().toRawUTF8());
+        std::fflush (stderr);
+    });
     cdd::traceOn() = std::getenv ("CDD_TRACE") != nullptr;   // where it is, step by step (finding a hang)
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")
@@ -3077,6 +3089,59 @@ int main (int argc, char** argv)
         check (full - first > 12.0 && half > first + 3.0 && full > half, "the fade in is heard over the sound, from its start");
         ai.run ("undo", {});
         check (std::abs (c->getPosition().getStart().inSeconds() - start0) < 0.001 && cdd::Session::fadeIn (*c) == 0.0, "undo puts the clip and its fades back");
+    }
+    if (only.isEmpty() || only == "tonereach")
+    {   // a band the mix is short of, where the carriers' own cuts after the EQ (the vocal carve on the guitars) took the
+        // boost back out ("Error 404", Dec 2026): MIX eases those cuts and keeps going instead of blaming the reference
+        auto enginePtr = cdd::makeEngine ("DawTestsToneReach");
+        auto& engine = *enginePtr;
+        cdd::Session s (engine);
+        cdd::DawControl ai (s);
+        cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto td = dir.getChildFile ("tonereach"); td.createDirectory();
+        const double sr = 44100.0, len = 10.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        juce::Random rnd (7);
+        auto write = [&] (const juce::String& name, std::function<float (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, gen (i / sr));
+            auto f = td.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.9 * std::exp (-x / 0.12) * std::sin (twoPi * 50 * x); };
+        auto bass = [&] (double t) { return 0.35 * std::sin (twoPi * 55 * t); };
+        // guitars with plenty of upper mids (a stack of partials up to 4 kHz), a vocal that sings all through
+        auto gtr = [&] (double t, double f0) { double v = 0; for (int h = 1; h <= 36; ++h) v += std::sin (twoPi * f0 * h * t + h) / (1.0 + 0.15 * h); return 0.05 * v; };
+        auto vox = [&] (double t) { double v = 0; for (int h = 1; h <= 12; ++h) v += std::sin (twoPi * 220 * h * t) / h; return 0.15 * v; };
+        s.addStems ({ write ("Kick.wav", [&] (double t) { return (float) kick (t); }),
+                      write ("Bass.wav", [&] (double t) { return (float) bass (t); }),
+                      write ("Rhythm Gtr L.wav", [&] (double t) { return (float) gtr (t, 110); }),
+                      write ("Rhythm Gtr R.wav", [&] (double t) { return (float) gtr (t, 110.5); }),
+                      write ("Lead Vox.wav", [&] (double t) { return (float) vox (t); }) });
+        // the reference: the same parts, with far more upper mids (2-4 kHz) in the guitars
+        auto ref = write ("Bright.wav", [&] (double t)
+        {
+            double up = 0; for (int h = 19; h <= 36; ++h) up += std::sin (twoPi * 110 * h * t + h) / (1.0 + 0.15 * h);
+            return (float) (0.5 * (kick (t) + bass (t) + gtr (t, 110) + gtr (t, 110.5) + vox (t)) + 0.25 * up);
+        });
+        ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
+        auto st = am.runNow ("mix");
+        for (auto& l : am.report()) if (l.contains ("eased") || l.contains ("upper mids") || l.contains ("tone:")) std::printf ("    | %s\n", l.toRawUTF8());
+        double carve = 99;
+        auto ss = ai.run ("session", {});
+        for (auto& t : *ss["tracks"].getArray())
+            if (t["role"].toString() == "Rhythm Guitar")
+                for (auto& e : *t["chain"].getArray())
+                    if (e["type"].toString() == "dynamic-eq") carve = juce::jmin (carve, (double) e["settings"]["band1_db"]);
+        bool stuckUpper = false;
+        for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) stuckUpper = stuckUpper || (c.hasType ("STUCK") && c["text"].toString().startsWith ("Upper mids"));
+        check (carve < 3.95, "tone reach: the vocal carve on the guitars was eased for the upper-mid boost (band 1 cut " + juce::String (carve, 1) + " dB, was 4)");
+        check (! stuckUpper, "tone reach: the upper mids weren't given up on while the carve could still be eased");
     }
     if (only.isEmpty() || only == "swapedit")
     {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another

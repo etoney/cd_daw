@@ -1142,7 +1142,7 @@ private:
                 && fxOf (t, "dynamic-eq").isVoid() && ! removedByUser (id, "dynamic-eq"))
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "dynamic-eq" }, { "key", lead["id"] },
                                   { "settings", obj ({ { "band1_hz", 2500 }, { "band1_db", 4 }, { "band1_q", 1.2 }, { "band2_hz", 1000 }, { "band2_db", 2 },
-                                                       { "band2_q", 1.0 }, { "threshold_db", -45 }, { "attack_ms", 5 }, { "release_ms", 150 } }) },
+                                                       { "band2_q", 1.0 }, { "threshold_db", -32 }, { "attack_ms", 5 }, { "release_ms", 150 } }) },
                                   { "reason", "Makes room for " + lead["name"].toString() + ": " + t["name"].toString()
                                               + " dips around 2.5 kHz only while the vocal sings there" } }));
             if (kick.isObject() && role == "Bass" && fxOf (t, "ducker").isVoid() && ! removedByUser (id, "ducker"))
@@ -1980,6 +1980,45 @@ private:
                     }
             return current;
         };
+        // a boost is only heard if the effects after the EQ don't take it straight back out: the vocal carve (Dynamic EQ),
+        // the Resonance Suppressor and the De-esser all cut in the upper mids and presence. When a band needs boosting,
+        // those cuts in it are eased first on the tracks that carry it (Dec 2026, "Error 404": the guitars' +6 dB at
+        // 3 kHz met a 4 dB carve at 2.5 kHz that ran nearly all the time, and the upper mids stayed 3 to 6 dB short).
+        std::map<juce::String, std::map<juce::String, std::pair<juce::var, juce::String>>> eases;   // track -> effect id -> (settings, why)
+        auto easeCuts = [&] (const juce::var& t, int band, double room)   // how much it could ease (dB); adds the steps
+        {
+            const double lo = Measure::bandLo[band] / 1.25, hi = Measure::bandHi[band] * 1.25;
+            const auto id = t["id"].toString(), name = t["name"].toString();
+            const juce::String words = Measure::bandWords[band];
+            double eased = 0;
+            auto ease = [&] (const juce::var& fx, const char* key, double floor, double step, const juce::String& what)
+            {
+                if (! fx.isObject() || fxLocked (id, fx) || ! (bool) fx.getProperty ("on", true)) return;
+                auto& slot = eases[id][fx["id"].toString()];
+                if (! slot.first.isObject()) slot.first = obj ({});
+                const double now = slot.first.hasProperty (key) ? (double) slot.first[key] : (double) fx["settings"].getProperty (key, 0.0);
+                if (now <= floor + 0.05) return;
+                const double to = std::round (juce::jmax (floor, now - juce::jmin (step, room)) * 10.0) / 10.0;
+                slot.first.getDynamicObject()->setProperty (key, to);
+                slot.second = name + "'s " + what + " eased from " + juce::String (now, 1) + " to " + juce::String (to, 1) + " dB: it was cutting the "
+                              + words + " the tone pass is boosting (the mix is short of them against the reference)";
+                eased = juce::jmax (eased, now - to);
+            };
+            const auto dyn = fxOf (t, "dynamic-eq");
+            for (auto* b : { "1", "2" })
+            {
+                const double hz = (double) dyn["settings"].getProperty (juce::String ("band") + b + "_hz", 0.0);
+                if (dyn.isObject() && hz >= lo && hz <= hi)
+                    ease (dyn, (juce::String ("band") + b + "_db").toRawUTF8(), 1.0, 2.0, "vocal carve");
+            }
+            const auto res = fxOf (t, "resonance");
+            if (res.isObject() && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo)
+                ease (res, "depth_db", 2.0, 1.0, "Resonance Suppressor");
+            const auto de = fxOf (t, "de-esser");
+            if (de.isObject() && (double) de["settings"].getProperty ("freq_hz", 5500.0) < hi && band >= 5)
+                ease (de, "amount_db", 3.0, 1.5, "De-esser");
+            return eased;
+        };
         double toneErr = 0;
         std::map<juce::String, std::map<juce::String, std::tuple<double, int, juce::String>>> eqMoves;   // track -> gain key -> (move, band, why)
         juce::String worst; double worstD = 0;
@@ -1992,8 +2031,29 @@ private:
             // moved on each of the last passes and no closer (within 1 dB of where it was two passes ago): moving it
             // again only spreads cuts or boosts onto more tracks. Leave it, and say the reference probably doesn't fit.
             const size_t n = gaps.size();
+            // before giving up on a band that needs boosting: is there still a way to reach it (a carrier with EQ room, or
+            // a cut after its EQ that can be eased)? Then it isn't the reference's fault yet: keep going (at most 8 passes)
+            bool stillAWay = false;
+            if (d < 0 && n < 8)
+                for (auto& t : *heard.getArray())
+                {
+                    auto it = trackM.find (t["id"].toString());
+                    if (it == trackM.end() || ! it->second.ok || it->second.level[band] < -120 || fxLocked (t["id"].toString(), fxOf (t, "eq"))) continue;
+                    if (balanceRole (t) == "Hi-Hat" || balanceRole (t) == "Cymbals") continue;
+                    const double share = std::pow (10.0, (it->second.level[band] - mixM.level[band]) / 10.0);
+                    if (share < 0.02) continue;
+                    const auto dyn = fxOf (t, "dynamic-eq"), res = fxOf (t, "resonance");
+                    const double lo = Measure::bandLo[band] / 1.25, hi = Measure::bandHi[band] * 1.25;
+                    const bool carve = dyn.isObject() && (((double) dyn["settings"].getProperty ("band1_hz", 0.0) >= lo && (double) dyn["settings"].getProperty ("band1_hz", 0.0) <= hi
+                                                           && (double) dyn["settings"].getProperty ("band1_db", 0.0) > 1.05)
+                                                          || ((double) dyn["settings"].getProperty ("band2_hz", 0.0) >= lo && (double) dyn["settings"].getProperty ("band2_hz", 0.0) <= hi
+                                                              && (double) dyn["settings"].getProperty ("band2_db", 0.0) > 1.05));
+                    const bool resCut = res.isObject() && (double) res["settings"].getProperty ("depth_db", 0.0) > 2.05
+                                        && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo;
+                    if (toneNow (t, band) < toneBoostMax - 0.05 || carve || resCut) { stillAWay = true; break; }
+                }
             if (stuckBands.count (band) > 0
-                || (n >= 3 && gaps[n - 2] >= 1.5 && gaps[n - 3] >= 1.5 && std::abs (d) >= 3.0
+                || (! stillAWay && n >= 3 && gaps[n - 2] >= 1.5 && gaps[n - 3] >= 1.5 && std::abs (d) >= 3.0
                     && gaps[n - 3] - gaps[n - 1] < juce::jmax (1.0, 0.15 * gaps[n - 3])))   // under 15 % of the gap closed in two passes
             {
                 if (stuckBands.insert (band).second)
@@ -2025,18 +2085,21 @@ private:
             double total = 0; for (auto& p : powers) total += p.first;
             double covered = 0;
             const double move = juce::jlimit (-6.0, 6.0, -d * 0.7);
-            int picked = 0;
-            for (size_t k = 0; k < powers.size() && picked < 2; ++k)
+            int picked = 0, full = 0;
+            for (size_t k = 0; k < powers.size() && picked < (full > 0 ? 4 : 2); ++k)
             {
                 auto& t = powers[k].second;
                 const auto key = juce::String (bandEq (band).first);
                 // a track that hardly carries the band (under 5 % of it, like a vocal's 60 Hz) isn't moved for it:
-                // cutting or boosting there changes nothing you'd hear in that band
-                if (powers[k].first < 0.05 * total) break;
+                // cutting or boosting there changes nothing you'd hear in that band. When the main carriers have no
+                // room left, the smaller ones (down to 2 %) share the boost
+                if (powers[k].first < (full > 0 && move > 0 ? 0.02 : 0.05) * total) break;
+                if (move > 0) easeCuts (t, band, move);   // the cuts after the EQ in this band first
                 // a track already at the limit in this direction has no room: the next carrier takes it
                 const double now = toneNow (t, band);
                 if (move > 0 ? now >= toneBoostMax - 0.05 : now <= toneCutMax + 0.05)
                 {
+                    ++full;
                     covered += powers[k].first;   // it still carries its share; it just can't move
                     if (move > 0 && now > toneBoostMax + 0.05)   // past the limit from before: back to it, the next tracks take the rest
                         eqMoves[t["id"].toString()][key] = { toneBoostMax - now, band,
@@ -2051,7 +2114,7 @@ private:
                 auto& slots = eqMoves[t["id"].toString()];
                 if (slots.count (key) == 0 || std::abs (move) > std::abs (std::get<0> (slots[key]))) slots[key] = { move, band, why };
                 covered += powers[k].first;
-                if (covered >= 0.6 * total && picked > 0) break;
+                if (covered >= 0.6 * total && picked > 0 && full == 0) break;
             }
             if (picked == 0)
                 found.add (juce::String (Measure::bandWords[band]) + ": no track has room left to " + (move > 0 ? "boost (+6 dB at most on one track)" : "cut")
@@ -2086,6 +2149,15 @@ private:
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "eq" }, { "position", 1 + (t["trim_db"].isVoid() ? 0 : 1) },
                                   { "settings", juce::var (settings) }, { "reason", whys.joinIntoString (". ") } }));
         }
+        int easedCount = 0;
+        for (auto& [id, fxs] : eases)
+            for (auto& [fxId, sw] : fxs)
+                if (sw.first.isObject() && sw.first.getDynamicObject()->getProperties().size() > 0)
+                {
+                    steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", fxId }, { "settings", sw.first }, { "reason", sw.second } }));
+                    ++easedCount;
+                }
+        if (easedCount > 0) found.add ("eased " + juce::String (easedCount) + " cut" + (easedCount == 1 ? "" : "s") + " after the EQs that were working against a boost");
         if (worst.isNotEmpty()) found.add ("tone: " + worst + " " + (worstD > 0 ? "+" : "") + juce::String (worstD, 1) + " dB vs the reference");
 
         // 3. dynamics, in two parts. The compressors (on the tracks, and the mix glue on the master) even out how much
