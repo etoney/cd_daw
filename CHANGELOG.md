@@ -7,6 +7,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## Next release
+- Fixed a crash when the mastering page opened (in Lazy Mode, for one) after another project or a mix version had been opened in the same sitting.
 - A cleaner Before MIX screen: pitch correction OFF or ON, and where the vocals sit with each setting's dB in the list.
 - FX tracks are a clear orange, so they no longer look like the backing vocals.
 - Lazy Mode saves a copy of the mix (before mastering) next to the master, like REFINE does.

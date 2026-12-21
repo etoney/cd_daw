@@ -132,6 +132,8 @@ public:
 
     std::function<void()> onBack, onMaster, onExportStarted;
 
+    /** Before the session's Edit is swapped: its chain lets go of the old Edit's effects. */
+    void release() { chain.release(); }
     /** Shown: the chain, the targets, the meters' listening point at the end of the master. */
     void opened()
     {

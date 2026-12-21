@@ -875,6 +875,15 @@ public:
                 return;
             }
     }
+    /** Lets go of every effect it shows, before the session's Edit is swapped (another project, a version, a recovered
+        autosave): a card keeps its effect alive, and an effect that outlives its Edit crashes when it goes (build 84,
+        Dec 21: the mastering page's cards were still the old Edit's when MASTER opened it in Lazy Mode). */
+    void release()
+    {
+        track = nullptr; master = nullptr; folder = nullptr;
+        cardList.clear();
+        repaint();
+    }
     /** The master's chain: every track summed, before the master level. */
     void showMaster (Session& s)
     {

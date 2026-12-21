@@ -2304,7 +2304,8 @@ private:
         view.selectedTrack = nullptr;
         view.selection.clear(); view.anchor = nullptr; view.hlTrack = nullptr;
         holdEnd (-1);
-        chainPanel.showTrack (nullptr);
+        chainPanel.release();
+        masterPage.release();   // its cards held the old Edit's master effects (the build 84 crash)
         area.clear();
     }
     void attach()

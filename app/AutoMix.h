@@ -269,7 +269,12 @@ public:
     const juce::String& kind() const { return runKind; }
     int passNow() const { return pass; }
     /** Stops (another session is being opened). */
-    void cancel() { stopTimer(); if (! tasks.empty()) { tasks.clear(); error = "stopped (the session changed)"; } }
+    void cancel()
+    {
+        stopTimer();
+        if (! tasks.empty()) { tasks.clear(); error = "stopped (the session changed)"; }
+        mixFxOff.clear(); proxy = nullptr;   // nothing of the old Edit kept past it (an effect that outlives its Edit crashes)
+    }
     juce::String stage() const { auto s = session.edit().state[stageId].toString(); return s.isEmpty() ? juce::String ("stems") : s; }
     juce::String doing() const { return doingNow; }
     double progress() const { return fraction; }

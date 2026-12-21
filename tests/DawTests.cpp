@@ -3078,6 +3078,27 @@ int main (int argc, char** argv)
         ai.run ("undo", {});
         check (std::abs (c->getPosition().getStart().inSeconds() - start0) < 0.001 && cdd::Session::fadeIn (*c) == 0.0, "undo puts the clip and its fades back");
     }
+    if (only.isEmpty() || only == "swapedit")
+    {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another
+        // session (or version) was opened, and they crashed when the page next opened and let them go
+        auto enginePtr = cdd::makeEngine ("DawTestsSwapEdit");
+        cdd::Session s (*enginePtr);
+        auto fd = dir.getChildFile ("swapedit"); fd.createDirectory();
+        s.addStems ({ writeWav (fd.getChildFile ("Vox.wav"), 4.0, 0, 0.3f, 220.0) });
+        s.addMasterEffect ("limiter");
+        auto file = fd.getChildFile ("Swap.crucible"); file.deleteFile();
+        check (s.saveAs (file), "swap: a session saved");
+        {
+            cdd::DawView v (*enginePtr, s);
+            v.setSize (1400, 820);
+            v.showMasterPage (true);    // its chain now shows the limiter
+            v.showMasterPage (false);
+            check (s.open (file), "swap: the session opened again (a new Edit)");
+            v.showMasterPage (true);    // crashed here in build 84
+            check (v.masterPageShown(), "swap: the mastering page opens after the session's Edit was swapped, without a crash");
+            v.showMasterPage (false);
+        }
+    }
     if (only.isEmpty() || only == "drumview")
     {   // which way stereo drum stems were mixed, read from a toms stem: high toms one side, the floor tom the other
         auto fd = dir.getChildFile ("drumview"); fd.createDirectory();
