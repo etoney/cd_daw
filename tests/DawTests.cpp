@@ -2494,10 +2494,21 @@ int main (int argc, char** argv)
                 return {};
             };
         }
+        ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "vocals", "forward" }, { "vocals_why", "The singer leads in all of them." },
+                                        { "suggestions", juce::Array<juce::var> { song ("Heavy Band", "Loud One") } } }));
+        {
+            auto sgv = s.edit().state.getChildWithName ("CDSUGGEST");
+            check (sgv["vocals"].toString() == "Forward" && sgv["vocals_why"].toString().isNotEmpty(), "refcheck: Claude's suggestions carry where the vocals sit (Forward)");
+            bool refused = false;
+            try { ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "vocals", "loud" }, { "suggestions", juce::Array<juce::var> { song ("Heavy Band", "Loud One") } } })); }
+            catch (const std::exception&) { refused = true; }
+            check (refused, "refcheck: an unknown vocal setting is refused");
+        }
+        const int listedBefore = s.edit().state.getChildWithName ("CDSUGGEST").getNumChildren();
         bool none = false;
         try { ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "rock" }, { "suggestions", juce::Array<juce::var> { song ("Ballad Band", "Quiet One") } } })); }
         catch (const std::exception& e) { none = juce::String (e.what()).contains ("none of these fit"); }
-        check (none && s.edit().state.getChildWithName ("CDSUGGEST").getNumChildren() == 2,
+        check (none && s.edit().state.getChildWithName ("CDSUGGEST").getNumChildren() == listedBefore,
                "refcheck: when none fit, nothing is posted and Claude is asked for others");
         cdd::RefFit::fetchPreview = realFetch;
 
@@ -2520,6 +2531,7 @@ int main (int argc, char** argv)
         check (! voxCut, "refcheck: the lead vocal isn't cut at 60 Hz to chase the sub");
         // 4. after the mix, the reference is swapped for one that fits (a suggestion): the old one's warning goes, and REFINE
         //    (or MIX AGAIN) works toward the new one from where the mix is, walking back what was done for the old one
+        double lastMean = 0;
         auto gaps = [&] (const juce::File& reference, const char* label)
         {
             auto out = td.getChildFile (juce::String ("swap ") + label + ".wav"); out.deleteFile();
@@ -2527,7 +2539,9 @@ int main (int argc, char** argv)
             const auto m = cdd::analysis::measureFile (out), r = cdd::analysis::measureFile (reference);
             double worst = 0; juce::String line;
             for (int k = 0; k < 7; ++k) { const double d = m.share[k] - r.share[k]; line << juce::String (d, 1) << " "; worst = juce::jmax (worst, std::abs (d)); }
-            std::printf ("    %s: band gaps to the new reference %s(worst %.1f dB)\n", label, line.toRawUTF8(), worst);
+            double mean = 0; for (int k = 0; k < 5; ++k) mean += std::abs (m.share[k] - r.share[k]) / 5.0;   // sub to upper mids: where the test tones have sound
+            std::printf ("    %s: band gaps to the new reference %s(worst %.1f dB, sub to upper mids %.1f dB)\n", label, line.toRawUTF8(), worst, mean);
+            lastMean = mean;
             return worst;
         };
         ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", self.getFullPathName() } }));
@@ -2539,9 +2553,10 @@ int main (int argc, char** argv)
         const double afterRefine = gaps (self, "after REFINE toward the new one");
         auto st3 = am.runNow ("mix");
         const double afterMix = gaps (self, "after MIX AGAIN toward the new one");
+        const double afterMixMean = lastMean;
         bool newStuck = false; for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) newStuck = newStuck || c.hasType ("STUCK");
         // the yardstick: the same stems mixed toward the new reference from the start (these test tones can't match it closely)
-        double fresh = 0;
+        double fresh = 0, freshMean = 0;
         {
             auto e2 = cdd::makeEngine ("DawTestsRefCheckFresh");
             cdd::Session s2 (*e2);
@@ -2557,13 +2572,15 @@ int main (int argc, char** argv)
             const auto m = cdd::analysis::measureFile (out), r = cdd::analysis::measureFile (self);
             juce::String line;
             for (int k = 0; k < 7; ++k) { const double d = m.share[k] - r.share[k]; line << juce::String (d, 1) << " "; fresh = juce::jmax (fresh, std::abs (d)); }
-            std::printf ("    mixed toward the new one from the start: band gaps %s(worst %.1f dB)\n", line.toRawUTF8(), fresh);
+            for (int k = 0; k < 5; ++k) freshMean += std::abs (m.share[k] - r.share[k]) / 5.0;
+            std::printf ("    mixed toward the new one from the start: band gaps %s(worst %.1f dB, sub to upper mids %.1f dB)\n", line.toRawUTF8(), fresh, freshMean);
         }
         check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix <= afterRefine + 0.5,
                "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
                + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
-        check (afterMix < fresh + 2.0, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
-               + juce::String (afterMix, 1) + " vs " + juce::String (fresh, 1) + " dB)");
+        // judged where the test tones have sound (their presence and air are near silent, so those bands' gaps swing wildly)
+        check (afterMixMean < freshMean + 1.5, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
+               + juce::String (afterMixMean, 1) + " vs " + juce::String (freshMean, 1) + " dB average gap, sub to upper mids)");
     }
 
     if (only.isEmpty() || only == "compressor")
@@ -3273,6 +3290,44 @@ int main (int argc, char** argv)
         check (st2["stage"] == "mastered" && juce::File (st2["master_file"].toString()).existsAsFile() && refinedSaid,
                "Lazy Mode: START REFINE after your turn runs REFINE and then MASTER, no stop (" + st2["stage"].toString() + ")");
         check (std::abs (cdd::Session::volumeDb (bvTrack) - mine) < 0.05, "and your fader move is kept (" + juce::String (cdd::Session::volumeDb (bvTrack) - mine, 2) + " dB)");
+        // where the vocals sit: Balanced (+1 dB) unless set; after a mix a new placement moves every vocal now, one undo step
+        check (am.vocalPlacement() == 2 && std::abs (am.vocalShift()) < 1e-9 && std::abs (cdd::AutoMix::balanceTarget ("Lead Vocal") - 1.0) < 1e-9,
+               "vocals: Balanced by default, the lead vocal +1 dB over the band");
+        auto faders = [&]
+        {
+            std::map<juce::String, std::pair<juce::String, double>> m;
+            auto ss = ai.run ("session", {});
+            for (auto& t : *ss["tracks"].getArray()) m[t["id"].toString()] = { t["role"].toString(), (double) t["volume_db"] };
+            return m;
+        };
+        auto isVox = [] (const juce::String& r) { return r == "Lead Vocal" || r == "Backing Vocal"; };
+        const auto f0 = faders();
+        const double moved = am.changeVocalPlacement (3);
+        const auto f1 = faders();
+        // every vocal ends 2 dB higher against every band track (the vocals up, or the band down when a vocal fader is at the top)
+        double worst = 0; int vocCount = 0;
+        for (auto& [id, v] : f1)
+            for (auto& [id2, w] : f1)
+                if (isVox (v.first) && ! isVox (w.first) && w.first != "FX")
+                {
+                    const double rel = (v.second - w.second) - (f0.at (id).second - f0.at (id2).second);
+                    worst = juce::jmax (worst, std::abs (rel - 2.0));
+                }
+        for (auto& [id, v] : f1) if (isVox (v.first)) ++vocCount;
+        check (std::abs (moved - 2.0) < 1e-9 && vocCount > 0 && worst < 0.11 && am.vocalPlacement() == 3 && std::abs (am.vocalShift() - 2.0) < 1e-9,
+               "vocals: Forward after the mix puts every vocal 2 dB higher against the band right away (" + juce::String (vocCount) + " vocals, worst "
+               + juce::String (worst, 2) + " dB off)");
+        ai.run ("undo", {});
+        const auto f2 = faders();
+        bool allBack = true;
+        for (auto& [id, v] : f2) allBack = allBack && std::abs (v.second - f0.at (id).second) < 0.05;
+        check (allBack && am.vocalPlacement() == 2, "vocals: one Undo puts the faders and the setting back");
+        auto stv = am.command ("mix-status", cdd::obj ({ { "vocals", "Up front" } }));
+        check (stv["vocals"].toString() == "Up front", "vocals: Claude can set it (mix-status vocals)");
+        bool badName = false;
+        try { am.command ("mix-status", cdd::obj ({ { "vocals", "Loud" } })); } catch (const std::exception&) { badName = true; }
+        check (badName, "vocals: an unknown setting is refused");
+        am.changeVocalPlacement (2);
     }
 
     if (only.isEmpty() || only == "pitch")

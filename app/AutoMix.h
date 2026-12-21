@@ -72,6 +72,13 @@ public:
     juce::var command (const juce::String& cmd, const juce::var& args)
     {
         if (args.hasProperty ("lazy")) setLazyMode ((bool) args["lazy"]);   // Lazy Mode on or off (MIX then goes on through MASTER)
+        if (args.hasProperty ("vocals"))
+        {   // where the vocals sit (MIX and REFINE use it)
+            const int i = vocalPlacementByName (args["vocals"].toString());
+            if (i < 0) throw CommandError ("vocals: one of Buried, In the band, Balanced, Forward, Up front");
+            if (cmd == "mix") { if (isRunning()) throw CommandError ("Crucible is already working"); setVocalPlacement (i); }   // MIX starts from it
+            else changeVocalPlacement (i);   // after a mix: the vocals move now
+        }
         if (cmd == "mix-status") return status();
         if (cmd == "lineup") return lineup();
         if (cmd == "export")
@@ -96,6 +103,72 @@ public:
         if ((bool) args.getProperty ("wait", false)) return runNow (cmd);
         return start (cmd);
     }
+
+    /** Where the vocals sit against the band (asked with pitch correction before MIX; Mix › Vocal Placement; Claude
+        recommends one with its reference suggestions). Moves the lead vocal's balance target, with its doubles and
+        the backing vocals; the session remembers it. Balanced (+1 dB) unless set. */
+    struct VocalPlacement { const char* name; double db; const char* sound; };
+    static const std::array<VocalPlacement, 5>& vocalPlacements()
+    {
+        static const std::array<VocalPlacement, 5> v { {
+            { "Buried",      -1.5, "the voice is one of the instruments (shoegaze, some doom and sludge)" },
+            { "In the band",  0.0, "wall of guitars, the vocal inside it (a lot of metal)" },
+            { "Balanced",     1.0, "the vocal just on top of the band (the default)" },
+            { "Forward",      3.0, "the singer leads (classic and hard rock, most radio rock)" },
+            { "Up front",     4.5, "the vocal well over everything (ballads, singer-led songs)" } } };
+        return v;
+    }
+    static constexpr int vocalDefault = 2;
+    int vocalPlacement() const { return juce::jlimit (0, 4, (int) session.edit().state.getProperty ("cdVocalPlacement", vocalDefault)); }
+    /** undoable: in the same undo step as the vocal moves that go with it (just made). */
+    void setVocalPlacement (int i, bool undoable = false)
+    { session.edit().state.setProperty ("cdVocalPlacement", juce::jlimit (0, 4, i), undoable ? &session.edit().getUndoManager() : nullptr); }
+    static int vocalPlacementByName (const juce::String& n)
+    {
+        for (int i = 0; i < 5; ++i)
+            if (n.trim().equalsIgnoreCase (vocalPlacements()[(size_t) i].name) || n.trim().replace ("_", " ").equalsIgnoreCase (vocalPlacements()[(size_t) i].name)) return i;
+        return -1;
+    }
+    /** A new placement after the mix: the vocals move there now (lead vocals, their doubles and the backing vocals, by
+        the difference, as one undoable change), so it can be heard before REFINE or MASTER. Before a mix it's only
+        remembered for MIX. Returns how far they moved (dB). */
+    double changeVocalPlacement (int i)
+    {
+        i = juce::jlimit (0, 4, i);
+        const int was = vocalPlacement();
+        if (i == was) return 0.0;
+        if (isRunning()) throw CommandError ("Crucible is working (" + runKind.toStdString() + "): set vocals when it's done");
+        const double delta = vocalPlacements()[(size_t) i].db - vocalPlacements()[(size_t) was].db;
+        juce::Array<juce::var> steps;
+        bool bandMoved = false;
+        if (stage() != "stems")
+        {
+            auto s = control.run ("session", {});
+            juce::Array<juce::var> vox, band;
+            double topVox = -100;
+            if (auto* ts = s["tracks"].getArray())
+                for (auto& t : *ts)
+                {
+                    const auto role = t["role"].toString();
+                    if (role == "Lead Vocal" || role == "Backing Vocal") { vox.add (t); topVox = juce::jmax (topVox, (double) t["volume_db"]); }
+                    else if (role != "FX" && ! (bool) t.getProperty ("mute", false)) band.add (t);   // FX stay put: they follow the lead
+                }
+            // a fader stops at +6 dB: when a vocal can't go up that far, the band comes down instead (the same move)
+            bandMoved = ! vox.isEmpty() && topVox + delta > 6.0;
+            for (auto& t : bandMoved ? band : vox)
+                steps.add (obj ({ { "command", "set-track" }, { "track", t["id"] }, { "change_db", bandMoved ? -delta : delta } }));
+            if (vox.isEmpty()) steps.clear();
+        }
+        if (! steps.isEmpty())
+            control.run ("batch", obj ({ { "steps", steps },
+                                         { "reason", juce::String ("Vocals ") + vocalPlacements()[(size_t) was].name + " → " + vocalPlacements()[(size_t) i].name + ": "
+                                                     + (bandMoved ? "the band down " + juce::String (std::abs (delta), 1) + " dB (the vocals' faders are near the top)"
+                                                                  : "every vocal " + juce::String (delta > 0 ? "up " : "down ") + juce::String (std::abs (delta), 1) + " dB") } }));
+        setVocalPlacement (i, ! steps.isEmpty());
+        return steps.isEmpty() ? 0.0 : delta;
+    }
+    /** How far the vocals move from the balance table's places (which are Balanced). */
+    double vocalShift() const { return vocalPlacements()[(size_t) vocalPlacement()].db - vocalPlacements()[(size_t) vocalDefault].db; }
 
     /** Lazy Mode: START MIX, or START REFINE after your turn, goes on through MASTER by itself (the session remembers it). */
     bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
@@ -158,6 +231,7 @@ public:
                       { "progress", round3 (fraction) }, { "pass", pass }, { "summary", juce::var (summary) },
                       { "error", error.isEmpty() ? juce::var() : juce::var (error) }, { "kept_as_you_left_them", juce::var (lockedNames) },
                       { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) }, { "lazy_mode", lazyMode() },
+                      { "vocals", juce::String (vocalPlacements()[(size_t) vocalPlacement()].name) },
                       { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() } });
     }
 
@@ -277,16 +351,18 @@ private:
         const auto g = guessRole (t["name"].toString());
         return g == "Hi-Hat" || g == "Cymbals" ? g : role;
     }
+public:
     static double balanceTarget (const juce::String& role)
     {
         static const std::map<juce::String, double> m {
-            { "Lead Vocal", 1.5 }, { "Backing Vocal", -5 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
+            { "Lead Vocal", 1.0 }, { "Backing Vocal", -5 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
             { "Bass", -4 }, { "Kick", -3 }, { "Snare", -3 }, { "Toms", -10 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
             { "Hi-Hat", -13 }, { "Cymbals", -13 },
             { "Percussion", -10 }, { "Keys", -6 }, { "Piano", -6 }, { "Synth", -6 }, { "Strings", -7 }, { "FX", -8 }, { "Other", -6 } };
         auto it = m.find (role);
         return it != m.end() ? it->second : -6.0;
     }
+private:
     // which EQ setting moves each band, and where it's placed
     static std::pair<const char*, juce::var> bandEq (int band)
     {
@@ -958,7 +1034,22 @@ private:
             for (auto& b : it->second)
             {
                 if (auto have = fxOf (t, b.kind); ! have.isVoid())
-                {   // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
+                {
+                    // MIX AGAIN starts the tone over: the EQ's band moves from the last mix (made toward whatever reference
+                    // was picked then) go back to this track type's start, so the passes work toward the reference now,
+                    // not from where the old one left them (they had only partly come back after a reference swap)
+                    if (juce::String (b.kind) == "eq" && runKind == "mix" && ! fxLocked (id, have))
+                    {
+                        auto reset = obj ({});
+                        for (auto* k : { "low_db", "mid1_db", "mid2_db", "high_db" })
+                        {
+                            const double want = (double) b.settings.getProperty (k, 0.0), now = (double) have["settings"].getProperty (k, 0.0);
+                            if (std::abs (now - want) > 0.05) reset.getDynamicObject()->setProperty (k, want);
+                        }
+                        if (reset.getDynamicObject()->getProperties().size() > 0)
+                            steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", reset },
+                                              { "reason", t["name"].toString() + "'s EQ starts over for the new mix (its tone moves from the last mix are cleared)" } }));
+                    }   // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
                     if (juce::String (b.kind) == "eq" && (bool) have.getProperty ("before_modes", false) && ! fxLocked (id, have)
                         && b.settings.hasProperty ("character") && (int) b.settings["character"] != eqd::clean)
                         steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", obj ({ { "character", b.settings["character"] } }) },
@@ -1655,6 +1746,8 @@ private:
             for (auto& b : active)
             {
                 b.T = balanceTarget (balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
+                if (b.t["role"].toString() == "Lead Vocal" || b.t["role"].toString() == "Backing Vocal")
+                    b.T += vocalShift();   // where the vocals sit: the whole vocal group moves together
                 if (b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString())) b.T -= leadDoubleUnder;   // a double sits under its lead
                 if (! faderLocked (b.t["id"].toString())) offs.push_back (b.L - b.T);
             }
@@ -2145,6 +2238,11 @@ private:
         }
         saveSnapshot();
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
+        if ((runKind == "mix" || runKind == "refine") && ! stopping)
+        {
+            const auto& vp = vocalPlacements()[(size_t) vocalPlacement()];
+            summary.add (juce::String ("Vocals: ") + vp.name + " (" + vp.sound + "). Change it in Mix › Vocal Placement, then REFINE.");
+        }
         if ((runKind == "mix" || runKind == "refine") && lazyMode() && ! stopping)
         {   // Lazy Mode: no stop for the user; straight on to MASTER (after REFINE: your changes kept, as REFINE keeps them)
             const bool fromRefine = runKind == "refine";

@@ -316,11 +316,20 @@ def build_server():
         "pitch (mix only): pitch correction, which the user is asked about when they press START MIX. Ask them before a mix "
         "and pass their answer; without pitch=true MIX adds no Pitch anywhere. If they say yes, tell them to listen to "
         "the vocals closely for artifacts, and that if there are any they may want to tune them in a more advanced tool "
-        "before mixing in Crucible."))
+        "before mixing in Crucible. "
+        "vocals: where the vocals sit against the band, which the user is also asked when they press START MIX (and can "
+        "change in Mix > Vocal Placement): Buried (-1.5 dB: the voice is one of the instruments, shoegaze, some doom and "
+        "sludge), In the band (0 dB: wall of guitars, a lot of metal), Balanced (+1 dB, the default), Forward (+3 dB: the "
+        "singer leads, classic and hard rock, most radio rock), Up front (+4.5 dB: ballads, singer-led songs). The lead "
+        "vocal's doubles and the backing vocals move with it. Set it with any action (status included); it takes effect "
+        "on the next MIX or REFINE. status shows the current one. Ask the user before changing it."))
     @_blocking
     def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False,
-                  lazy: bool | None = None, pitch: bool = False) -> dict:
+                  lazy: bool | None = None, pitch: bool = False,
+                  vocals: Literal["Buried", "In the band", "Balanced", "Forward", "Up front"] | None = None) -> dict:
         extra = {} if lazy is None else {"lazy": lazy}
+        if vocals is not None:
+            extra["vocals"] = vocals
         if action == "mix":
             extra["pitch"] = pitch
         if action == "status":
@@ -389,14 +398,18 @@ def build_server():
         "tracks and their types, lineup: how much of the song the full band plays, sections, notes, the stems' sound measured "
         "now) and how to choose. Decide the genre from the stems (any genre, not only rock or metal), pick 3 to 5 real released "
         "studio recordings that match the band and energy first, then the sound and tempo (check facts with a web search; "
-        "never invent a song), then action=post with genre and suggestions [{artist, title, album, year, why}]. Crucible "
+        "never invent a song), then action=post with genre, vocals (where the vocal sits against the band in those songs: Buried, "
+        "In the band, Balanced, Forward or Up front; shown to the user as your recommendation) with vocals_why (one line), and "
+        "suggestions [{artist, title, album, year, why}]. Crucible "
         "measures each on its 30-second preview and lists only those that fit (left_out says which didn't and why; if fewer "
         "than 3 are left, post again with others). They show in Crucible's CHANGES. No links. The user's "
         "SUGGEST button leaves a request (suggest_request in daw_session); action=clear removes the posted suggestions."))
     @_blocking
     def daw_suggest(action: Literal["context", "post", "request", "clear"] = "context",
-                    genre: str | None = None, suggestions: list[dict] | None = None) -> dict:
-        return _daw("suggest", timeout=600.0, action=action, genre=genre, suggestions=suggestions)
+                    genre: str | None = None, suggestions: list[dict] | None = None,
+                    vocals: Literal["Buried", "In the band", "Balanced", "Forward", "Up front"] | None = None,
+                    vocals_why: str | None = None) -> dict:
+        return _daw("suggest", timeout=600.0, action=action, genre=genre, suggestions=suggestions, vocals=vocals, vocals_why=vocals_why)
 
     @app.tool(description="CDMC Crucible: the song's sections (Intro, Verse, Chorus 2...) with the user's directions for each. "
                           "action list, add {name, start, end (seconds), directions, gain_db}, set {section (id or name), name, start, end, "

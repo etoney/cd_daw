@@ -1030,6 +1030,9 @@ public:
     /** The suggestions' PLAY: the player, and what a press does (the view stops the song first). */
     PreviewPlayer* previewPlayer = nullptr;
     std::function<void (const juce::File&)> onPlayPreview;
+    /** Claude's recommended vocal placement on the suggestions card: what USE does, and the current one. */
+    std::function<void (const juce::String&)> onUseVocals;
+    std::function<juce::String()> currentVocals;
     /** What's playing changed: the PLAY buttons follow. */
     void previewChanged() { if (songs != nullptr) songs->update(); }
 
@@ -1057,6 +1060,9 @@ public:
         {
             songs = std::make_unique<SongsCard> (sg, previewPlayer);
             songs->onPlay = [this] (const juce::File& f) { if (onPlayPreview) onPlayPreview (f); };
+            songs->currentVocals = currentVocals;
+            if (onUseVocals) songs->onUseVocals = [this] (const juce::String& v) { onUseVocals (v); };
+            songs->update();
             list.addAndMakeVisible (*songs);
         }
         auto rv = session.edit().state.getChildWithName ("CDREVIEW");
@@ -1158,8 +1164,27 @@ private:
                 };
                 addAndMakeVisible (b);
             }
+            if (songs["vocals"].toString().isNotEmpty())
+            {   // Claude's recommendation for where the vocals sit: USE moves them (after a mix, right away)
+                useVocals.setTooltip ("Set Mix › Vocal Placement to this");
+                useVocals.onClick = [this] { if (onUseVocals) onUseVocals (songs["vocals"].toString()); };
+                addAndMakeVisible (useVocals);
+            }
             update();
         }
+        juce::TextButton useVocals { "USE" };
+        std::function<void (const juce::String&)> onUseVocals;
+        std::function<juce::String()> currentVocals;
+        juce::AttributedString vocalsText() const
+        {
+            juce::AttributedString a;
+            if (songs["vocals"].toString().isEmpty()) return a;
+            a.append ("Vocals: " + songs["vocals"].toString(), neo::font (12.0f, true), neo::amber);
+            if (songs["vocals_why"].toString().isNotEmpty()) a.append ("\n" + songs["vocals_why"].toString(), neo::font (11.5f), neo::textDim);
+            a.append ("\nClaude's recommendation for where the vocals sit (Mix › Vocal Placement).", neo::font (11.0f), neo::textFaint);
+            return a;
+        }
+        int vocalsHeight (int w) const { return songs["vocals"].toString().isEmpty() ? 0 : juce::jmax (24, layoutHeight (vocalsText(), w - 28 - buttonW - 8)) + 14; }
         juce::ValueTree songs;
         PreviewPlayer* player = nullptr;
         std::function<void (const juce::File&)> onPlay;   // stops the song, then plays the preview
@@ -1169,6 +1194,12 @@ private:
         /** The buttons follow what's playing. */
         void update()
         {
+            if (songs["vocals"].toString().isNotEmpty())
+            {
+                const bool inUse = currentVocals && currentVocals().equalsIgnoreCase (songs["vocals"].toString());
+                useVocals.setButtonText (inUse ? "IN USE" : "USE");
+                useVocals.setEnabled (! inUse && onUseVocals != nullptr);
+            }
             int i = 0;
             for (auto s : songs)
                 if (auto* b = buttons[i++])
@@ -1201,7 +1232,7 @@ private:
         int heightFor (int w) const
         {
             const int tw = w - 28 - buttonW - 8;
-            int h = 34;
+            int h = 34 + vocalsHeight (w);
             for (auto s : songs) h += juce::jmax (24, layoutHeight (songText (s), tw)) + 14;
             return h + layoutHeight (footText(), w - 28) + 12;
         }
@@ -1209,6 +1240,7 @@ private:
         {
             const int tw = getWidth() - 28 - buttonW - 8;
             int y = 8 + 18 + 6, i = 0;
+            if (songs["vocals"].toString().isNotEmpty()) { useVocals.setBounds (getWidth() - 14 - buttonW, y, buttonW, 22); y += vocalsHeight (getWidth()); }
             for (auto s : songs)
             {
                 if (auto* b = buttons[i++]) b->setBounds (getWidth() - 14 - buttonW, y, buttonW, 22);
@@ -1226,6 +1258,14 @@ private:
             g.drawText ("REFERENCE SUGGESTIONS" + (genre.isEmpty() ? juce::String() : "  /  " + genre.toUpperCase()), area.removeFromTop (18), juce::Justification::centredLeft, true);
             area.removeFromTop (6);
             const int tw = area.getWidth() - buttonW - 8;
+            if (const int vh = vocalsHeight (getWidth()); vh > 0)
+            {
+                juce::TextLayout t; t.createLayout (vocalsText(), (float) tw);
+                t.draw (g, area.removeFromTop (vh - 14).withWidth (tw).toFloat());
+                area.removeFromTop (6);
+                g.setColour (neo::edge); g.drawHorizontalLine (area.getY(), (float) area.getX(), (float) area.getRight());
+                area.removeFromTop (8);
+            }
             int i = 0;
             for (auto s : songs)
             {

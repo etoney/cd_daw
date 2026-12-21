@@ -29,15 +29,7 @@ codesign --force --options runtime --timestamp --entitlements "$ENT" --sign "$ID
 codesign --verify --deep --strict --verbose=2 "$APP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT"
 if [ -n "${NOTARY_KEY_P8:-}" ]; then
-  KEY="$RUNNER_TEMP/notary.p8"; echo "$NOTARY_KEY_P8" | base64 --decode > "$KEY"
-  xcrun notarytool submit "$OUT" --key "$KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait --timeout 30m --output-format json | tee notary.json
-  STATUS=$(python3 -c "import json; print(json.load(open('notary.json'))['status'])")
-  if [ "$STATUS" != "Accepted" ]; then
-    ID2=$(python3 -c "import json; print(json.load(open('notary.json'))['id'])")
-    xcrun notarytool log "$ID2" --key "$KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true
-    rm -f "$KEY"; exit 1
-  fi
-  rm -f "$KEY"
+  "$(dirname "$0")/notarize.sh" "$OUT" notary.json || exit 1   # retries when Apple's service times out
   xcrun stapler staple "$APP"
   xcrun stapler validate "$APP"
   rm -f "$OUT"; ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT"
