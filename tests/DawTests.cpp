@@ -3687,6 +3687,7 @@ int main (int argc, char** argv)
     {   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
         auto enginePtr = cdd::makeEngine ("DawTestsScroll");
         auto& engine = *enginePtr;
+        pump (1500);   // let the audio devices finish starting first (on a slow Mac runner their rebuild landed mid-check, run 85)
         cdd::Session s (engine);
         auto sd = dir.getChildFile ("scrollkeep"); sd.createDirectory();
         juce::Array<juce::File> stems;
