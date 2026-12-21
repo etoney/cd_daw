@@ -128,6 +128,18 @@ int main (int argc, char** argv)
         std::abort();
     });
     keepProjectsListAway();
+    // a crash says what it was and where, before the program goes (on Windows CI it had only shown "exit code 127")
+    juce::SystemStats::setApplicationCrashHandler ([] (void* info)
+    {
+       #if JUCE_WINDOWS
+        if (auto* ep = static_cast<EXCEPTION_POINTERS*> (info); ep != nullptr && ep->ExceptionRecord != nullptr)
+            std::fprintf (stderr, "\nCRASH: exception 0x%08lX at %p\n", (unsigned long) ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+       #else
+        std::fprintf (stderr, "\nCRASH: signal %d\n", (int) (juce::pointer_sized_int) info);
+       #endif
+        std::fprintf (stderr, "%s\n", juce::SystemStats::getStackBacktrace().toRawUTF8());
+        std::fflush (stderr);
+    });
     cdd::traceOn() = std::getenv ("CDD_TRACE") != nullptr;   // where it is, step by step (finding a hang)
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")
