@@ -2903,6 +2903,12 @@ private:
                     }
                     m.addSubMenu ("Vocal Placement: " + juce::String (AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name), vp, ! running);
                 }
+                {   // the drums left to right (the next MIX lays them out this way)
+                    juce::PopupMenu dp;
+                    dp.addItem (item (430, "Audience View (Hi-Hat on the Right)", {}, ! running, autoMix.drumsAudienceView()));
+                    dp.addItem (item (431, "Drummer's View (Hi-Hat on the Left)", {}, ! running, ! autoMix.drumsAudienceView()));
+                    m.addSubMenu (juce::String ("Drum Perspective: ") + (autoMix.drumsAudienceView() ? "Audience" : "Drummer's"), dp, ! running);
+                }
                 m.addSeparator();
                 m.addItem (item (406, "Ask Claude for a Review", {}, any));
                 m.addItem (item (407, "Suggest Reference Songs", {}, any));
@@ -2980,6 +2986,10 @@ private:
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "What Crucible did", autoMix.report().joinIntoString ("\n\n"), "OK", this);
                 break;
             case 409: showVersions(); break;
+            case 430: case 431:
+                autoMix.setDrumsAudienceView (id == 430);
+                showActivity (juce::String ("Drums: ") + (id == 430 ? "as the audience sees the kit" : "as the drummer sits") + ". The next MIX lays them out this way.", false);
+                break;
             case 420: case 421: case 422: case 423: case 424:
             {
                 const int i = id - 420;

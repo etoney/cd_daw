@@ -995,7 +995,8 @@ class WidthEffect : public CDEffect
 public:
     explicit WidthEffect (te::PluginCreationInfo i) : CDEffect (i, {
         { "width", "Width", 0, 200, 100, "%" },
-        { "mono_below_hz", "Mono below", 0, 300, 0, "Hz", 100 } }, 1.0f) {}
+        { "mono_below_hz", "Mono below", 0, 300, 0, "Hz", 100 },
+        { "swap", "Swap L/R", 0, 1, 0, "Off|On" } }, 1.0f) {}   // left and right traded (a drum stem from the other perspective)
     CDD_EFFECT (WidthEffect, "cdWidth", "Stereo Width", "width")
 private:
     juce::dsp::IIR::Filter<float> sideHp, sideHp2;
@@ -1005,7 +1006,7 @@ private:
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         if (blk.getNumChannels() < 2) return;
-        const float w = p ("width") / 100.0f, hz = p ("mono_below_hz");
+        const float w = p ("width") / 100.0f * (p ("swap") >= 0.5f ? -1.0f : 1.0f), hz = p ("mono_below_hz");
         if (hz != lastHz && hz >= 20.0f)
         {
             lastHz = hz;

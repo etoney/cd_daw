@@ -37,8 +37,9 @@ public:
     static constexpr int maxPasses = 6;
     static constexpr double leadDoubleUnder = 7.0;    // a lead vocal's double sits this far under it (while both sing)
     static constexpr double backingEachUnder = 6.0;
-    static constexpr double fxUnderLead = 10.0;      // an FX track (riser, hit, noise) this far under the lead vocal while it plays
-    static constexpr double fxTopUnderLead = 3.0;    // and its loudest moment at least this far under the lead   // each backing or harmony vocal at least this far under the lead
+    // FX start well back (Dec 2026: the user brings them forward on their turn): 15 under the lead while they play
+    static constexpr double fxUnderLead = 15.0;      // an FX track (riser, hit, noise) this far under the lead vocal while it plays
+    static constexpr double fxTopUnderLead = 8.0;    // and its loudest moment at least this far under the lead   // each backing or harmony vocal at least this far under the lead
     static constexpr double backingAllUnder = 3.0;    // and all of them together at least this far under it
 
     AutoMix (Session& s, DawControl& c) : session (s), control (c) {}
@@ -172,6 +173,59 @@ public:
 
     /** Lazy Mode: START MIX, or START REFINE after your turn, goes on through MASTER by itself (the session remembers it). */
     bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
+    /** How MIX lays out the drums left to right: as the audience sees the kit (the default: hi-hat on the right for a
+        right-handed drummer) or as the drummer sits (hi-hat on the left). Mix > Drum Perspective; used by the next MIX. */
+    bool drumsAudienceView() const { return ! (bool) session.edit().state.getProperty ("cdDrummerView", false); }
+    void setDrumsAudienceView (bool a) { session.edit().state.setProperty ("cdDrummerView", ! a, nullptr); }
+    /** A stereo stem's left against right (dB, above 0: the left is louder) in one band, lo..hi Hz (hi 0: no top).
+        0 when it can't be read or isn't stereo. Reads at most the first 10 minutes. */
+    static double bandLeftOverRightDb (const juce::File& f, float lo, float hi)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (f) };
+        if (rd == nullptr || rd->numChannels < 2 || rd->sampleRate <= 0) return 0.0;
+        const int chunk = 65536;
+        const juce::int64 len = juce::jmin (rd->lengthInSamples, (juce::int64) (rd->sampleRate * 600));
+        juce::AudioBuffer<float> b (2, chunk);
+        using IIR = juce::dsp::IIR::Filter<float>;
+        IIR h[2][2], l[2][2];   // two 2nd-order stages each side: 24 dB/oct
+        for (auto& side : h) for (auto& st : side) *st.coefficients = *juce::dsp::IIR::Coefficients<float>::makeHighPass (rd->sampleRate, lo, 0.7071f);
+        if (hi > 0) for (auto& side : l) for (auto& st : side) *st.coefficients = *juce::dsp::IIR::Coefficients<float>::makeLowPass (rd->sampleRate, hi, 0.7071f);
+        double e[2] { 0, 0 };
+        for (juce::int64 pos = 0; pos < len; pos += chunk)
+        {
+            const int n = (int) juce::jmin ((juce::int64) chunk, len - pos);
+            rd->read (&b, 0, n, pos, true, true);
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < n; ++i)
+                {
+                    float v = h[c][1].processSample (h[c][0].processSample (b.getSample (c, i)));
+                    if (hi > 0) v = l[c][1].processSample (l[c][0].processSample (v));
+                    e[c] += (double) v * v;
+                }
+        }
+        if (e[0] < 1e-9 || e[1] < 1e-9) return 0.0;
+        return 10.0 * std::log10 (e[0] / e[1]);
+    }
+    /** Which way a set of stereo drum stems was mixed: > 0 as the drummer sits (hi-hat and high toms on the left),
+        < 0 as the audience sees it, 0 can't tell. Read first from a stereo toms stem (the high toms' band leans the
+        other way from the floor tom's: in "Freedom" 152 Hz toms left, 101 Hz right, an 8 dB difference), else from the
+        overheads' high end (the hi-hat side is the louder). A cymbals stem isn't used: crashes and the ride sit both sides. */
+    static double drumStemsDrummerSide (const juce::Array<juce::var>& wideDrums)
+    {
+        auto fileOf = [] (const juce::var& t) { auto* cl = t["clips"].getArray(); return cl != nullptr && ! cl->isEmpty() ? juce::File ((*cl)[0]["file"].toString()) : juce::File(); };
+        for (auto& t : wideDrums)
+            if (t["role"].toString() == "Toms")
+            {
+                const auto f = fileOf (t);
+                const double d = bandLeftOverRightDb (f, 140.0f, 300.0f) - bandLeftOverRightDb (f, 60.0f, 110.0f);
+                if (std::abs (d) >= 3.0) return d;
+            }
+        for (auto& t : wideDrums)
+            if (t["role"].toString() == "Overheads" || t["role"].toString() == "Drums")
+                if (const double d = bandLeftOverRightDb (fileOf (t), 6000.0f, 0.0f); std::abs (d) >= 1.5) return d;
+        return 0.0;
+    }
     /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). Off unless
         asked for: MIX then adds no Pitch anywhere. */
     bool withPitch = false;
@@ -356,9 +410,9 @@ public:
     {
         static const std::map<juce::String, double> m {
             { "Lead Vocal", 1.0 }, { "Backing Vocal", -5 }, { "Lead Guitar", -2 }, { "Rhythm Guitar", -2 }, { "Acoustic Guitar", -5 },
-            { "Bass", -4 }, { "Kick", -3 }, { "Snare", -3 }, { "Toms", -10 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
+            { "Bass", -4 }, { "Kick", -4.5 }, { "Snare", -3 }, { "Toms", -10 }, { "Overheads", -7 }, { "Room", -10 }, { "Drums", 0 },
             { "Hi-Hat", -13 }, { "Cymbals", -13 },
-            { "Percussion", -10 }, { "Keys", -6 }, { "Piano", -6 }, { "Synth", -6 }, { "Strings", -7 }, { "FX", -8 }, { "Other", -6 } };
+            { "Percussion", -10 }, { "Keys", -6 }, { "Piano", -6 }, { "Synth", -6 }, { "Strings", -7 }, { "FX", -14 }, { "Other", -6 } };
         auto it = m.find (role);
         return it != m.end() ? it->second : -6.0;
     }
@@ -1456,6 +1510,13 @@ private:
                               { "reason", t["name"].toString() + ": " + why } }));
         };
         // free to pan: centred, or a guitar still where the old rule put its double (45%: it now goes hard left and right)
+        const bool audience = drumsAudienceView();
+        const double dv = audience ? -1.0 : 1.0;   // the drummer's left is the audience's right
+        auto wideStem = [&] (const juce::var& t)
+        {   // a stereo stem with its own spread inside (overheads, rooms, all the toms in one)
+            auto tm = trackM.find (t["id"].toString());
+            return tm != trackM.end() && tm->second.ok && tm->second.sideToMidDb > -15.0;
+        };
         auto free = [&] (const juce::var& t)
         {
             if (panLocked (t["id"].toString())) return false;
@@ -1502,14 +1563,19 @@ private:
             const auto role = t["role"].toString();
             const int side = sideOf (t["name"].toString());
             const bool drum = Session::isDrumRole (role) || role == "Other";
-            if (role == "Hi-Hat" || (drum && has (t, { "hat", " hh ", "hihat" })))           { pan (t, -0.35, "the hi-hat sits to the drummer's left (drummer's view)"); continue; }
-            if (drum && has (t, { "ride" }))                           { pan (t, 0.4, "the ride sits to the drummer's right (drummer's view)"); continue; }
+            if (role == "Hi-Hat" || (drum && has (t, { "hat", " hh ", "hihat" })))
+            { pan (t, -0.35 * dv, juce::String ("the hi-hat sits to the ") + (audience ? "right (audience view)" : "drummer's left (drummer's view)")); continue; }
+            if (drum && has (t, { "ride" }))
+            { pan (t, 0.4 * dv, juce::String ("the ride sits to the ") + (audience ? "left (audience view)" : "drummer's right (drummer's view)")); continue; }
             if (side != 0)
-            {
+            {   // a pair by name; a drum mic's left and right are the drummer's, so the audience view trades them
                 const double amt = role == "Overheads" || role == "Room" ? 1.0 : role.contains ("Guitar") ? 0.9 : 0.6;
-                pan (t, side * amt, "the " + juce::String (side < 0 ? "left" : "right") + " side of a pair (by its name)");
+                const double v = side * amt * (Session::isDrumRole (role) ? dv : 1.0);
+                pan (t, v, "the " + juce::String (side < 0 ? "left" : "right") + " side of a pair (by its name)"
+                           + (Session::isDrumRole (role) ? (audience ? ", as the audience sees the kit" : ", as the drummer sits") : juce::String()));
                 continue;
             }
+            if (role == "Toms" && wideStem (t)) continue;   // all the toms in one stereo stem: already spread inside it
             if (role == "Toms") toms.add (t);
             else if (role == "Overheads" && ! has (t, { "crash", "china", "splash" })) ohs.add (t);
             else if (role == "Room") rooms.add (t);
@@ -1528,22 +1594,49 @@ private:
                 if (wide && ! low) wideSynths[t["id"].toString()] = tm->second.sideToMidDb;
             }
         }
-        // toms: high on the left to floor on the right, as the drummer sits
+        // toms: high to floor tom, left to right as the drummer sits (right to left as the audience sees them)
         if (! toms.isEmpty())
         {
             std::stable_sort (toms.begin(), toms.end(), [&] (const juce::var& a, const juce::var& b) { return ! has (a, { "floor", " ft ", "low" }) && has (b, { "floor", " ft ", "low" }); });
             for (int i = 0; i < toms.size(); ++i)
             {
                 const double v = toms.size() == 1 ? (has (toms[i], { "floor", " ft ", "low" }) ? 0.45 : -0.25) : -0.35 + 0.85 * i / (toms.size() - 1);
-                pan (toms[i], v, "toms run from high on the drummer's left to the floor tom on the right (drummer's view)");
+                pan (toms[i], v * dv, audience ? "toms run from high on the right to the floor tom on the left (audience view)"
+                                               : "toms run from high on the drummer's left to the floor tom on the right (drummer's view)");
             }
         }
         for (auto* pair : { &ohs, &rooms })
             if (pair->size() == 2)
             {
                 const double amt = pair == &ohs ? 1.0 : 0.9;
-                pan ((*pair)[0], -amt, "the overheads (or room mics) spread wide, left first (drummer's view)");
-                pan ((*pair)[1], amt, "the overheads (or room mics) spread wide, right second (drummer's view)");
+                pan ((*pair)[0], -amt * dv, juce::String ("the overheads (or room mics) spread wide, the first ") + (audience ? "right (audience view)" : "left (drummer's view)"));
+                pan ((*pair)[1], amt * dv, juce::String ("the overheads (or room mics) spread wide, the second ") + (audience ? "left (audience view)" : "right (drummer's view)"));
+            }
+        // stereo drum stems (overheads, rooms, cymbals, all the toms in one) carry their own left and right. Which way
+        // they were mixed is read from where the hi-hat is (the louder high end); if it's the other perspective,
+        // left and right are traded on all of them (a Stereo Width with Swap L/R)
+        {
+            juce::Array<juce::var> wide;
+            for (auto& t : *heard.getArray())
+            {
+                const auto role = t["role"].toString();
+                if (! Session::isDrumRole (role) || role == "Kick" || role == "Snare" || ! wideStem (t) || panLocked (t["id"].toString())) continue;
+                wide.add (t);
+            }
+            const double hatLeft = wide.isEmpty() ? 0.0 : drumStemsDrummerSide (wide);
+            const bool read = hatLeft != 0.0;
+            const bool swap = read && (audience ? hatLeft > 0 : hatLeft < 0);
+            for (auto& t : wide)
+            {
+                if (! swap) break;
+                const auto w = fxOf (t, "width");
+                const auto why = t["name"].toString() + ": left and right traded, so the kit reads " + (audience ? "as the audience sees it" : "as the drummer sits")
+                                 + " (the stems were mixed the other way: the high toms and hi-hat were on the " + (hatLeft > 0 ? "left" : "right") + ")";
+                if (w.isVoid()) steps.add (obj ({ { "command", "add-effect" }, { "track", t["id"] }, { "type", "width" }, { "settings", obj ({ { "width", 100 }, { "swap", 1 } }) }, { "reason", why } }));
+                else steps.add (obj ({ { "command", "set-effect" }, { "track", t["id"] }, { "effect", w["id"] }, { "settings", obj ({ { "swap", 1 } }) }, { "reason", why } }));
+            }
+            if (swap) summary.add ("Drums: the stereo drum stems were mixed from the " + juce::String (audience ? "drummer's seat" : "audience")
+                                   + "; left and right are traded so the kit reads " + (audience ? "as the audience sees it." : "as the drummer sits."));
             }
         // guitars and backing vocals: listen for doubles
         const double amounts[4][3] { { 0.9, 0.7, 0.5 }, { 0.5, 0.3, 0.2 }, { 0.5, 0.3, 0.2 }, { 0.65, 0.5, 0.35 } };   // the first guitar double hard left and right (90%: a little of each in the other side); synth doubles less, so they don't fight the guitars
