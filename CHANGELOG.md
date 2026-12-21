@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 0.1.0 build 84 - 2026-12-21
 - Claude can now use Crucible from the Claude app's Code view: the installer adds Crucible to Claude Code's own list too, on Windows and Mac.
 - If setting up Crucible's Overlord (the part Claude uses) fails during the install, the installer now says so and where its log is, instead of finishing as if it worked.
 - Where the vocals sit: Buried, In the band, Balanced, Forward or Up front. Asked with pitch correction when you press START MIX, in Mix › Vocal Placement any time (after a mix the vocals move right away, so you can hear it), and recommended by Claude with its reference suggestions (USE takes it).
