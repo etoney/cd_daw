@@ -9,6 +9,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 ## Next release
 - A cleaner Before MIX screen: pitch correction OFF or ON, and where the vocals sit with each setting's dB in the list.
 - FX tracks are a clear orange, so they no longer look like the backing vocals.
+- Lazy Mode saves a copy of the mix (before mastering) next to the master, like REFINE does.
 - MIX sets the FX well back (bring them up on your turn) and the kick a little further back.
 - Drums are laid out as the audience sees the kit (hi-hat and high toms on the right); Mix › Drum Perspective switches to the drummer's seat. Stereo drum stems mixed from the other side are flipped to match, and a stereo toms stem is no longer panned as if it were one tom.
 

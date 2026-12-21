@@ -2322,12 +2322,14 @@ private:
             }
         }
         session.edit().state.setProperty (stageId, "mixed", nullptr);
-        if (runKind == "refine")
-        {   // a copy of the refined mix (-6 dBFS true peak, no mastering), in the exports folder, so you have it
+        if (runKind == "refine" || (runKind == "mix" && lazyMode() && ! stopping))
+        {   // a copy of the mix (-6 dBFS true peak, no mastering), in the exports folder, so you have it: after REFINE, and
+            // after a Lazy MIX (it goes straight on to MASTER, so there's no REFINE to save one)
             auto dir = exportFolder();
             dir.createDirectory();
-            auto out = dir.getNonexistentChildFile (songName() + " - Refined Mix", ".wav", false);
-            if (session.renderMix (out, 24)) { exported.add (out.getFullPathName()); summary.add ("A copy of the refined mix: " + out.getFullPathName()); }
+            const bool refined = runKind == "refine";
+            auto out = dir.getNonexistentChildFile (songName() + (refined ? " - Refined Mix" : " - Mix"), ".wav", false);
+            if (session.renderMix (out, 24)) { exported.add (out.getFullPathName()); summary.add (juce::String (refined ? "A copy of the refined mix: " : "A copy of the mix: ") + out.getFullPathName()); }
         }
         saveSnapshot();
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}

@@ -3308,6 +3308,12 @@ int main (int argc, char** argv)
         auto st = am.runNow ("mix");
         check (st["stage"] == "mastered" && juce::File (st["master_file"].toString()).existsAsFile() && (bool) st["lazy_mode"],
                "Lazy Mode: one START runs MIX and then MASTER, no stop in between (" + st["stage"].toString() + ")");
+        {
+            bool mixSaved = false;
+            if (auto* ex = st["exported"].getArray())
+                for (auto& e : *ex) mixSaved = mixSaved || (e.toString().endsWith (" - Mix.wav") && juce::File (e.toString()).existsAsFile());
+            check (mixSaved, "Lazy Mode: a copy of the mix (before mastering) is saved too (" + juce::JSON::toString (st["exported"], true) + ")");
+        }
         bool saidLazy = false; for (auto& l : am.report()) saidLazy = saidLazy || l.contains ("Lazy Mode");
         check (saidLazy && s.edit().state.getProperty ("cdReviewRequest").toString() == "after_master", "the report says so, and Claude is asked to review the master");
         // each vocal as it goes into the mix (its chain and fader), while it sings
