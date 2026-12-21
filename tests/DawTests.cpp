@@ -3125,11 +3125,13 @@ int main (int argc, char** argv)
                       write ("Rhythm Gtr L.wav", [&] (double t) { return (float) gtr (t, 110); }),
                       write ("Rhythm Gtr R.wav", [&] (double t) { return (float) gtr (t, 110.5); }),
                       write ("Lead Vox.wav", [&] (double t) { return (float) vox (t); }) });
-        // the reference: the same parts, with far more upper mids (2-4 kHz) in the guitars
+        // the reference: the same parts, with far more upper mids (2-4 kHz) in the guitars, and without the guitars'
+        // 550-770 Hz (partials 5-7), so the mix has a hump there
         auto ref = write ("Bright.wav", [&] (double t)
         {
             double up = 0; for (int h = 19; h <= 36; ++h) up += std::sin (twoPi * 110 * h * t + h) / (1.0 + 0.15 * h);
-            return (float) (0.5 * (kick (t) + bass (t) + gtr (t, 110) + gtr (t, 110.5) + vox (t)) + 0.25 * up);
+            double hump = 0; for (int h = 5; h <= 7; ++h) hump += std::sin (twoPi * 110 * h * t + h) / (1.0 + 0.15 * h);
+            return (float) (0.5 * (kick (t) + bass (t) + gtr (t, 110) + gtr (t, 110.5) + vox (t)) + 0.25 * up - 0.05 * 0.5 * 2 * 0.85 * hump);
         });
         ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
         auto st = am.runNow ("mix");
@@ -3144,6 +3146,13 @@ int main (int argc, char** argv)
         for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) stuckUpper = stuckUpper || (c.hasType ("STUCK") && c["text"].toString().startsWith ("Upper mids"));
         check (carve < 3.95, "tone reach: the vocal carve on the guitars was eased for the upper-mid boost (band 1 cut " + juce::String (carve, 1) + " dB, was 4)");
         check (! stuckUpper, "tone reach: the upper mids weren't given up on while the carve could still be eased");
+        bool humpCut = false; for (auto& l : am.report()) humpCut = humpCut || l.contains (" hump at ");
+        double mid4 = 0;
+        for (auto& t : *ss["tracks"].getArray())
+            if (t["role"].toString() == "Rhythm Guitar")
+                for (auto& e : *t["chain"].getArray())
+                    if (e["type"].toString() == "eq") mid4 = juce::jmin (mid4, (double) e["settings"].getProperty ("mid4_db", 0.0));
+        check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
     }
     if (only.isEmpty() || only == "swapedit")
     {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another

@@ -1100,7 +1100,7 @@ private:
                     if (juce::String (b.kind) == "eq" && runKind == "mix" && ! fxLocked (id, have))
                     {
                         auto reset = obj ({});
-                        for (auto* k : { "low_db", "mid1_db", "mid2_db", "high_db" })
+                        for (auto* k : { "low_db", "mid1_db", "mid2_db", "mid4_db", "high_db" })
                         {
                             const double want = (double) b.settings.getProperty (k, 0.0), now = (double) have["settings"].getProperty (k, 0.0);
                             if (std::abs (now - want) > 0.05) reset.getDynamicObject()->setProperty (k, want);
@@ -2027,7 +2027,12 @@ private:
             const double d = mixM.share[band] - refM.share[band];
             auto& gaps = toneGap[band];
             gaps.push_back (std::abs (d));
-            if (std::abs (d) < 1.5) continue;
+            // a band a little over, next to one that's short: cut it first (the short one's share rises with it, the
+            // way an engineer clears the mud before reaching for brightness)
+            bool shortNext = false;
+            for (int nb : { band - 1, band + 1 })
+                if (nb >= 0 && nb < Measure::numBands && mixM.share[nb] - refM.share[nb] <= -2.0) shortNext = true;
+            if (std::abs (d) < (d > 0 && shortNext ? 1.0 : 1.5)) continue;
             // moved on each of the last passes and no closer (within 1 dB of where it was two passes ago): moving it
             // again only spreads cuts or boosts onto more tracks. Leave it, and say the reference probably doesn't fit.
             const size_t n = gaps.size();
@@ -2119,6 +2124,59 @@ private:
             if (picked == 0)
                 found.add (juce::String (Measure::bandWords[band]) + ": no track has room left to " + (move > 0 ? "boost (+6 dB at most on one track)" : "cut")
                            + "; MASTER's tone stages take the rest");
+        }
+        // humps: a third of an octave that sticks out over the reference by 2.5 dB or more (and more than its band does)
+        // is cut there, on the tracks that carry it, with the EQ's spare bell (mid 4, about two thirds of an octave wide)
+        {
+            int at = -1; double most = 0;
+            for (int i = 0; i < Measure::numThirds; ++i)
+            {
+                const double fc = Measure::thirdHz (i);
+                if (fc < 150.0 || fc > 6000.0) continue;
+                int band = 0; while (band < Measure::numBands - 1 && fc >= Measure::bandHi[band]) ++band;
+                const double d3 = mixM.thirdShare[i] - refM.thirdShare[i], dBand = mixM.share[band] - refM.share[band];
+                if (d3 >= 2.5 && d3 > dBand + 1.0 && d3 > most) { most = d3; at = i; }
+            }
+            if (at >= 0)
+            {
+                const double fc = Measure::thirdHz (at);
+                std::vector<std::pair<double, juce::var>> carriers;
+                double total = 0;
+                for (auto& t : *heard.getArray())
+                {
+                    auto it = trackM.find (t["id"].toString());
+                    if (it == trackM.end() || ! it->second.ok || fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
+                    const double pw = std::pow (10.0, it->second.thirdLevel[at] / 10.0);
+                    total += pw;
+                    carriers.push_back ({ pw, t });
+                }
+                std::sort (carriers.begin(), carriers.end(), [] (auto& a, auto& b) { return a.first > b.first; });
+                int cut = 0;
+                for (auto& [pw, t] : carriers)
+                {
+                    if (cut >= 3 || pw < 0.12 * total) break;
+                    const auto eq = fxOf (t, "eq");
+                    const double hz = eq.isObject() ? (double) eq["settings"].getProperty ("mid4_hz", 0.0) : 0.0,
+                                 now = eq.isObject() ? (double) eq["settings"].getProperty ("mid4_db", 0.0) : 0.0;
+                    const bool free = std::abs (now) < 0.05;
+                    if (! free && std::abs (std::log2 (juce::jmax (1.0, hz) / fc)) >= 0.2) continue;   // its spare bell is cutting somewhere else
+                    const double from = free ? 0.0 : now;
+                    const double to = std::round (juce::jmax (-6.0, from - juce::jmin (4.0, most * 0.7)) * 10.0) / 10.0;
+                    if (std::abs (to - from) < 0.05) continue;
+                    const auto why = "The mix has a hump around " + juce::String (juce::roundToInt (fc)) + " Hz, " + juce::String (most, 1)
+                                     + " dB over the reference (more than the band around it); " + t["name"].toString() + " carries it, so cut "
+                                     + juce::String (from - to, 1) + " dB there (to " + juce::String (to, 1) + " dB)";
+                    auto settings = obj ({ { "mid4_hz", std::round (free ? fc : hz) }, { "mid4_q", 2.0 }, { "mid4_db", to } });
+                    if (eq.isObject())
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", t["id"] }, { "effect", eq["id"] }, { "settings", settings }, { "reason", why } }));
+                    else
+                        steps.add (obj ({ { "command", "add-effect" }, { "track", t["id"] }, { "type", "eq" }, { "position", 1 + (t["trim_db"].isVoid() ? 0 : 1) },
+                                          { "settings", settings }, { "reason", why } }));
+                    ++cut;
+                }
+                if (cut > 0) found.add ("cut a " + juce::String (most, 1) + " dB hump at " + juce::String (juce::roundToInt (fc)) + " Hz on " + juce::String (cut) + " track" + (cut == 1 ? "" : "s"));
+                toneErr += most - 2.5;
+            }
         }
         for (auto& [id, slots] : eqMoves)
         {

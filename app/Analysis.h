@@ -25,6 +25,12 @@ struct Measure
     double lra = 0;               // loudness range (LU): how much the 3-second loudness moves
     double share[numBands] {};    // each band's share of the whole (dB)
     double level[numBands] {};    // each band's power (dB, comparable between measurements)
+    // third octaves, 31.5 Hz to 12.5 kHz (centres 1 kHz x 2^(i/3)): a narrow hump inside a band shows here even when
+    // the band's average is in line (Error 404: 500-800 Hz 3 dB over with the whole mids band only 1.5 over)
+    static constexpr int numThirds = 27, firstThird = -15;
+    static double thirdHz (int i) { return 1000.0 * std::pow (2.0, (firstThird + i) / 3.0); }
+    double thirdShare[numThirds] {};   // dB, each third's share of the whole
+    double thirdLevel[numThirds] {};   // dB, comparable between measurements
     double sideToMidDb = -100;
     double topLufs = -100;      // its loudest 400 ms
     double activeLufs = -100;   // how loud it is while it plays: the middle of its 400 ms blocks within 20 dB of its loudest
@@ -224,6 +230,13 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
         const double bp = bandPower (all, sr, Measure::bandLo[k], juce::jmin (Measure::bandHi[k], sr / 2));
         m.share[k] = 10.0 * std::log10 (bp / total + 1e-20);
         m.level[k] = 10.0 * std::log10 (bp + 1e-20);
+    }
+    for (int i = 0; i < Measure::numThirds; ++i)
+    {
+        const double fc = Measure::thirdHz (i), lo = fc * std::pow (2.0, -1.0 / 6.0), hi = juce::jmin (fc * std::pow (2.0, 1.0 / 6.0), sr / 2);
+        const double bp = hi > lo ? bandPower (all, sr, lo, hi) : 0.0;
+        m.thirdShare[i] = 10.0 * std::log10 (bp / total + 1e-20);
+        m.thirdLevel[i] = 10.0 * std::log10 (bp + 1e-20);
     }
     m.ok = true;
     return m;
