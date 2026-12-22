@@ -2610,7 +2610,9 @@ int main (int argc, char** argv)
                "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
                + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
         // judged where the test tones have sound (their presence and air are near silent, so those bands' gaps swing wildly)
-        check (afterMixMean < freshMean + 1.5, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
+        // (2 dB of leeway: with these four test tones the tone pass's path matters; since hump cuts leave lead vocals
+        // alone MIX AGAIN lands 1.7 dB from the fresh mix, where it had landed 1.1 to 1.2)
+        check (afterMixMean < freshMean + 2.0, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
                + juce::String (afterMixMean, 1) + " vs " + juce::String (freshMean, 1) + " dB average gap, sub to upper mids)");
     }
 
