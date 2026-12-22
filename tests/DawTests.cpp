@@ -2064,7 +2064,26 @@ int main (int argc, char** argv)
             for (int i = 0; i < 400 && ! v.getMasterPage().analysed(); ++i) pump (50);
             check (v.getMasterPage().analysed(), "the mastering page draws the master's loudness over the song and its tone");
             pump (200);
+            // CHANGES is here too: over the targets on a wide window; narrower, a tab beside the chain that a new review opens
+            ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_master" }, { "summary", "The master is loud and clear, close to the reference." },
+                                          { "findings", juce::Array<juce::var> { cdd::obj ({ { "kind", "good" }, { "text", "Nothing sounds squashed." } }),
+                                                                                 cdd::obj ({ { "kind", "suggestion" }, { "track", "Bass" }, { "text", "1 dB less in the choruses would open them up." } }) } } }));
+            pump (100);
+            v.getSide().refreshChanges();
+            check (v.getMasterPage().changesOnShow() && v.getMasterPage().chainOnShow(), "mastering page: the chain, the changes and the targets side by side");
             snapshot (v, shots.getChildFile ("mastering.png"));
+            {
+                const auto was = v.getBounds();
+                v.setSize (1280, 800);
+                v.getMasterPage().showChanges (false);
+                const bool chainFirst = v.getMasterPage().chainOnShow() && ! v.getMasterPage().changesOnShow();
+                ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_master" }, { "summary", "A second look: nothing more to change." } }));
+                pump (100);
+                v.getSide().refreshChanges();
+                check (chainFirst && v.getMasterPage().changesOnShow() && ! v.getMasterPage().chainOnShow(), "mastering page, narrower: CHAIN or CHANGES, and a new review opens CHANGES");
+                snapshot (v, shots.getChildFile ("mastering_narrow.png"));
+                v.setBounds (was);
+            }
         }
 
         // the stage bar

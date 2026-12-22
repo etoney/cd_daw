@@ -1780,29 +1780,33 @@ public:
         addAndMakeVisible (side);
         addAndMakeVisible (refLane);
         chainPanel.setFooter (&spectrum, SpectrumView::height);   // the spectrum stays put under the chain
-        side.getChanges().previewPlayer = &previewPlayer;
-        side.getChanges().onPlayPreview = [this] (const juce::File& f)
-        {   // the song stops while a preview plays
-            if (session.transport().isPlaying()) session.transport().stop (false, false);
-            if (! previewPlayer.play (f)) showActivity ("That preview couldn't be played on this computer", false);
-            repaintAll();
-        };
-        previewPlayer.onChange = [this] { side.getChanges().previewChanged(); };
-        side.getChanges().currentVocals = [this] { return juce::String (AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name); };
-        side.getChanges().onSendReview = [this] { askToSendReview(); };
-        side.getChanges().onUseVocals = [this] (const juce::String& v)
+        for (auto* p : { &side.getChanges(), &masterPage.getChanges() })   // the CHANGES tab, and the same on the mastering page
         {
-            const int i = AutoMix::vocalPlacementByName (v);
-            if (i < 0 || autoMix.isRunning()) return;
-            menuItemSelected (420 + i, 0);
-            side.getChanges().previewChanged();
-        };
-        side.getChanges().onDecide = [this] (const juce::String& cmd, const juce::String& id)
-        {
-            try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
-            needsRefresh = true;
-            side.refreshChanges();
-        };
+            p->previewPlayer = &previewPlayer;
+            p->onPlayPreview = [this] (const juce::File& f)
+            {   // the song stops while a preview plays
+                if (session.transport().isPlaying()) session.transport().stop (false, false);
+                if (! previewPlayer.play (f)) showActivity ("That preview couldn't be played on this computer", false);
+                repaintAll();
+            };
+            p->currentVocals = [this] { return juce::String (AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name); };
+            p->onSendReview = [this] { askToSendReview(); };
+            p->onUseVocals = [this] (const juce::String& v)
+            {
+                const int i = AutoMix::vocalPlacementByName (v);
+                if (i < 0 || autoMix.isRunning()) return;
+                menuItemSelected (420 + i, 0);
+                for (auto* q : { &side.getChanges(), &masterPage.getChanges() }) q->previewChanged();
+            };
+            p->onDecide = [this] (const juce::String& cmd, const juce::String& id)
+            {
+                try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
+                needsRefresh = true;
+                side.refreshChanges();
+            };
+        }
+        previewPlayer.onChange = [this] { side.getChanges().previewChanged(); masterPage.getChanges().previewChanged(); };
+        side.onRefreshed = [this] (int n) { masterPage.refreshChanges (n); };
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
         refLane.onSuggest = [this] { askForSuggestions(); };

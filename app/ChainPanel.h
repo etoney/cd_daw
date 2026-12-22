@@ -1042,6 +1042,8 @@ public:
     /** Claude's recommended vocal placement on the suggestions card: what USE does, and the current one. */
     std::function<void (const juce::String&)> onUseVocals;
     std::function<juce::String()> currentVocals;
+    /** Claude's review over the reference check and the suggestions (the mastering page). */
+    bool reviewFirst = false;
     /** SEND TO CASTLE DANGER on Claude's review (the view shows what goes, and asks). */
     std::function<void()> onSendReview;
     /** What's playing changed: the PLAY buttons follow. */
@@ -1104,9 +1106,10 @@ public:
     }
     void resized() override
     {
-        viewport.setBounds (getLocalBounds().reduced (12, 6));
+        viewport.setBounds (getLocalBounds().reduced (padX, 6));
         layoutRows();
     }
+    static constexpr int padX = 12;
 
 private:
     /** Claude's review of the mix: what it heard, as findings, at the top of the list. */
@@ -1393,9 +1396,11 @@ private:
     {
         const int w = juce::jmax (200, viewport.getMaximumVisibleWidth());
         int y = 0;
+        auto placeReview = [&] { const int h = review->heightFor (w); review->setBounds (0, y, w, h); y += h + 8; };
+        if (review != nullptr && reviewFirst) placeReview();
         if (refCheck != nullptr) { const int h = refCheck->heightFor (w); refCheck->setBounds (0, y, w, h); y += h + 8; }
         if (songs != nullptr) { const int h = songs->heightFor (w); songs->setBounds (0, y, w, h); y += h + 8; }
-        if (review != nullptr) { const int h = review->heightFor (w); review->setBounds (0, y, w, h); y += h + 8; }
+        if (review != nullptr && ! reviewFirst) placeReview();
         for (auto* r : rows) { const int h = r->heightFor (w); r->setBounds (0, y, w, h); y += h + 4; }
         list.setSize (w, juce::jmax (y, 10));
     }
@@ -1441,7 +1446,9 @@ public:
         for (auto& c : session.changes) if (c.status != Change::rejected) ++n;
         changesTab.setButtonText (n > 0 ? "CHANGES (" + juce::String (n) + ")" : "CHANGES");
         changes.refresh();
+        if (onRefreshed) onRefreshed (n);
     }
+    std::function<void (int)> onRefreshed;   // the mastering page's box follows (with how many there are)
     void paint (juce::Graphics& g) override
     {
         g.setGradientFill (juce::ColourGradient (juce::Colour (0xff131315), 0, 0, juce::Colour (0xff0c0c0d), 0, (float) getHeight(), false));
