@@ -1107,7 +1107,27 @@ private:
                         if (reset.getDynamicObject()->getProperties().size() > 0)
                             steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", reset },
                                               { "reason", t["name"].toString() + "'s EQ starts over for the new mix (its tone moves from the last mix are cleared)" } }));
-                    }   // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
+                    }
+                    // and the cuts after the EQ that the last mix eased for its boosts (the vocal carve, the Resonance
+                    // Suppressor, the De-esser) go back to this track type's start too: left eased, a MIX AGAIN toward a
+                    // darker reference kept 8 dB too much upper mids in the swap check
+                    if (runKind == "mix" && ! fxLocked (id, have))
+                    {
+                        const juce::String kind (b.kind);
+                        auto reset = obj ({});
+                        for (auto* k : { "band1_db", "band2_db", "depth_db", "amount_db" })
+                        {
+                            if (! ((kind == "dynamic-eq" && juce::String (k).startsWith ("band")) || (kind == "resonance" && juce::String (k) == "depth_db")
+                                   || (kind == "de-esser" && juce::String (k) == "amount_db")) || ! b.settings.hasProperty (k)) continue;
+                            const double want = (double) b.settings[k], now = (double) have["settings"].getProperty (k, want);
+                            if (now < want - 0.05) reset.getDynamicObject()->setProperty (k, want);
+                        }
+                        if (reset.getDynamicObject()->getProperties().size() > 0)
+                            steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", reset },
+                                              { "reason", t["name"].toString() + "'s " + juce::String (kind == "dynamic-eq" ? "vocal carve" : kind == "resonance" ? "Resonance Suppressor" : "De-esser")
+                                                          + " goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
+                    }
+                    // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
                     if (juce::String (b.kind) == "eq" && (bool) have.getProperty ("before_modes", false) && ! fxLocked (id, have)
                         && b.settings.hasProperty ("character") && (int) b.settings["character"] != eqd::clean)
                         steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", obj ({ { "character", b.settings["character"] } }) },
@@ -1144,6 +1164,18 @@ private:
                                                        { "band2_q", 1.0 }, { "threshold_db", -32 }, { "attack_ms", 5 }, { "release_ms", 150 } }) },
                                   { "reason", "Makes room for " + lead["name"].toString() + ": " + t["name"].toString()
                                               + " dips around 2.5 kHz only while the vocal sings there" } }));
+            // MIX AGAIN: a vocal carve the last mix eased for a boost goes back to where it starts
+            if (const auto dyn = fxOf (t, "dynamic-eq"); runKind == "mix" && lead.isObject() && dyn.isObject() && ! fxLocked (id, dyn)
+                && juce::StringArray { "Rhythm Guitar", "Lead Guitar", "Acoustic Guitar", "Keys", "Piano", "Synth" }.contains (role))
+            {
+                auto reset = obj ({});
+                const double b1 = (double) dyn["settings"].getProperty ("band1_db", 4.0), b2 = (double) dyn["settings"].getProperty ("band2_db", 2.0);
+                if (std::abs ((double) dyn["settings"].getProperty ("band1_hz", 0.0) - 2500.0) < 1.0 && b1 < 3.95) reset.getDynamicObject()->setProperty ("band1_db", 4.0);
+                if (std::abs ((double) dyn["settings"].getProperty ("band2_hz", 0.0) - 1000.0) < 1.0 && b2 < 1.95) reset.getDynamicObject()->setProperty ("band2_db", 2.0);
+                if (reset.getDynamicObject()->getProperties().size() > 0)
+                    steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", dyn["id"] }, { "settings", reset },
+                                      { "reason", t["name"].toString() + "'s vocal carve goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
+            }
             if (kick.isObject() && role == "Bass" && fxOf (t, "ducker").isVoid() && ! removedByUser (id, "ducker"))
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "ducker" }, { "key", kick["id"] },
                                   { "settings", obj ({ { "depth_db", 5 }, { "crossover_hz", 150 }, { "threshold_db", -30 }, { "attack_ms", 1 }, { "release_ms", 90 } }) },
