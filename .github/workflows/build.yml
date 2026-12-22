@@ -93,9 +93,10 @@ jobs:
         run: |
           exe=$(find build -name "CDMC Crucible.exe" | head -1)
           mkdir -p out/app && cp "$exe" out/app/ && cp LICENSE out/app/LICENSE.txt
+          cp "$(dirname "$exe")/THIRD-PARTY-NOTICES.txt" out/app/   # credits and licences for Tracktion Engine, JUCE and what they bundle
           {
             echo "CDMC Crucible is free software under the GNU General Public License, version 3 (LICENSE.txt, next to this file)."
-            echo "It is built on Tracktion Engine and JUCE, both used under the GPLv3."
+            echo "It is built on Tracktion Engine (GPLv3) and JUCE (AGPLv3): see THIRD-PARTY-NOTICES.txt."
             echo; echo "Its complete source code, for this exact build:"
             echo "https://github.com/${{ github.repository }}/tree/${{ github.sha }}"
           } > out/app/SOURCE.txt
@@ -133,6 +134,18 @@ jobs:
           if (-not (Test-Path "$od\setup-ok")) { Write-Host "::error::Overlord's setup didn't finish during the install"; Get-Content "$od\setup.log" -Tail 60 -ErrorAction SilentlyContinue; exit 1 }
           powershell -NoProfile -ExecutionPolicy Bypass -File "$app\Overlord\bin\overlord.ps1" -Check
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::Crucible's Overlord isn't ready after the install"; Get-Content "$od\setup.log" -Tail 60; exit 1 }
+          # nothing it runs on may go through a folder link: some PCs refuse to follow one (error 448)
+          $links = Get-ChildItem $od -Recurse -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+          if ($links) { Write-Host "::error::Overlord's folder has folder links: $($links.FullName -join '; ')"; exit 1 }
+          # and the setup must get through when uv can't make its link: here a read-only file is in the way
+          Remove-Item $od -Recurse -Force
+          New-Item -ItemType Directory -Force "$od\python" | Out-Null
+          Set-Content "$od\python\cpython-3.12-windows-x86_64-none" 'x'
+          (Get-Item "$od\python\cpython-3.12-windows-x86_64-none").IsReadOnly = $true
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\Overlord\bin\overlord.ps1" -Setup
+          $sc = $LASTEXITCODE; Get-Content "$od\setup.log" | Write-Host
+          if ($sc -ne 0) { Write-Host "::error::Overlord's setup doesn't get through when uv's folder link can't be made"; exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$app\Overlord\bin\overlord.ps1" -Connect
           $cc = Get-Content "$env:USERPROFILE\.claude.json" -Raw | ConvertFrom-Json
           if (-not $cc.mcpServers.crucible -or $cc.mcpServers.crucible.command -ne "$app\Overlord\bin\uv.exe" -or $cc.mcpServers.crucible.type -ne 'stdio') { Write-Host "::error::Crucible isn't in Claude Code's settings"; Get-Content "$env:USERPROFILE\.claude.json"; Get-Content "$od\setup.log" -Tail 30; exit 1 }
           if (-not $cc.mcpServers.codeOther -or $cc.numStartups -ne 3) { Write-Host "::error::Claude Code's other settings weren't kept"; exit 1 }

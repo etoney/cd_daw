@@ -276,6 +276,13 @@ public:
         holdPlayback = nullptr;
         mixFxOff.clear(); proxy = nullptr;   // nothing of the old Edit kept past it (an effect that outlives its Edit crashes)
     }
+    /** The reference isn't the one this mix was made toward: the next MIX starts over from the stems. */
+    bool startsOver() const
+    {
+        if (stage() == "stems") return false;
+        const auto was = session.edit().state[Session::mixedTowardId].toString(), now = session.referenceKey();
+        return was.isNotEmpty() && now.isNotEmpty() && was != now;
+    }
     juce::String stage() const { auto s = session.edit().state[stageId].toString(); return s.isEmpty() ? juce::String ("stems") : s; }
     juce::String doing() const { return doingNow; }
     double progress() const { return fraction; }
@@ -287,7 +294,7 @@ public:
         juce::StringArray lockedNames;
         for (auto& [id, l] : locks)
             if (l.any()) lockedNames.add (nameOf (id));
-        return obj ({ { "stage", stage() }, { "running", isRunning() }, { "doing", runKind }, { "step", doingNow },
+        return obj ({ { "stage", stage() }, { "mix_starts_over", startsOver() }, { "running", isRunning() }, { "doing", runKind }, { "step", doingNow },
                       { "progress", round3 (fraction) }, { "pass", pass }, { "summary", juce::var (summary) },
                       { "error", error.isEmpty() ? juce::var() : juce::var (error) }, { "kept_as_you_left_them", juce::var (lockedNames) },
                       { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) }, { "lazy_mode", lazyMode() },
@@ -953,6 +960,42 @@ private:
     }
 
     //==============================================================================
+    /** MIX after the reference was changed: a full start over. Every effect comes off (the tracks', the buses', the
+        master's), and every fader, pan, bus level and section level goes back to zero, the user's own changes with them:
+        they were made against the old reference's mix. What stays is about the stems, not the mix: clips, clean-up, the
+        drums' alignment, mutes, sections and notes. The old mix is kept as a version. */
+    void startOver()
+    {
+        say ("New reference: starting over from the stems");
+        const auto was = session.edit().state[Session::mixedTowardId].toString();
+        const auto base = "Mixed toward " + was.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).upToLastOccurrenceOf (".", false, false);
+        auto version = base;
+        for (int n = 2; session.versions().contains (version); ++n) version = base + " (" + juce::String (n) + ")";   // never over an earlier one
+        session.saveVersion (version, false);
+        locks.clear(); saveLocks();
+        session.edit().getUndoManager().beginNewTransaction ("Start over for the new reference");
+        int gone = 0;
+        auto wipe = [&] (const juce::Array<CDEffect*>& chain)
+        {
+            juce::ReferenceCountedArray<te::Plugin> hold;
+            for (auto* fx : chain) hold.add (fx);
+            for (auto* fx : chain)
+                if (const juce::String kind (fx->kind()); kind != "cleanup" && kind != "phase") { Session::removeEffect (*fx); ++gone; }
+        };
+        for (auto* t : session.tracks())
+        {
+            wipe (Session::chain (*t));
+            if (auto* v = t->getVolumePlugin()) { v->setVolumeDb (0.0f); v->setPan (0.0f); }
+        }
+        for (auto* f : session.folders()) { wipe (Session::busChain (*f)); Session::setFolderVolumeDb (*f, 0.0); }
+        wipe (session.masterChain());
+        session.setMasterVolumeDb (0.0);
+        session.edit().state.setProperty (pushId, 0.0, nullptr);
+        session.edit().state.setProperty (clipPushId, 0.0, nullptr);
+        summary.add ("The reference changed, so the mix started over from the stems: every effect, level and pan of the last mix came off ("
+                     + juce::String (gone) + " effects), your own changes too. The last mix is kept as the version \"" + version + "\".");
+    }
+
     void mixStart (bool refine)
     {
         say (refine ? "Looking at your changes" : "Getting the stems ready");
@@ -976,6 +1019,7 @@ private:
             if (found.isEmpty()) summary.add ("You hadn't changed anything since the last pass: the whole mix was fitted again.");
             else summary.add ("Kept as you left them: " + found.joinIntoString ("; ") + ". Everything else was fitted around them.");
         }
+        else if (startsOver()) startOver();
         else
         {
             locks.clear(); saveLocks();
@@ -2531,6 +2575,8 @@ private:
             }
         }
         session.edit().state.setProperty (stageId, "mixed", nullptr);
+        // (a REFINE only bends the old mix toward a new reference: the next MIX still starts over)
+        if (runKind == "mix") session.edit().state.setProperty (Session::mixedTowardId, session.referenceKey(), nullptr);
         if (runKind == "refine" || (runKind == "mix" && lazyMode() && ! stopping))
         {   // a copy of the mix (-6 dBFS true peak, no mastering), in the exports folder, so you have it: after REFINE, and
             // after a Lazy MIX (it goes straight on to MASTER, so there's no REFINE to save one)

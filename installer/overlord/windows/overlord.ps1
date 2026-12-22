@@ -12,15 +12,21 @@ $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $PSScriptRoot                  # ...\CDMC Crucible\Overlord
 $Data = Join-Path $env:LOCALAPPDATA 'Castle Danger\Crucible Overlord'
 $UV = Join-Path $Here 'bin\uv.exe'
+# The Python Overlord runs on: a plain copy of the one uv downloads. uv reaches its own through a folder link (a
+# junction, cpython-3.12-windows-...), and some Windows setups refuse to follow one ("untrusted mount point", error
+# 448), so nothing here goes through it: uv is always given this python.exe by its path.
+$PyDir = Join-Path $Data 'python312'
+$Py = Join-Path $PyDir 'python.exe'
+$Managed = Join-Path $Data 'python'                       # where uv unpacks its download
 $UvEnv = [ordered]@{
-  UV_PROJECT_ENVIRONMENT = (Join-Path $Data 'venv'); UV_PYTHON_INSTALL_DIR = (Join-Path $Data 'python')
+  UV_PROJECT_ENVIRONMENT = (Join-Path $Data 'venv'); UV_PYTHON_INSTALL_DIR = $Managed
   UV_CACHE_DIR = (Join-Path $Data 'cache'); UV_PYTHON_BIN_DIR = (Join-Path $Data 'python-bin')
-  UV_PYTHON_PREFERENCE = 'only-managed'; UV_NO_PROGRESS = '1'
+  UV_PYTHON_PREFERENCE = 'system'; UV_PYTHON_DOWNLOADS = 'never'; UV_NO_PROGRESS = '1'
 }
 foreach ($k in $UvEnv.Keys) { Set-Item "env:$k" $UvEnv[$k] }
 New-Item -ItemType Directory -Force $Data | Out-Null
 $Log = Join-Path $Data 'setup.log'
-$Sync = @('--project', $Here, '--frozen', '--no-dev', '--no-editable', '--python', '3.12')
+$Sync = @('--project', $Here, '--frozen', '--no-dev', '--no-editable', '--python', $Py)
 
 function Say([string]$s) { Write-Host $s; Add-Content -Path $Log -Value $s -Encoding UTF8 }
 function Join-Args([string[]]$a) { ($a | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ' }
@@ -42,6 +48,27 @@ function Uv([string[]]$a, [int]$timeoutS = 0, [string]$stdin = '') {
   foreach ($f in $o, $e) { Get-Content $f -ErrorAction SilentlyContinue | Add-Content -Path $Log -Encoding UTF8; Remove-Item $f -ErrorAction SilentlyContinue }
   Add-Content -Path $Log -Value ("  exit " + $code) -Encoding UTF8
   return $code
+}
+function Python-Runs {
+  if (-not (Test-Path $Py)) { return $false }
+  try { $v = & $Py -I -c 'import sys, ssl, ctypes; print(sys.version_info[1])' 2>$null; return ("$v".Trim() -eq '12') } catch { return $false }
+}
+# Puts Python in $PyDir. uv downloads and unpacks it first and makes its folder link last, so when only the link
+# fails ("Failed to create Python minor version link directory") the real Python folder is there all the same.
+function Get-Python {
+  if (Python-Runs) { return $true }
+  $env:UV_PYTHON_DOWNLOADS = 'manual'
+  $null = Uv @('python', 'install', '3.12')
+  $env:UV_PYTHON_DOWNLOADS = 'never'
+  $real = Get-ChildItem $Managed -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^cpython-3\.12\.(\d+)-windows' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+    Sort-Object { [int]([regex]::Match($_.Name, '^cpython-3\.12\.(\d+)').Groups[1].Value) } | Select-Object -Last 1
+  if (-not $real) { Say "Python 3.12 wasn't downloaded (see above)"; return $false }
+  $r = & "$env:SystemRoot\System32\robocopy.exe" $real.FullName $PyDir /E /XJ /R:2 /W:2 /NFL /NDL /NJH /NJS /NP
+  if ($LASTEXITCODE -ge 8) { Say "Python couldn't be copied to $PyDir (robocopy $LASTEXITCODE): $r"; return $false }
+  if (-not (Python-Runs)) { Say "The Python in $PyDir doesn't start"; return $false }
+  Say "Python: $Py (from $($real.Name))"
+  return $true
 }
 # Ready = the libraries import without installing anything, and the server itself starts. With its input closed the
 # MCP server either ends cleanly (0) or keeps waiting for Claude (still running after 20 s): both mean it started.
@@ -79,8 +106,8 @@ function Write-Config($Cfg, $c) {
 # it also keeps its state in. It's edited by claude_code.py with the Python Overlord already installed (Python keeps
 # the file as it is, which PowerShell's JSON can't promise).
 function Claude-Code([string]$mode, $entry) {
-  $py = Join-Path $PSScriptRoot 'claude_code.py'
-  $args2 = @('run', '--no-project', '--python', '3.12', 'python', $py, $mode)
+  $script = Join-Path $PSScriptRoot 'claude_code.py'   # (PowerShell's names ignore case: not $py, that's $Py)
+  $args2 = @('run', '--no-project', '--python', $Py, 'python', $script, $mode)
   if ($entry) {
     $f = Join-Path $Data 'claude-code-entry.json'
     [IO.File]::WriteAllText($f, ($entry | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
@@ -94,8 +121,13 @@ if ($Setup) {
   Remove-Item (Join-Path $Data 'setup-ok'), (Join-Path $Data 'setup-failed') -ErrorAction SilentlyContinue
   Say "== Setup $(Get-Date -Format s) as $env:USERNAME, uv $((& $UV --version) 2>$null)"
   for ($try = 1; $try -le 3; $try++) {
-    $ok = ((Uv @('python', 'install', '3.12')) -eq 0) -and ((Uv (@('sync') + $Sync)) -eq 0) -and (Ready)
-    if ($ok) { Say 'Crucible Overlord is ready'; Set-Content (Join-Path $Data 'setup-ok') (Get-Date -Format s); exit 0 }
+    $ok = (Get-Python) -and ((Uv (@('sync') + $Sync)) -eq 0) -and (Ready)
+    if ($ok) {
+      # uv's own copy (and its link) isn't used any more: the link first, by itself, then the rest
+      Get-ChildItem $Managed -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
+        ForEach-Object { try { [IO.Directory]::Delete($_.FullName) } catch {} }
+      Remove-Item $Managed -Recurse -Force -ErrorAction SilentlyContinue
+      Say 'Crucible Overlord is ready'; Set-Content (Join-Path $Data 'setup-ok') (Get-Date -Format s); exit 0 }
     Say "try $try didn't work"
     if ($try -lt 3) { Start-Sleep -Seconds (5 * $try) }
   }

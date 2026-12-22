@@ -160,15 +160,25 @@ int main (int argc, char** argv)
         const auto t = juce::StringArray::fromTokens (juce::String (sh), "/", "");
         if (t.size() == 2) { shardK = juce::jmax (1, t[0].getIntValue()); shardN = juce::jmax (1, t[1].getIntValue()); }
     }
-    std::map<juce::String, int> partOrder;
+    // Every part, in one list, so each machine deals them out the same way. (Dealt out as they were met, an "a || b"
+    // that stopped at a made the machines disagree: in 1.0.0's build eight parts ran nowhere and others twice.)
+    // A part that isn't in the list fails the run; so does one that's in the list and never came up.
+    static const juce::StringArray partList {
+        "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
+        "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
+        "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
+        "cutthroat", "afterlife", "dominatrix" };
+    juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
-        if (only.isNotEmpty()) return only == name;
-        if (shardN <= 1) return true;
-        auto it = partOrder.find (name);
-        if (it == partOrder.end()) it = partOrder.emplace (name, (int) partOrder.size()).first;
-        return it->second % shardN == (shardK - 1) % shardN;
-    };   // run one part: stages, limiter   // run one part: stages, limiter
+        partsMet.addIfNotAlreadyThere (name);
+        const int at = partList.indexOf (name);
+        if (at < 0) partsUnlisted.addIfNotAlreadyThere (name);
+        const bool run = only.isNotEmpty() ? only == name : (at < 0 || at % shardN == (shardK - 1) % shardN);
+        if (run) partsRun.addIfNotAlreadyThere (name);
+        return run;
+    };
+    auto either = [&] (const char* a, const char* b) { const bool x = part (a), y = part (b); return x || y; };   // both are always asked
 
     if (part ("basics"))
     {   // Crucible is put back into a copy of Claude's settings that lacks it, only if another copy has it
@@ -1591,7 +1601,7 @@ int main (int argc, char** argv)
     }
 
     // the code check's fixes (build 52)
-    if (part ("fixes") || part ("apimode"))
+    if (either ("fixes", "apimode"))
     {   // API Mode and Desktop Mode: switched without losing the key
         const auto keptKey = cdd::ClaudeApi::key();
         cdd::ClaudeApi::setKey ("");
@@ -2610,9 +2620,8 @@ int main (int argc, char** argv)
                "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
                + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
         // judged where the test tones have sound (their presence and air are near silent, so those bands' gaps swing wildly)
-        // (2 dB of leeway: with these four test tones the tone pass's path matters; since hump cuts leave lead vocals
-        // alone MIX AGAIN lands 1.7 dB from the fresh mix, where it had landed 1.1 to 1.2)
-        check (afterMixMean < freshMean + 2.0, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
+        // (a new reference starts the mix over from the stems, so it's the same mix)
+        check (std::abs (afterMixMean - freshMean) < 0.5, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
                + juce::String (afterMixMean, 1) + " vs " + juce::String (freshMean, 1) + " dB average gap, sub to upper mids)");
     }
 
@@ -3172,6 +3181,89 @@ int main (int argc, char** argv)
                 for (auto& e : *t["chain"].getArray())
                     if (e["type"].toString() == "eq") mid4 = juce::jmin (mid4, (double) e["settings"].getProperty ("mid4_db", 0.0));
         check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
+    }
+    if (part ("startover"))
+    {   // another reference after a mix: the next MIX starts over from the stems, hand changes and all, and
+        // CANCEL on the pop-up puts the old reference back
+        auto td = dir.getChildFile ("startover"); td.createDirectory();
+        const double sr = 44100.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const juce::String& name, std::function<double (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (8.0 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) gen (i / sr));
+            auto f = td.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.8 * std::exp (-x / 0.1) * std::sin (twoPi * 55 * x); };
+        auto gtr = [&] (double t) { double v = 0; for (int h = 1; h < 30; ++h) v += std::sin (twoPi * 110 * h * t + h) / h; return 0.12 * v; };
+        auto vox = [&] (double t) { double v = 0; for (int h = 1; h < 12; ++h) v += std::sin (twoPi * 330 * h * t + h) / h; return 0.12 * v; };
+        const juce::Array<juce::File> stems { write ("Kick.wav", kick), write ("Rhythm Gtr.wav", gtr), write ("Lead Vox.wav", vox) };
+        auto dark = write ("Dark Song.wav", [&] (double t) { return 0.7 * (kick (t) + 0.3 * std::sin (twoPi * 110 * t) + 0.2 * std::sin (twoPi * 330 * t)); });
+        auto bright = write ("Bright Song.wav", [&] (double t) { return 0.5 * (0.5 * kick (t) + 1.4 * gtr (t) + 1.2 * vox (t)); });
+        auto pick = [] (cdd::DawControl& c, const juce::File& f)
+        { c.run ("references", cdd::obj ({ { "action", "add" }, { "path", f.getFullPathName() } })); };
+        auto trackOf = [] (cdd::DawControl& c, const char* name)
+        { auto ss = c.run ("session", {}); for (auto& t : *ss["tracks"].getArray()) if (t["name"].toString() == name) return t; return juce::var(); };
+        auto kinds = [] (const juce::var& t) { juce::StringArray k; for (auto& e : *t["chain"].getArray()) k.add (e["type"].toString()); return k; };
+
+        auto e1 = cdd::makeEngine ("DawTestsStartOver");
+        cdd::Session s (*e1); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        s.addStems (stems);
+        ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Kick")["id"] }, { "type", "chorus" } }));
+        pick (ai, dark);
+        check (! am.startsOver(), "startover: nothing to start over before the first mix");
+        am.runNow ("mix");
+        const auto darkRef = s.activeReference();
+        check (! am.startsOver(), "startover: the same reference: MIX doesn't start over by itself");
+        // by hand: the guitar's pan, an effect on the vocal; and the vocals moved by the menu
+        ai.run ("set-track", cdd::obj ({ { "track", trackOf (ai, "Rhythm Gtr")["id"] }, { "pan", 0.4 } }));
+        ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Lead Vox")["id"] }, { "type", "chorus" } }));
+        am.changeVocalPlacement (3);
+        ai.run ("set-folder", cdd::obj ({ { "folder", ai.run ("session", {})["folders"][0]["name"] }, { "volume_db", -5.0 } }));
+        const int versionsBefore = s.versions().size();
+        pick (ai, bright);
+        check (am.startsOver() && (bool) am.status()["mix_starts_over"], "startover: another reference after a mix: the next MIX starts over");
+        {
+            cdd::DawView v (*e1, s);
+            v.setSize (1400, 820);
+            v.answerReferenceChange (false, darkRef);
+            check (s.activeReference() == darkRef && ! am.startsOver(), "startover: CANCEL puts the old reference back, and nothing starts over");
+            const auto now = s.activeReference();
+            s.removeReference (now);
+            v.answerReferenceChange (false, now);
+            check (s.activeReference() == now && s.references().contains (now), "startover: CANCEL after taking a reference off the list puts it back on");
+            pick (ai, bright);
+            v.answerReferenceChange (true, darkRef);
+            check (s.activeReference() != darkRef && v.pageShown() == "mix", "startover: START OVER keeps the new one and goes to the MIX page");
+            pump (300);
+        }
+        am.runNow ("mix");
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        check (am.lastError().isEmpty() && ! am.startsOver(), "startover: the new mix ran, and is now the new reference's " + am.lastError());
+        auto g = trackOf (ai, "Rhythm Gtr"), l = trackOf (ai, "Lead Vox"), k = trackOf (ai, "Kick");
+        check (! kinds (l).contains ("chorus") && ! kinds (k).contains ("chorus"), "startover: effects added by hand came off");
+        check (std::abs ((double) ai.run ("session", {})["folders"][0]["volume_db"]) < 0.01, "startover: a bus level moved by hand is back at zero");
+        check (s.versions().size() == versionsBefore + 1 && s.versions().joinIntoString (",").contains ("Mixed toward Dark Song"),
+               "startover: the old mix is kept as a version (" + s.versions().joinIntoString (", ") + ")");
+        // the same as these stems mixed toward it from the start
+        auto e2 = cdd::makeEngine ("DawTestsStartOverFresh");
+        cdd::Session s2 (*e2); cdd::DawControl ai2 (s2); cdd::AutoMix am2 (s2, ai2);
+        ai2.onStage = [&am2] (const juce::String& c, const juce::var& a) { return am2.command (c, a); };
+        s2.addStems (stems);
+        pick (ai2, bright);
+        am2.setVocalPlacement (3);
+        am2.runNow ("mix");
+        for (auto* name : { "Kick", "Rhythm Gtr", "Lead Vox" })
+        {
+            auto x = trackOf (ai, name), y = trackOf (ai2, name);
+            check (kinds (x) == kinds (y) && std::abs ((double) x["volume_db"] - (double) y["volume_db"]) < 0.3 && std::abs ((double) x["pan"] - (double) y["pan"]) < 0.02,
+                   juce::String ("startover: ") + name + " is as a fresh mix makes it (" + kinds (x).joinIntoString (" ") + ", " + juce::String ((double) x["volume_db"], 1)
+                   + " dB / " + juce::String ((double) y["volume_db"], 1) + " dB)");
+        }
     }
     if (part ("swapedit"))
     {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another
@@ -3857,6 +3949,9 @@ int main (int argc, char** argv)
         cdd::Session::addEffect (*t, "eq");
         pump (400);
         check (vp.getViewPositionY() == y0, "adding an effect to a track keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
+        // the window laid out again by itself (its size changed): still there
+        v.setSize (1390, 700); pump (100); v.setSize (1400, 700); pump (100);
+        check (vp.getViewPositionY() == y0, "resizing the window keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
         // a click on the label of an effect on part of a track opens that effect in the chain
         {
             auto* other = s.tracks()[11];
@@ -4516,7 +4611,7 @@ int main (int argc, char** argv)
                "the limiter: 12 dB louder and nothing past its -3 dB ceiling (peak " + juce::String (juce::Decibels::gainToDecibels (pk), 2) + " dB)");
     }
 
-    if (part ("limiter") || part ("cutthroat"))
+    if (either ("limiter", "cutthroat"))
     {   // Cutthroat (the clipper): its ceiling holds, Aggressive adds grit, its own name on the card
         auto enginePtr = cdd::makeEngine ("DawTestsCutthroat");
         auto& engine = *enginePtr;
@@ -4615,7 +4710,7 @@ int main (int argc, char** argv)
                + juce::String (analog, 1) + ", " + juce::String (tape, 1) + " dB)");
     }
 
-    if (part ("limiter") || part ("dominatrix"))
+    if (either ("limiter", "dominatrix"))
     {   // Dominatrix (the glue): it brings a dynamic mix's loud and quiet parts closer, its own name on the card
         auto enginePtr = cdd::makeEngine ("DawTestsDominatrix");
         auto& engine = *enginePtr;
@@ -4655,6 +4750,13 @@ int main (int argc, char** argv)
         check (after < before - 0.5f, "Dominatrix holds the mix together: loud against quiet " + juce::String (before, 1) + " dB before, " + juce::String (after, 1) + " dB after");
     }
 
+    if (only.isEmpty())
+    {
+        juce::StringArray missed; for (auto& n : partList) if (! partsMet.contains (n)) missed.add (n);
+        check (partsUnlisted.isEmpty(), "every part is in partList (not in it: " + partsUnlisted.joinIntoString (", ") + ")");
+        check (missed.isEmpty(), "every part in partList came up (didn't: " + missed.joinIntoString (", ") + ")");
+        std::printf ("PARTS RUN (%d/%d): %s\n", shardK, shardN, partsRun.joinIntoString (" ").toRawUTF8());
+    }
     std::printf ("\n%d passed, %d failed\n", passes, fails);
     if (! std::getenv ("CDD_KEEP")) dir.deleteRecursively();
     return fails == 0 ? 0 : 1;

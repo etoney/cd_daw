@@ -1484,7 +1484,8 @@ public:
         {
             auto refs = session.references();
             const int i = choose.getSelectedItemIndex();
-            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); updateThumb(); if (onChanged) onChanged(); }
+            const auto was = session.activeReference();
+            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); updateThumb(); if (onChanged) onChanged (was); }
         };
         add.setTooltip ("Add reference songs (they're never part of the mix)");
         remove.setTooltip ("Remove this reference from the session");
@@ -1495,11 +1496,12 @@ public:
             if (f == juce::File()) return;
             session.removeReference (f);
             refresh();
-            if (onChanged) onChanged();
+            if (onChanged) onChanged (f);
         };
         startTimerHz (4);
     }
-    std::function<void()> onAdd, onChanged, onSuggest;
+    std::function<void()> onAdd, onSuggest;
+    std::function<void (juce::File)> onChanged;   // with the reference it was before
     bool listening = false;
 
     void refresh()
@@ -1802,7 +1804,7 @@ public:
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
         refLane.onSuggest = [this] { askForSuggestions(); };
-        refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); checkReferenceFit(); };
+        refLane.onChanged = [this] (juce::File was) { referenceChanged (was); };
         for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
         beforeBtn.setColour (juce::TextButton::buttonDown, neo::amber.withAlpha (0.55f));
@@ -2075,10 +2077,10 @@ public:
         auto files = audioFilesIn (paths);
         if (std::exchange (dropOnRef, false) || refLane.getBounds().contains (x, y))
         {   // onto the REFERENCE lane: reference songs (any format, MP3 too); the last one dropped is the one heard
+            const auto was = session.activeReference();
             for (auto& f : files) session.addReference (f);
             refLane.refresh();
-            refPlayer.setReference (session.activeReference());
-            checkReferenceFit();
+            referenceChanged (was);
             repaint();
             return;
         }
@@ -2402,7 +2404,11 @@ private:
     }
     void layoutArea()
     {
-        area.setBounds (0, 0, viewport.getMaximumVisibleWidth(), juce::jmax (viewport.getMaximumVisibleHeight(), area.contentHeight()));
+        // its size only, never its place: putting it at (0, 0) scrolled the list to the top each time the window was laid
+        // out again (adding an effect did, on Windows and the Mac)
+        const auto keep = viewport.getViewPosition();
+        area.setSize (viewport.getMaximumVisibleWidth(), juce::jmax (viewport.getMaximumVisibleHeight(), area.contentHeight()));
+        viewport.setViewPosition (keep);   // (clamped to what's there now)
         setStart (view.start);
     }
     void repaintAll() { repaint(); area.getLanes().repaint(); ruler.repaint(); }
@@ -2733,6 +2739,39 @@ private:
             apiRound = 0;
         }, 8000);
     }
+    /** Another reference was picked, added or taken away. On a song that's mixed, that means the next MIX starts over:
+        say so, and on CANCEL put the old one back. */
+    void referenceChanged (const juce::File& was)
+    {
+        refPlayer.setReference (session.activeReference());
+        if (session.activeReference() == was || ! autoMix.startsOver()) { checkReferenceFit(); return; }
+        juce::Component::SafePointer<DawView> safe (this);
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Change the reference?", StageBar::startOverWords(),
+            "START OVER", "CANCEL", nullptr, juce::ModalCallbackFunction::create ([safe, was] (int r)
+            {
+                if (safe != nullptr) safe->answerReferenceChange (r == 1, was);
+            }));
+    }
+public:
+    juce::String pageShown() const { return stageBar.getPage(); }
+    void answerReferenceChange (bool yes, const juce::File& was)
+    {
+        if (yes)
+        {
+            stageBar.toldFor = session.referenceKey();
+            stageBar.setPage ("mix");
+        }
+        else
+        {
+            if (was == juce::File()) session.removeReference (session.activeReference());   // there wasn't one: none again
+            else if (session.references().contains (was)) session.setActiveReference (was);
+            else session.addReference (was);   // it was taken off the list: back on
+            refLane.refresh();
+            refPlayer.setReference (session.activeReference());
+        }
+        checkReferenceFit();
+    }
+private:
     /** A reference that's added or picked: how well it fits the song (the stems as they come against it), measured off
         the message thread; a poor fit shows in CHANGES before MIX works toward it. */
     void checkReferenceFit()
@@ -3028,9 +3067,29 @@ private:
             case 602: juce::URL ("https://castledangermusic.com/feedback/").launchInDefaultBrowser(); break;
             case 603: juce::URL ("https://castledangermusic.com/project/crucible/").launchInDefaultBrowser(); break;
             case 604:
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "CDMC Crucible",
-                    juce::String ("Version ") + CD_DAW_VERSION + " (build " + CD_DAW_BUILD + ")\nBy Castle Danger Music Company\ncastledangermusic.com", "OK", this);
+            {   // About: version, credits, and the third-party notices that ship with the app
+                const auto opts = juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::NoIcon)
+                    .withTitle ("CDMC Crucible")
+                    .withMessage (juce::String ("Version ") + CD_DAW_VERSION + " (build " + CD_DAW_BUILD + ")\nBy Castle Danger Music Company\ncastledangermusic.com\n\n"
+                                  "Built with Tracktion Engine (GPLv3) and JUCE (AGPLv3), with code from SoundTouch, libsamplerate, "
+                                  "Airwindows and other open-source projects. Crucible is free software under the GPLv3.")
+                    .withButton ("Third-party notices", 1)
+                    .withButton ("OK", 0)
+                    .withAssociatedComponent (this);
+                juce::AlertWindow::showAsync (opts, [] (int result)
+                {
+                    if (result != 1) return;   // 1: the first button
+                   #if JUCE_MAC
+                    auto f = juce::File::getSpecialLocation (juce::File::currentApplicationFile).getChildFile ("Contents/Resources/THIRD-PARTY-NOTICES.txt");
+                   #else
+                    auto f = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("THIRD-PARTY-NOTICES.txt");
+                   #endif
+                    if (f.existsAsFile()) f.startAsProcess();
+                    else juce::URL ("https://github.com/etoney/cd_daw").launchInDefaultBrowser();
+                });
                 break;
+            }
             default: break;
         }
         menuItemsChanged();
@@ -3430,9 +3489,10 @@ private:
                                 | juce::FileBrowserComponent::canSelectMultipleItems,
                               [this] (const juce::FileChooser& fc)
         {
+            const auto was = session.activeReference();
             for (auto& f : fc.getResults()) session.addReference (f);
             refLane.refresh();
-            if (! fc.getResults().isEmpty()) checkReferenceFit();
+            if (! fc.getResults().isEmpty()) referenceChanged (was);
         });
     }
     void showVersions()

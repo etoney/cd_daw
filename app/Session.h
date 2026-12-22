@@ -1482,6 +1482,7 @@ public:
         auto f = bringIn (given, "References");
         auto refs = editPtr->state.getOrCreateChildWithName (refsId, nullptr);
         for (auto r : refs) if (resolve (r[fileId].toString()) == f) { setActiveReference (f); return true; }
+        noteMixedToward();
         juce::ValueTree r (refId);
         r.setProperty (fileId, storedPath (f), nullptr);
         refs.appendChild (r, nullptr);
@@ -1490,12 +1491,23 @@ public:
     }
     void removeReference (const juce::File& f)
     {
+        noteMixedToward();
         auto refs = editPtr->state.getChildWithName (refsId);
         for (int i = refs.getNumChildren(); --i >= 0;)
             if (resolve (refs.getChild (i)[fileId].toString()) == f) refs.removeChild (i, nullptr);
     }
+    /** The reference the mix was made toward (stored path; empty before a mix). */
+    static inline const juce::Identifier mixedTowardId { "cdMixedToward" };
+    juce::String referenceKey() { auto f = activeReference(); return f == juce::File() ? juce::String() : storedPath (f); }
+    /** A session mixed before this was kept: the reference it has now is the one it was mixed toward. */
+    void noteMixedToward()
+    {
+        if (editPtr->state["cdStage"].toString().isNotEmpty() && editPtr->state[mixedTowardId].toString().isEmpty())
+            if (auto k = referenceKey(); k.isNotEmpty()) editPtr->state.setProperty (mixedTowardId, k, nullptr);
+    }
     void setActiveReference (const juce::File& f)
     {
+        noteMixedToward();
         for (auto r : editPtr->state.getChildWithName (refsId)) r.setProperty (activeId, resolve (r[fileId].toString()) == f, nullptr);
     }
 
@@ -1510,7 +1522,7 @@ public:
     }
     juce::String currentVersion() const { return current; }
     /** Saves the session as it is now under `name` (replacing a version of that name). */
-    void saveVersion (const juce::String& name)
+    void saveVersion (const juce::String& name, bool makeCurrent = true)
     {
         editPtr->flushState();
         auto snap = editPtr->state.createCopy();
@@ -1522,7 +1534,7 @@ public:
         v.setProperty (timeId, juce::Time::getCurrentTime().toISO8601 (true), nullptr);
         v.appendChild (snap, nullptr);
         vs.appendChild (v, nullptr);
-        current = name;
+        if (makeCurrent) current = name;
     }
     /** Switches the session to a saved version (the versions themselves stay). */
     bool loadVersion (const juce::String& name)

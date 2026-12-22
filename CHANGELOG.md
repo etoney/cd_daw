@@ -6,6 +6,12 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- Changing the reference after a mix starts the mix over from the stems, so you get the same result as a fresh mix toward the new song. A message says so when you change it, and CANCEL puts the old reference back. Your own changes come off too (they were made against the old mix), and the mix you had is kept under Versions.
+- Windows: setting up the Overlord (the part Claude uses to work in Crucible) no longer fails on PCs that refuse to follow folder links ("untrusted mount point").
+- About Crucible credits the open-source projects it's built on (Tracktion Engine, JUCE and others), with their licences.
+- The track list stays where you scrolled it when you add an effect, resize the window or fold a bus (it jumped to the top).
+
 ## 1.0.0 build 95 - 2026-12-22
 - Version 1.0.
 - MIX, REFINE and MASTER are faster: each listen to a track now costs about half what it did, and less of the work is repeated from pass to pass.
