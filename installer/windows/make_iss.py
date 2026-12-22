@@ -77,6 +77,10 @@ OutputBaseFilename=CDMC_Crucible-Windows
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
+; Off: Inno Setup 6 passes this protection on to the programs it starts (a bug fixed in Inno Setup 7), so Overlord's
+; setup, run as the person installing, couldn't follow uv's Python folder links (Windows error 448, "untrusted mount
+; point"; the user's PC, 2026-12-21/22). This installer writes only under Program Files, where it isn't needed.
+RedirectionGuard=no
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
