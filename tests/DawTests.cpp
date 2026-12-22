@@ -3199,6 +3199,34 @@ int main (int argc, char** argv)
         std::fprintf (stderr, "TOTAL mix ms %u\n", juce::Time::getMillisecondCounter() - t0);
         cdd::traceOn() = false;
     }
+    if (only.isEmpty() || only == "stream")
+    {   // measuring a file a piece at a time gives the numbers measuring it whole does
+        auto sd = dir.getChildFile ("stream"); sd.createDirectory();
+        const double sr = 48000.0; const int n = (int) (23.7 * sr);
+        juce::AudioBuffer<float> b (2, n);
+        juce::Random r (11);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = i / sr, env = 0.2 + 0.8 * std::abs (std::sin (t * 0.9));
+            float v = 0; for (int h = 1; h < 30; ++h) v += (float) (std::sin (6.2831853 * 97.0 * h * t + h) / h);
+            b.setSample (0, i, (float) (0.2 * env * v) + 0.05f * (r.nextFloat() - 0.5f));
+            b.setSample (1, i, (float) (0.15 * env * v * std::cos (t)) + 0.05f * (r.nextFloat() - 0.5f));
+        }
+        auto f = sd.getChildFile ("stream.wav"); f.deleteFile();
+        { juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+          auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+          w->writeFromAudioSampleBuffer (b, 0, n); }
+        const auto whole = cdd::analysis::measure (b, sr);
+        const auto piece = cdd::analysis::measureFile (f);
+        double worst = juce::jmax (std::abs (whole.lufs - piece.lufs), std::abs (whole.truePeakDb - piece.truePeakDb), std::abs (whole.lra - piece.lra));
+        worst = juce::jmax (worst, std::abs (whole.topLufs - piece.topLufs), std::abs (whole.activeLufs - piece.activeLufs), std::abs (whole.sideToMidDb - piece.sideToMidDb));
+        for (int k = 0; k < cdd::Measure::numBands; ++k) worst = juce::jmax (worst, std::abs (whole.share[k] - piece.share[k]), std::abs (whole.level[k] - piece.level[k]));
+        for (int k = 0; k < cdd::Measure::numThirds; ++k) worst = juce::jmax (worst, std::abs (whole.thirdLevel[k] - piece.thirdLevel[k]));
+        check (piece.ok && worst < 0.001, "stream: a file measured a piece at a time reads the same as measured whole (worst difference " + juce::String (worst, 6) + " dB)");
+        check (std::abs (cdd::analysis::truePeakOfFile (f) - whole.truePeakDb) < 0.001, "stream: its true peak, read a piece at a time, is the same");
+        const auto song = cdd::analysis::songLoudness (f);
+        check (song.ok && song.shortTerm.size() == (size_t) ((int) ((23.7 - 3.0) / 0.5) + 1), "stream: the mastering page's loudness curve has a point every half second (" + juce::String ((int) song.shortTerm.size()) + ")");
+    }
     if (only.isEmpty() || only == "drumview")
     {   // which way stereo drum stems were mixed, read from a toms stem: high toms one side, the floor tom the other
         auto fd = dir.getChildFile ("drumview"); fd.createDirectory();
@@ -3432,7 +3460,8 @@ int main (int argc, char** argv)
         {
             bool mixSaved = false;
             if (auto* ex = st["exported"].getArray())
-                for (auto& e : *ex) mixSaved = mixSaved || (e.toString().endsWith (" - Mix.wav") && juce::File (e.toString()).existsAsFile());
+                for (auto& e : *ex) mixSaved = mixSaved || (juce::File (e.toString()).getFileNameWithoutExtension().trimCharactersAtEnd ("0123456789").endsWith (" - Mix")
+                                                             && juce::File (e.toString()).existsAsFile());   // "Mix2" when an earlier run's copy is still there
             check (mixSaved, "Lazy Mode: a copy of the mix (before mastering) is saved too (" + juce::JSON::toString (st["exported"], true) + ")");
         }
         bool saidLazy = false; for (auto& l : am.report()) saidLazy = saidLazy || l.contains ("Lazy Mode");

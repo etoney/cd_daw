@@ -545,14 +545,7 @@ private:
                 auto it = peakCache.find (path);
                 if (it == peakCache.end())
                 {
-                    double pk = -100.0;
-                    juce::AudioFormatManager fm; fm.registerBasicFormats();
-                    if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (juce::File (path)) })
-                    {
-                        juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), (int) rd->lengthInSamples);
-                        rd->read (&b, 0, b.getNumSamples(), 0, true, true);
-                        pk = analysis::truePeakDb (b);
-                    }
+                    const double pk = analysis::truePeakOfFile (juce::File (path));   // read a piece at a time
                     it = peakCache.emplace (path, pk).first;
                 }
                 peak = juce::jmax (peak, it->second);
@@ -2194,6 +2187,9 @@ private:
                     if (it == trackM.end() || ! it->second.ok || fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
                     const double pw = std::pow (10.0, it->second.thirdLevel[at] / 10.0);
                     total += pw;
+                    // never on a lead vocal: where it sits is the user's choice (Vocal Placement), and a cut this
+                    // narrow on it pulled a chorus line 3 dB under the verse's in the harmonies check
+                    if (t["role"].toString() == "Lead Vocal") continue;
                     carriers.push_back ({ pw, t });
                 }
                 std::sort (carriers.begin(), carriers.end(), [] (auto& a, auto& b) { return a.first > b.first; });
