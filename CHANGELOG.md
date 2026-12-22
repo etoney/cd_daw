@@ -7,7 +7,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## Next release
-- Changing the reference after a mix starts the mix over from the stems, so you get the same result as a fresh mix toward the new song. A message says so when you change it, and CANCEL puts the old reference back. What you changed by hand stays, and the mix you had is kept under Versions.
+- Changing the reference after a mix starts the mix over from the stems, so you get the same result as a fresh mix toward the new song. A message says so when you change it, and CANCEL puts the old reference back. Your own changes come off too (they were made against the old mix), and the mix you had is kept under Versions.
 - Windows: setting up the Overlord (the part Claude uses to work in Crucible) no longer fails on PCs that refuse to follow folder links ("untrusted mount point").
 
 ## 1.0.0 build 95 - 2026-12-22

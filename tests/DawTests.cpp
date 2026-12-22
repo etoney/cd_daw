@@ -3173,7 +3173,7 @@ int main (int argc, char** argv)
         check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
     }
     if (part ("startover"))
-    {   // another reference after a mix: the next MIX starts over from the stems; what was changed by hand stays, and
+    {   // another reference after a mix: the next MIX starts over from the stems, hand changes and all, and
         // CANCEL on the pop-up puts the old reference back
         auto td = dir.getChildFile ("startover"); td.createDirectory();
         const double sr = 44100.0, twoPi = 2 * juce::MathConstants<double>::pi;
@@ -3203,16 +3203,17 @@ int main (int argc, char** argv)
         cdd::Session s (*e1); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
         ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
         s.addStems (stems);
-        ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Kick")["id"] }, { "type", "chorus" } }));   // there before the first MIX
+        ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Kick")["id"] }, { "type", "chorus" } }));
         pick (ai, dark);
         check (! am.startsOver(), "startover: nothing to start over before the first mix");
         am.runNow ("mix");
         const auto darkRef = s.activeReference();
         check (! am.startsOver(), "startover: the same reference: MIX doesn't start over by itself");
-        // by hand: the guitar's pan, a phaser-free effect on the vocal; and the vocals moved by the menu
+        // by hand: the guitar's pan, an effect on the vocal; and the vocals moved by the menu
         ai.run ("set-track", cdd::obj ({ { "track", trackOf (ai, "Rhythm Gtr")["id"] }, { "pan", 0.4 } }));
         ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Lead Vox")["id"] }, { "type", "chorus" } }));
         am.changeVocalPlacement (3);
+        ai.run ("set-folder", cdd::obj ({ { "folder", ai.run ("session", {})["folders"][0]["name"] }, { "volume_db", -5.0 } }));
         const int versionsBefore = s.versions().size();
         pick (ai, bright);
         check (am.startsOver() && (bool) am.status()["mix_starts_over"], "startover: another reference after a mix: the next MIX starts over");
@@ -3227,19 +3228,18 @@ int main (int argc, char** argv)
             check (s.activeReference() == now && s.references().contains (now), "startover: CANCEL after taking a reference off the list puts it back on");
             pick (ai, bright);
             v.answerReferenceChange (true, darkRef);
-            check (s.activeReference() != darkRef && v.pageShown() == "mix", "startover: CHANGE IT keeps the new one and goes to the MIX page");
+            check (s.activeReference() != darkRef && v.pageShown() == "mix", "startover: START OVER keeps the new one and goes to the MIX page");
             pump (300);
         }
         am.runNow ("mix");
         for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
         check (am.lastError().isEmpty() && ! am.startsOver(), "startover: the new mix ran, and is now the new reference's " + am.lastError());
         auto g = trackOf (ai, "Rhythm Gtr"), l = trackOf (ai, "Lead Vox"), k = trackOf (ai, "Kick");
-        check (std::abs ((double) g["pan"] - 0.4) < 0.01, "startover: a pan set by hand stays (" + g["pan"].toString() + ")");
-        check (kinds (l).contains ("chorus"), "startover: an effect added by hand stays");
-        check (kinds (k).contains ("chorus"), "startover: an effect that was there before the first MIX stays");
+        check (! kinds (l).contains ("chorus") && ! kinds (k).contains ("chorus"), "startover: effects added by hand came off");
+        check (std::abs ((double) ai.run ("session", {})["folders"][0]["volume_db"]) < 0.01, "startover: a bus level moved by hand is back at zero");
         check (s.versions().size() == versionsBefore + 1 && s.versions().joinIntoString (",").contains ("Mixed toward Dark Song"),
                "startover: the old mix is kept as a version (" + s.versions().joinIntoString (", ") + ")");
-        // the same as these stems mixed toward it from the start, with the same things changed by hand left out of it
+        // the same as these stems mixed toward it from the start
         auto e2 = cdd::makeEngine ("DawTestsStartOverFresh");
         cdd::Session s2 (*e2); cdd::DawControl ai2 (s2); cdd::AutoMix am2 (s2, ai2);
         ai2.onStage = [&am2] (const juce::String& c, const juce::var& a) { return am2.command (c, a); };
@@ -3247,11 +3247,13 @@ int main (int argc, char** argv)
         pick (ai2, bright);
         am2.setVocalPlacement (3);
         am2.runNow ("mix");
-        auto kinds2 = kinds (trackOf (ai2, "Rhythm Gtr"));
-        check (kinds (g) == kinds2, "startover: the guitar's chain is the one a fresh mix gives it (" + kinds (g).joinIntoString (" ") + " / " + kinds2.joinIntoString (" ") + ")");
-        const double vf = (double) l["volume_db"], vf2 = (double) trackOf (ai2, "Lead Vox")["volume_db"];
-        check (std::abs ((vf - (double) g["volume_db"]) - (vf2 - (double) trackOf (ai2, "Rhythm Gtr")["volume_db"])) < 2.0,
-               "startover: the vocal sits as a fresh mix places it, not pinned by Vocal Placement's move (" + juce::String (vf, 1) + " / " + juce::String (vf2, 1) + " dB)");
+        for (auto* name : { "Kick", "Rhythm Gtr", "Lead Vox" })
+        {
+            auto x = trackOf (ai, name), y = trackOf (ai2, name);
+            check (kinds (x) == kinds (y) && std::abs ((double) x["volume_db"] - (double) y["volume_db"]) < 0.3 && std::abs ((double) x["pan"] - (double) y["pan"]) < 0.02,
+                   juce::String ("startover: ") + name + " is as a fresh mix makes it (" + kinds (x).joinIntoString (" ") + ", " + juce::String ((double) x["volume_db"], 1)
+                   + " dB / " + juce::String ((double) y["volume_db"], 1) + " dB)");
+        }
     }
     if (part ("swapedit"))
     {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another

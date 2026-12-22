@@ -2743,7 +2743,7 @@ private:
         if (session.activeReference() == was || ! autoMix.startsOver()) { checkReferenceFit(); return; }
         juce::Component::SafePointer<DawView> safe (this);
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Change the reference?", StageBar::startOverWords(),
-            "CHANGE IT", "CANCEL", nullptr, juce::ModalCallbackFunction::create ([safe, was] (int r)
+            "START OVER", "CANCEL", nullptr, juce::ModalCallbackFunction::create ([safe, was] (int r)
             {
                 if (safe != nullptr) safe->answerReferenceChange (r == 1, was);
             }));

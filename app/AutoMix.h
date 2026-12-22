@@ -276,8 +276,7 @@ public:
         holdPlayback = nullptr;
         mixFxOff.clear(); proxy = nullptr;   // nothing of the old Edit kept past it (an effect that outlives its Edit crashes)
     }
-    /** The reference isn't the one this mix was made toward: the next MIX starts over from the stems (what Crucible did
-        is taken off; what you changed by hand stays). */
+    /** The reference isn't the one this mix was made toward: the next MIX starts over from the stems. */
     bool startsOver() const
     {
         if (stage() == "stems") return false;
@@ -500,13 +499,12 @@ private:
     struct Lock
     {
         bool fader = false, pan = false, mute = false;
-        bool placed = false;             // the fader moved with Mix > Vocal Placement, not by hand
         juce::StringArray fx, removed;   // effects the user changed or added (by id); kinds they took off
         bool any() const { return fader || pan || mute || ! fx.isEmpty() || ! removed.isEmpty(); }
     };
     static inline const juce::Identifier stageId { "cdStage" }, snapId { "cdAutoSnapshot" }, locksId { "cdAutoLocks" },
                                          pushId { "cdDynPush" }, clipPushId { "cdClipPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" },
-                                         cleanedId { "cdCleaned" }, snapPlacementId { "cdSnapPlacement" }, ownFxId { "cdOwnFx" };
+                                         cleanedId { "cdCleaned" };
 
     Session& session;
     DawControl& control;
@@ -826,7 +824,6 @@ private:
     void saveSnapshot()
     {
         session.edit().state.setProperty (snapId, juce::JSON::toString (snapshotOf (control.run ("session", {})), true), nullptr);
-        session.edit().state.setProperty (snapPlacementId, vocalPlacement(), nullptr);
     }
     void loadLocks()
     {
@@ -836,7 +833,6 @@ private:
             for (auto& nv : o->getProperties())
             {
                 Lock l;
-                l.placed = (bool) nv.value["placed"];
                 l.fader = (bool) nv.value["fader"]; l.pan = (bool) nv.value["pan"]; l.mute = (bool) nv.value["mute"];
                 if (auto* f = nv.value["fx"].getArray()) for (auto& x : *f) l.fx.add (x.toString());
                 if (auto* r = nv.value["removed"].getArray()) for (auto& x : *r) l.removed.add (x.toString());
@@ -848,7 +844,7 @@ private:
         auto* o = new juce::DynamicObject();
         for (auto& [id, l] : locks)
             if (l.any())
-                o->setProperty (id, obj ({ { "fader", l.fader }, { "placed", l.placed }, { "pan", l.pan }, { "mute", l.mute },
+                o->setProperty (id, obj ({ { "fader", l.fader }, { "pan", l.pan }, { "mute", l.mute },
                                            { "fx", juce::var (l.fx) }, { "removed", juce::var (l.removed) } }));
         session.edit().state.setProperty (locksId, juce::JSON::toString (juce::var (o), true), nullptr);
     }
@@ -894,14 +890,7 @@ private:
                 auto was = snap[juce::Identifier (id)];
                 if (! was.isObject()) continue;   // a new track: Crucible treats it like the rest
                 auto& l = locks[id];
-                if (const double by = (double) t["volume_db"] - (double) was["volume"]; ! l.fader && std::abs (by) > 0.05)
-                {
-                    l.fader = true; found.add (who + ": fader");
-                    // moved by Mix > Vocal Placement, not by hand: a mix that starts over places the vocals itself
-                    const int then = (int) session.edit().state.getProperty (snapPlacementId, vocalPlacement());
-                    const double placed = vocalPlacements()[(size_t) vocalPlacement()].db - vocalPlacements()[(size_t) juce::jlimit (0, 4, then)].db;
-                    l.placed = std::abs (placed) > 0.05 && std::abs (std::abs (by) - std::abs (placed)) < 0.06;
-                }
+                if (! l.fader && std::abs ((double) t["volume_db"] - (double) was["volume"]) > 0.05) { l.fader = true; found.add (who + ": fader"); }
                 if (! l.pan && std::abs ((double) t["pan"] - (double) was["pan"]) > 0.005) { l.pan = true; found.add (who + ": pan"); }
                 if (! l.mute && (bool) t["mute"] != (bool) was["mute"]) { l.mute = true; found.add (who + ": " + ((bool) t["mute"] ? "muted" : "unmuted")); }
                 diffFx (id, was["fx"], t["chain"], who);
@@ -971,59 +960,40 @@ private:
     }
 
     //==============================================================================
-    /** MIX after the reference was changed: everything Crucible did comes off (effects, levels, pans, buses, the
-        mastering chain), so the new mix is the one these stems would get from the start. What you changed by hand since
-        the last mix stays, as REFINE keeps it, and so do effects that were on before the first MIX. Clean-up and the
-        drums' alignment stay too: they're about the stems, not the reference. The old mix is kept as a version. */
-    void startOver (const juce::var& s)
+    /** MIX after the reference was changed: a full start over. Every effect comes off (the tracks', the buses', the
+        master's), and every fader, pan, bus level and section level goes back to zero, the user's own changes with them:
+        they were made against the old reference's mix. What stays is about the stems, not the mix: clips, clean-up, the
+        drums' alignment, mutes, sections and notes. The old mix is kept as a version. */
+    void startOver()
     {
         say ("New reference: starting over from the stems");
         const auto was = session.edit().state[Session::mixedTowardId].toString();
-        const auto version = "Mixed toward " + was.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).upToLastOccurrenceOf (".", false, false);
+        const auto base = "Mixed toward " + was.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).upToLastOccurrenceOf (".", false, false);
+        auto version = base;
+        for (int n = 2; session.versions().contains (version); ++n) version = base + " (" + juce::String (n) + ")";   // never over an earlier one
         session.saveVersion (version, false);
-        goneBack.clear();
-        findUserChanges (s);
-        for (auto& [id, l] : locks) if (l.placed) l.fader = l.placed = false;
-        saveLocks();
-        juce::StringArray own; own.addTokens (session.edit().state[ownFxId].toString(), ",", "");
-        auto& um = session.edit().getUndoManager();
-        um.beginNewTransaction ("Start over for the new reference");
+        locks.clear(); saveLocks();
+        session.edit().getUndoManager().beginNewTransaction ("Start over for the new reference");
         int gone = 0;
-        auto wipe = [&] (const juce::String& id, const juce::Array<CDEffect*>& chain)
+        auto wipe = [&] (const juce::Array<CDEffect*>& chain)
         {
-            auto it = locks.find (id);
             juce::ReferenceCountedArray<te::Plugin> hold;
             for (auto* fx : chain) hold.add (fx);
             for (auto* fx : chain)
-            {
-                const auto fid = fx->itemID.toString();
-                const juce::String kind (fx->kind());
-                if (kind == "cleanup" || kind == "phase" || own.contains (fid)) continue;
-                if (it != locks.end() && it->second.fx.contains (fid)) continue;
-                Session::removeEffect (*fx); ++gone;
-            }
+                if (const juce::String kind (fx->kind()); kind != "cleanup" && kind != "phase") { Session::removeEffect (*fx); ++gone; }
         };
         for (auto* t : session.tracks())
         {
-            const auto id = t->itemID.toString();
-            wipe (id, Session::chain (*t));
-            if (auto* v = t->getVolumePlugin())
-            {
-                if (! faderLocked (id)) v->setVolumeDb (0.0f);
-                if (! panLocked (id)) v->setPan (0.0f);
-            }
+            wipe (Session::chain (*t));
+            if (auto* v = t->getVolumePlugin()) { v->setVolumeDb (0.0f); v->setPan (0.0f); }
         }
-        for (auto* f : session.folders()) wipe (f->itemID.toString(), Session::busChain (*f));
-        wipe ("master", session.masterChain());
+        for (auto* f : session.folders()) { wipe (Session::busChain (*f)); Session::setFolderVolumeDb (*f, 0.0); }
+        wipe (session.masterChain());
         session.setMasterVolumeDb (0.0);
         session.edit().state.setProperty (pushId, 0.0, nullptr);
         session.edit().state.setProperty (clipPushId, 0.0, nullptr);
-        juce::StringArray keptOn;
-        for (auto& [id, l] : locks) if (l.any()) keptOn.add (nameOf (id));
-        summary.add ("The reference changed, so the mix started over from the stems (" + juce::String (gone) + " effects of the last mix taken off). "
-                     + (keptOn.isEmpty() ? juce::String ("You hadn't changed anything by hand.")
-                                         : "Your own changes stay on: " + keptOn.joinIntoString (", ") + ".")
-                     + " The last mix is kept as the version \"" + version + "\".");
+        summary.add ("The reference changed, so the mix started over from the stems: every effect, level and pan of the last mix came off ("
+                     + juce::String (gone) + " effects), your own changes too. The last mix is kept as the version \"" + version + "\".");
     }
 
     void mixStart (bool refine)
@@ -1039,14 +1009,6 @@ private:
         }
         const bool mixedBefore = session.edit().state[snapId].toString().isNotEmpty();
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
-        if (! mixedBefore)
-        {   // the first MIX: what's already on the tracks is yours (a MIX that starts over leaves it)
-            juce::StringArray own;
-            for (auto* t : session.tracks()) for (auto* fx : Session::chain (*t)) own.add (fx->itemID.toString());
-            for (auto* f : session.folders()) for (auto* fx : Session::busChain (*f)) own.add (fx->itemID.toString());
-            for (auto* fx : session.masterChain()) own.add (fx->itemID.toString());
-            session.edit().state.setProperty (ownFxId, own.joinIntoString (","), nullptr);
-        }
         if (refine)
         {
             goneBack.clear();
@@ -1057,7 +1019,7 @@ private:
             if (found.isEmpty()) summary.add ("You hadn't changed anything since the last pass: the whole mix was fitted again.");
             else summary.add ("Kept as you left them: " + found.joinIntoString ("; ") + ". Everything else was fitted around them.");
         }
-        else if (startsOver()) startOver (s);
+        else if (startsOver()) startOver();
         else
         {
             locks.clear(); saveLocks();
