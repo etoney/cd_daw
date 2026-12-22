@@ -12,6 +12,7 @@ public:
 
     void initialise (const juce::String& args) override
     {
+        juce::LookAndFeel::setDefaultLookAndFeel (&look);   // pop-ups are their own windows: without this they're plain grey
         engine = cdd::makeEngine (cdd::appName);
         session = std::make_unique<cdd::Session> (*engine);
         window = std::make_unique<Window> (*engine, *session);
@@ -75,6 +76,7 @@ public:
         window = nullptr;
         session = nullptr;
         engine = nullptr;
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
     /** Quitting with changes that aren't saved: ask first (and never while Crucible is working). */
     void systemRequestedQuit() override
@@ -132,6 +134,7 @@ private:
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
     };
 
+    neo::LookAndFeel look;
     std::unique_ptr<tracktion::Engine> engine;
     std::unique_ptr<cdd::Session> session;
     std::unique_ptr<Window> window;

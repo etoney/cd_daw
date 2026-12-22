@@ -251,6 +251,9 @@ public:
     {
         setColour (juce::ResizableWindow::backgroundColourId, bg);
         setColour (juce::Label::textColourId, text);
+        setColour (juce::AlertWindow::backgroundColourId, panel);
+        setColour (juce::AlertWindow::textColourId, text);
+        setColour (juce::AlertWindow::outlineColourId, edgeHi);
         setColour (juce::Slider::textBoxTextColourId, text);
         setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
@@ -319,6 +322,8 @@ public:
         if ((primary || ((bool) b.getProperties().getWithDefault ("redOn", false) && on)) && b.isEnabled())
         {   // red and lit: the play button, the tab you're on
             drawRedGloss (g, r, rad, true, over);
+            if ((bool) b.getProperties().getWithDefault ("ring", false))   // a choice that's on: an orange outline too
+            { g.setColour (juce::Colour (0xffff9a2e)); g.drawRoundedRectangle (r.reduced (0.75f), rad, 2.0f); }
             return;
         }
         drawGloss (g, r, rad, over && b.isEnabled(), down);

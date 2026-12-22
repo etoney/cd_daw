@@ -144,13 +144,18 @@ public:
     {
         explicit BeforeMixPanel (int vocals)
         {
-            for (auto* b : { &pitchOff, &pitchOn })
+            // ON lights up (red, with an orange outline); OFF, when it's the pick, is only outlined in grey
+            pitchOn.getProperties().set ("redOn", true);
+            pitchOn.getProperties().set ("ring", true);
+            pitchOff.getProperties().set ("accent", (juce::int64) neo::text.getARGB());
+            for (auto* b : { &pitchOn, &pitchOff })
             {
+                b->onStateChange = [this] { repaint(); };
                 b->setClickingTogglesState (true);
                 b->setRadioGroupId (7101);
                 addAndMakeVisible (*b);
             }
-            pitchOff.setToggleState (true, juce::dontSendNotification);
+            pitchOn.setToggleState (true, juce::dontSendNotification);   // on unless turned off
             int id = 1;
             for (auto& v : AutoMix::vocalPlacements())
                 vocalsBox.addItem (juce::String (v.name) + "    " + (v.db > 0 ? "+" : v.db < 0 ? "-" : "") + juce::String (std::abs (v.db), 1) + " dB", id++);
@@ -170,9 +175,9 @@ public:
             auto r = getLocalBounds().reduced (pad, 0);
             r.removeFromTop (titleH);
             auto row = r.removeFromTop (rowH);
-            pitchOff.setBounds (row.removeFromLeft (80));
-            row.removeFromLeft (6);
             pitchOn.setBounds (row.removeFromLeft (80));
+            row.removeFromLeft (6);
+            pitchOff.setBounds (row.removeFromLeft (80));
             r.removeFromTop (hintH + gap + titleH);
             vocalsBox.setBounds (r.removeFromTop (rowH).withWidth (220));
         }
@@ -183,7 +188,7 @@ public:
             { g.setFont (neo::caps (10.5f)); g.setColour (neo::amber); g.drawText (t, r.removeFromTop (titleH), juce::Justification::topLeft); };
             auto hint = [&] (const juce::String& t)
             { g.setFont (neo::font (11.5f)); g.setColour (neo::textDim); g.drawText (t, r.removeFromTop (hintH).withTrimmedTop (4), juce::Justification::topLeft, true); };
-            title ("PITCH CORRECTION");
+            title (pitch() ? "PITCH CORRECTION: ON" : "PITCH CORRECTION: OFF");
             r.removeFromTop (rowH);
             hint ("Fixes notes that are clearly off. Listen for a warbly or robotic voice.");
             r.removeFromTop (gap - 4);
@@ -197,7 +202,7 @@ public:
         }
     };
 
-    /** Before MIX: pitch correction or not, and where the vocals sit. Without a yes, MIX adds no Pitch anywhere. */
+    /** Before MIX: pitch correction or not, and where the vocals sit. Pitch correction is on unless it's turned off. */
     void askPitchThenMix()
     {
         auto* w = new juce::AlertWindow ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);

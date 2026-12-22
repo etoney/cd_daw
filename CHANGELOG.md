@@ -7,6 +7,8 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## 1.0.2 (not released)
+- Pitch correction is on by default before a MIX, and its ON button lights up red with an orange outline so you can see which is picked.
+- Pop-ups use Crucible's own look (they were plain grey).
 - Crucible checks for a new version every time it starts, not once a day.
 - Crucible no longer opens your audio inputs, so the Mac's orange microphone dot stays off. It never recorded anything.
 

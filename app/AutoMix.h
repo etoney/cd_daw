@@ -100,7 +100,7 @@ public:
             if (! o.stems && ! o.mix && o.masters.isEmpty()) throw CommandError ("nothing to export: stems, mix and/or masters");
             exportOpts = o;
         }
-        if (cmd == "mix") withPitch = (bool) args.getProperty ("pitch", false);
+        if (cmd == "mix") withPitch = (bool) args.getProperty ("pitch", true);
         if ((bool) args.getProperty ("wait", false)) return runNow (cmd);
         return start (cmd);
     }
@@ -226,8 +226,8 @@ public:
                 if (const double d = bandLeftOverRightDb (fileOf (t), 6000.0f, 0.0f); std::abs (d) >= 1.5) return d;
         return 0.0;
     }
-    /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). Off unless
-        asked for: MIX then adds no Pitch anywhere. */
+    /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). On unless
+        it's turned off there; off, MIX adds no Pitch anywhere. */
     bool withPitch = false;
     void setLazyMode (bool on) { session.edit().state.setProperty ("cdLazy", on, nullptr); }
     bool isRunning() const { return inStep || ! tasks.empty(); }   // the step in progress counts: MIX isn't done until it ends

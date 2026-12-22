@@ -3381,10 +3381,11 @@ int main (int argc, char** argv)
         w.addButton ("CANCEL", 0);
         w.setVisible (true);
         snapshot (w, shots.getChildFile ("before_mix.png"));
-        check (panel.vocals() == 3 && ! panel.pitch() && panel.vocalsBox.getText().contains ("+3.0 dB"),
-               "Before MIX: vocals as last set (Forward, +3.0 dB on the list), pitch correction off unless turned on");
-        panel.pitchOn.setToggleState (true, juce::sendNotification);   // as a click does (radio group: OFF goes off)
-        check (panel.pitch(), "Before MIX: ON turns pitch correction on");
+        check (panel.vocals() == 3 && panel.pitch() && panel.vocalsBox.getText().contains ("+3.0 dB"),
+               "Before MIX: vocals as last set (Forward, +3.0 dB on the list), pitch correction on unless turned off");
+        panel.pitchOff.setToggleState (true, juce::sendNotification);   // as a click does (radio group: ON goes off)
+        snapshot (w, shots.getChildFile ("before_mix_off.png"));
+        check (! panel.pitch(), "Before MIX: OFF turns pitch correction off");
         w.removeChildComponent (&panel);
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
