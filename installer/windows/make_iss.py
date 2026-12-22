@@ -90,6 +90,7 @@ Name: "desktopicon"; Description: "A shortcut on the desktop"; Flags: unchecked
 [Files]
 Source: "{os.path.join(src, "CDMC Crucible.exe")}"; DestDir: "{{app}}"; Flags: ignoreversion
 Source: "{os.path.join(src, "LICENSE.txt")}"; DestDir: "{{app}}"; Flags: ignoreversion
+Source: "{os.path.join(src, "THIRD-PARTY-NOTICES.txt")}"; DestDir: "{{app}}"; Flags: ignoreversion
 Source: "{os.path.join(src, "SOURCE.txt")}"; DestDir: "{{app}}"; DestName: "Source code.txt"; Flags: ignoreversion
 {ov_files}
 [Icons]

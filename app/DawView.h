@@ -3063,9 +3063,29 @@ private:
             case 602: juce::URL ("https://castledangermusic.com/feedback/").launchInDefaultBrowser(); break;
             case 603: juce::URL ("https://castledangermusic.com/project/crucible/").launchInDefaultBrowser(); break;
             case 604:
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "CDMC Crucible",
-                    juce::String ("Version ") + CD_DAW_VERSION + " (build " + CD_DAW_BUILD + ")\nBy Castle Danger Music Company\ncastledangermusic.com", "OK", this);
+            {   // About: version, credits, and the third-party notices that ship with the app
+                const auto opts = juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::NoIcon)
+                    .withTitle ("CDMC Crucible")
+                    .withMessage (juce::String ("Version ") + CD_DAW_VERSION + " (build " + CD_DAW_BUILD + ")\nBy Castle Danger Music Company\ncastledangermusic.com\n\n"
+                                  "Built with Tracktion Engine (GPLv3) and JUCE (AGPLv3), with code from SoundTouch, libsamplerate, "
+                                  "Airwindows and other open-source projects. Crucible is free software under the GPLv3.")
+                    .withButton ("Third-party notices", 1)
+                    .withButton ("OK", 0)
+                    .withAssociatedComponent (this);
+                juce::AlertWindow::showAsync (opts, [] (int result)
+                {
+                    if (result != 1) return;   // 1: the first button
+                   #if JUCE_MAC
+                    auto f = juce::File::getSpecialLocation (juce::File::currentApplicationFile).getChildFile ("Contents/Resources/THIRD-PARTY-NOTICES.txt");
+                   #else
+                    auto f = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("THIRD-PARTY-NOTICES.txt");
+                   #endif
+                    if (f.existsAsFile()) f.startAsProcess();
+                    else juce::URL ("https://github.com/etoney/cd_daw").launchInDefaultBrowser();
+                });
                 break;
+            }
             default: break;
         }
         menuItemsChanged();

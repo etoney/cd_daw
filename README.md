@@ -4,8 +4,10 @@ Castle Danger Music Company's self-contained stem processing tool, built so AI c
 session. Drop in stems, line them up, build each track's chain, and let Claude mix toward a reference song. It may
 grow into a full DAW. (The Mix System is the other half: plugins for mixing inside Studio One or another DAW.)
 
-Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) and [JUCE](https://juce.com),
-both used under the GPLv3, so Crucible is GPLv3 too (see `LICENSE`). The Mix System plugins are separate
+Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine), used under the GPLv3, and
+[JUCE](https://juce.com), used under the AGPLv3. Crucible is GPLv3 (see `LICENSE`). The credits and licences for
+both, and for the code they bundle, are collected into `THIRD-PARTY-NOTICES.txt` at build time
+(`installer/notices/`) and ship with the app: About Crucible opens them. The Mix System plugins are separate
 programs and keep their own terms.
 
 ## What it does now

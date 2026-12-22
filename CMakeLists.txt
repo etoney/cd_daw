@@ -110,6 +110,24 @@ if(APPLE)
     target_compile_options(Crucible PRIVATE -fno-aligned-allocation)
 endif()
 
+# credits and licences for Tracktion Engine, JUCE and the code they bundle, from the exact checkouts built:
+# inside the app on the Mac (Contents/Resources), next to the .exe on Windows. About Crucible opens it.
+include(installer/notices/notices.cmake)
+if(JUCE_LOCAL_DIR)
+    set(_juce_dir ${JUCE_LOCAL_DIR})
+else()
+    set(_juce_dir ${juce_SOURCE_DIR})
+endif()
+set(CD_NOTICES ${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-NOTICES.txt)
+cd_write_notices(${CD_NOTICES} ${_juce_dir} ${TE_DIR})
+if(APPLE)
+    target_sources(Crucible PRIVATE ${CD_NOTICES})
+    set_source_files_properties(${CD_NOTICES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+else()
+    add_custom_command(TARGET Crucible POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CD_NOTICES} $<TARGET_FILE_DIR:Crucible>/THIRD-PARTY-NOTICES.txt)
+endif()
+
 # headless checks: sessions, alignment, render, save/open, and a picture of the window
 juce_add_console_app(DawTests PRODUCT_NAME "DawTests")
 target_sources(DawTests PRIVATE tests/DawTests.cpp)

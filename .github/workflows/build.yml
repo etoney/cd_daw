@@ -93,9 +93,10 @@ jobs:
         run: |
           exe=$(find build -name "CDMC Crucible.exe" | head -1)
           mkdir -p out/app && cp "$exe" out/app/ && cp LICENSE out/app/LICENSE.txt
+          cp "$(dirname "$exe")/THIRD-PARTY-NOTICES.txt" out/app/   # credits and licences for Tracktion Engine, JUCE and what they bundle
           {
             echo "CDMC Crucible is free software under the GNU General Public License, version 3 (LICENSE.txt, next to this file)."
-            echo "It is built on Tracktion Engine and JUCE, both used under the GPLv3."
+            echo "It is built on Tracktion Engine (GPLv3) and JUCE (AGPLv3): see THIRD-PARTY-NOTICES.txt."
             echo; echo "Its complete source code, for this exact build:"
             echo "https://github.com/${{ github.repository }}/tree/${{ github.sha }}"
           } > out/app/SOURCE.txt
