@@ -1,0 +1,26 @@
+name: overlord-win-test
+on: { push: { branches: ['overlord-win-test'] } }
+jobs:
+  t:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          & "$env:ProgramFiles\Git\bin\bash.exe" installer/overlord/stage.sh windows build/ov
+          $app = "$env:ProgramFiles\Castle Danger Music Company\CDMC Crucible"; New-Item -ItemType Directory -Force $app | Out-Null
+          Copy-Item build/ov "$app\Overlord" -Recurse
+          $od = "$env:LOCALAPPDATA\Castle Danger\Crucible Overlord"; $ps = "$app\Overlord\bin\overlord.ps1"
+          foreach ($case in 'plain','blocked') {
+            Write-Host "=== $case"
+            if (Test-Path $od) { Remove-Item $od -Recurse -Force }
+            if ($case -eq 'blocked') { New-Item -ItemType Directory -Force "$od\python\cpython-3.12-windows-x86_64-none\in-the-way" | Out-Null; Set-Content "$od\python\cpython-3.12-windows-x86_64-none\in-the-way\x.txt" 'x' }
+            powershell -NoProfile -ExecutionPolicy Bypass -File $ps -Setup; $c = $LASTEXITCODE
+            Get-Content "$od\setup.log" | Write-Host
+            if ($c -ne 0) { exit 1 }
+            powershell -NoProfile -ExecutionPolicy Bypass -File $ps -Check; if ($LASTEXITCODE -ne 0) { exit 1 }
+            powershell -NoProfile -ExecutionPolicy Bypass -File $ps -Connect
+            $l = Get-ChildItem $od -Recurse -Force -Directory | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+            if ($l) { Write-Host "LINKS: $($l.FullName)"; exit 1 }
+            Get-Content "$od\venv\pyvenv.cfg" | Write-Host; Get-Content "$env:USERPROFILE\.claude.json" -Raw | Write-Host
+          }
