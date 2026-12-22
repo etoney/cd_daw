@@ -160,15 +160,25 @@ int main (int argc, char** argv)
         const auto t = juce::StringArray::fromTokens (juce::String (sh), "/", "");
         if (t.size() == 2) { shardK = juce::jmax (1, t[0].getIntValue()); shardN = juce::jmax (1, t[1].getIntValue()); }
     }
-    std::map<juce::String, int> partOrder;
+    // Every part, in one list, so each machine deals them out the same way. (Dealt out as they were met, an "a || b"
+    // that stopped at a made the machines disagree: in 1.0.0's build eight parts ran nowhere and others twice.)
+    // A part that isn't in the list fails the run; so does one that's in the list and never came up.
+    static const juce::StringArray partList {
+        "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
+        "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
+        "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
+        "cutthroat", "afterlife", "dominatrix" };
+    juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
-        if (only.isNotEmpty()) return only == name;
-        if (shardN <= 1) return true;
-        auto it = partOrder.find (name);
-        if (it == partOrder.end()) it = partOrder.emplace (name, (int) partOrder.size()).first;
-        return it->second % shardN == (shardK - 1) % shardN;
-    };   // run one part: stages, limiter   // run one part: stages, limiter
+        partsMet.addIfNotAlreadyThere (name);
+        const int at = partList.indexOf (name);
+        if (at < 0) partsUnlisted.addIfNotAlreadyThere (name);
+        const bool run = only.isNotEmpty() ? only == name : (at < 0 || at % shardN == (shardK - 1) % shardN);
+        if (run) partsRun.addIfNotAlreadyThere (name);
+        return run;
+    };
+    auto either = [&] (const char* a, const char* b) { const bool x = part (a), y = part (b); return x || y; };   // both are always asked
 
     if (part ("basics"))
     {   // Crucible is put back into a copy of Claude's settings that lacks it, only if another copy has it
@@ -1591,7 +1601,7 @@ int main (int argc, char** argv)
     }
 
     // the code check's fixes (build 52)
-    if (part ("fixes") || part ("apimode"))
+    if (either ("fixes", "apimode"))
     {   // API Mode and Desktop Mode: switched without losing the key
         const auto keptKey = cdd::ClaudeApi::key();
         cdd::ClaudeApi::setKey ("");
@@ -4598,7 +4608,7 @@ int main (int argc, char** argv)
                "the limiter: 12 dB louder and nothing past its -3 dB ceiling (peak " + juce::String (juce::Decibels::gainToDecibels (pk), 2) + " dB)");
     }
 
-    if (part ("limiter") || part ("cutthroat"))
+    if (either ("limiter", "cutthroat"))
     {   // Cutthroat (the clipper): its ceiling holds, Aggressive adds grit, its own name on the card
         auto enginePtr = cdd::makeEngine ("DawTestsCutthroat");
         auto& engine = *enginePtr;
@@ -4697,7 +4707,7 @@ int main (int argc, char** argv)
                + juce::String (analog, 1) + ", " + juce::String (tape, 1) + " dB)");
     }
 
-    if (part ("limiter") || part ("dominatrix"))
+    if (either ("limiter", "dominatrix"))
     {   // Dominatrix (the glue): it brings a dynamic mix's loud and quiet parts closer, its own name on the card
         auto enginePtr = cdd::makeEngine ("DawTestsDominatrix");
         auto& engine = *enginePtr;
@@ -4737,6 +4747,13 @@ int main (int argc, char** argv)
         check (after < before - 0.5f, "Dominatrix holds the mix together: loud against quiet " + juce::String (before, 1) + " dB before, " + juce::String (after, 1) + " dB after");
     }
 
+    if (only.isEmpty())
+    {
+        juce::StringArray missed; for (auto& n : partList) if (! partsMet.contains (n)) missed.add (n);
+        check (partsUnlisted.isEmpty(), "every part is in partList (not in it: " + partsUnlisted.joinIntoString (", ") + ")");
+        check (missed.isEmpty(), "every part in partList came up (didn't: " + missed.joinIntoString (", ") + ")");
+        std::printf ("PARTS RUN (%d/%d): %s\n", shardK, shardN, partsRun.joinIntoString (" ").toRawUTF8());
+    }
     std::printf ("\n%d passed, %d failed\n", passes, fails);
     if (! std::getenv ("CDD_KEEP")) dir.deleteRecursively();
     return fails == 0 ? 0 : 1;
