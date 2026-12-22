@@ -1,4 +1,4 @@
-// CDMC Crucible. Built on Tracktion Engine (GPLv3) and JUCE.
+// CDMC Crucible. Built on Tracktion Engine (GPLv3) and JUCE (AGPLv3); see THIRD-PARTY-NOTICES.txt.
 #include "DawView.h"
 #include "DawLink.h"
 #include "ClaudeConnect.h"
