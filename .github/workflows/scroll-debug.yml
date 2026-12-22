@@ -1,0 +1,16 @@
+name: scroll-debug
+on: { push: { branches: ['scroll-debug'] } }
+jobs:
+  t:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCD_DAW_BUILD=0
+          cmake --build build --config Release --parallel --target DawTests
+      - shell: bash
+        run: |
+          t=$(find build -type f -name DawTests.exe | head -1); [ -n "$t" ] || t=$(find build -type f -name DawTests -perm -u+x | head -1)
+          for i in 1 2 3; do echo "== try $i"; CDD_ONLY=scrollkeep "$t" "$PWD/shots" || true; done
