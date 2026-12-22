@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## 1.0.2 (not released)
+## Next release
 - The mastering page shows CHANGES too: Claude's review and suggestions, above the targets.
 - Claude's review has a SEND TO CASTLE DANGER button, with room for your own comment. It shows you everything that goes before anything is sent: Claude's words, the measurements, and the track types with their effect settings. No audio, no song, track or file names.
 - If you change nothing after the mix, Lazy Mode's START REFINE skips REFINE, leaves the mix exactly as it is and goes straight to MASTER. With Lazy Mode off, Crucible tells you there's nothing to refine and asks what you want.
@@ -16,7 +16,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Crucible checks for a new version every time it starts, not once a day.
 - Crucible no longer opens your audio inputs, so the Mac's orange microphone dot stays off. It never recorded anything.
 
-## Next release
+## 1.0.1 build 100 - 2026-12-22
 - Changing the reference after a mix starts the mix over from the stems, so you get the same result as a fresh mix toward the new song. A message says so when you change it, and CANCEL puts the old reference back. Your own changes come off too (they were made against the old mix), and the mix you had is kept under Versions.
 - Windows: setting up the Overlord (the part Claude uses to work in Crucible) no longer fails on PCs that refuse to follow folder links ("untrusted mount point").
 - About Crucible credits the open-source projects it's built on (Tracktion Engine, JUCE and others), with their licences.

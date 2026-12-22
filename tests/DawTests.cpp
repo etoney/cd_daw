@@ -3470,7 +3470,7 @@ int main (int argc, char** argv)
         snapshot (v, shots.getChildFile ("review_card.png"));
         const auto err = cdd::SendReview::send (json, "http://127.0.0.1:9/nothing-here");
         check (err.isNotEmpty(), "send: when it can't be sent, it says so (" + err + ")");
-        if (std::getenv ("CDD_SEND_LIVE") != nullptr)   // the real thing, once, to the site
+        if (juce::SystemStats::getEnvironmentVariable ("CDD_SEND_LIVE", {}).isNotEmpty())   // the real thing, once, to the site
             check (cdd::SendReview::send (cdd::SendReview::message (data, "TEST from Crucible's own checks: please ignore")).isEmpty(), "send: the site takes it");
         }
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
