@@ -128,6 +128,20 @@ int main (int argc, char** argv)
         std::abort();
     });
     keepProjectsListAway();
+    // a crash says what it was and where, before the program goes (on Windows CI it had only shown "exit code 127")
+    juce::SystemStats::setApplicationCrashHandler ([] (void* info)
+    {
+       #if JUCE_WINDOWS
+        struct ExRec { unsigned long code, flags; void* next; void* address; };   // EXCEPTION_RECORD's start (no <windows.h> here)
+        struct ExPtrs { ExRec* rec; void* context; };                            // EXCEPTION_POINTERS
+        if (auto* ep = static_cast<ExPtrs*> (info); ep != nullptr && ep->rec != nullptr)
+            std::fprintf (stderr, "\nCRASH: exception 0x%08lX at %p\n", ep->rec->code, ep->rec->address);
+       #else
+        std::fprintf (stderr, "\nCRASH: signal %d\n", (int) (juce::pointer_sized_int) info);
+       #endif
+        std::fprintf (stderr, "%s\n", juce::SystemStats::getStackBacktrace().toRawUTF8());
+        std::fflush (stderr);
+    });
     cdd::traceOn() = std::getenv ("CDD_TRACE") != nullptr;   // where it is, step by step (finding a hang)
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && juce::String (argv[1]) == "--serve")
@@ -1822,8 +1836,8 @@ int main (int argc, char** argv)
         check (byName ("BassDI").isMuted (false), "MIX: the DI track is muted");
         check (cdd::Session::trimOf (byName ("Kick")) != nullptr && cdd::Session::trimOf (byName ("BassDI")) == nullptr, "MIX: stems gain staged (the DI left alone)");
         check (cdd::Session::pan (byName ("Gtr L")) < -0.85 && cdd::Session::pan (byName ("Gtr R")) > 0.85, "MIX: the guitar pair hard left and right, 90% (by their names)");
-        check (cdd::Session::pan (byName ("HiHat")) < -0.2 && cdd::Session::pan (byName ("Tom 1")) < 0.0 && cdd::Session::pan (byName ("Floor Tom")) > 0.3
-               && std::abs (cdd::Session::pan (byName ("Kick"))) < 0.01, "MIX: drums from the drummer's seat (hat " + juce::String (cdd::Session::pan (byName ("HiHat")), 2)
+        check (cdd::Session::pan (byName ("HiHat")) > 0.2 && cdd::Session::pan (byName ("Tom 1")) > 0.0 && cdd::Session::pan (byName ("Floor Tom")) < -0.3
+               && std::abs (cdd::Session::pan (byName ("Kick"))) < 0.01, "MIX: drums as the audience sees the kit, by default (hat " + juce::String (cdd::Session::pan (byName ("HiHat")), 2)
                + ", tom " + juce::String (cdd::Session::pan (byName ("Tom 1")), 2) + ", floor " + juce::String (cdd::Session::pan (byName ("Floor Tom")), 2) + ")");
         {
             const double a2 = cdd::Session::pan (byName ("Mic2")), b = cdd::Session::pan (byName ("Gtr B"));
@@ -3078,6 +3092,77 @@ int main (int argc, char** argv)
         ai.run ("undo", {});
         check (std::abs (c->getPosition().getStart().inSeconds() - start0) < 0.001 && cdd::Session::fadeIn (*c) == 0.0, "undo puts the clip and its fades back");
     }
+    if (only.isEmpty() || only == "swapedit")
+    {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another
+        // session (or version) was opened, and they crashed when the page next opened and let them go
+        auto enginePtr = cdd::makeEngine ("DawTestsSwapEdit");
+        cdd::Session s (*enginePtr);
+        auto fd = dir.getChildFile ("swapedit"); fd.createDirectory();
+        s.addStems ({ writeWav (fd.getChildFile ("Vox.wav"), 4.0, 0, 0.3f, 220.0) });
+        s.addMasterEffect ("limiter");
+        auto file = fd.getChildFile ("Swap.crucible"); file.deleteFile();
+        check (s.saveAs (file), "swap: a session saved");
+        {
+            cdd::DawView v (*enginePtr, s);
+            v.setSize (1400, 820);
+            v.showMasterPage (true);    // its chain now shows the limiter
+            v.showMasterPage (false);
+            check (s.open (file), "swap: the session opened again (a new Edit)");
+            v.showMasterPage (true);    // crashed here in build 84
+            check (v.masterPageShown(), "swap: the mastering page opens after the session's Edit was swapped, without a crash");
+            v.showMasterPage (false);
+        }
+    }
+    if (only.isEmpty() || only == "drumview")
+    {   // which way stereo drum stems were mixed, read from a toms stem: high toms one side, the floor tom the other
+        auto fd = dir.getChildFile ("drumview"); fd.createDirectory();
+        auto toms = [&] (const char* name, bool highLeft)
+        {
+            const double sr = 44100.0;
+            juce::AudioBuffer<float> b (2, (int) (12 * sr));
+            b.clear();
+            for (int hit = 0; hit < 24; ++hit)
+            {
+                const bool high = hit % 2 == 0;
+                const double f = high ? 160.0 : 95.0;
+                const float gl = (high == highLeft) ? 1.0f : 0.35f, gr = (high == highLeft) ? 0.35f : 1.0f;
+                const int at = (int) (hit * 0.5 * sr);
+                for (int i = 0; i < (int) (0.4 * sr) && at + i < b.getNumSamples(); ++i)
+                {
+                    const float v = (float) (0.5 * std::sin (2 * juce::MathConstants<double>::pi * f * i / sr) * std::exp (-i / (0.08 * sr)));
+                    b.addSample (0, at + i, v * gl); b.addSample (1, at + i, v * gr);
+                }
+            }
+            auto f = fd.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto track = [] (const juce::File& f) { return cdd::obj ({ { "role", "Toms" }, { "clips", juce::Array<juce::var> { cdd::obj ({ { "file", f.getFullPathName() } }) } } }); };
+        const double drummers = cdd::AutoMix::drumStemsDrummerSide ({ track (toms ("Toms drummer.wav", true)) });
+        const double audience = cdd::AutoMix::drumStemsDrummerSide ({ track (toms ("Toms audience.wav", false)) });
+        std::printf ("    toms stem read: drummer's view %+.1f, audience view %+.1f\n", drummers, audience);
+        check (drummers > 3.0 && audience < -3.0, "drum perspective: a stereo toms stem tells which way the drums were mixed (high toms left: the drummer's seat)");
+    }
+    if (only.isEmpty() || only == "beforemix")
+    {   // the Before MIX screen: pitch correction and where the vocals sit
+        neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
+        cdd::StageBar::BeforeMixPanel panel (3);
+        juce::AlertWindow w ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);
+        w.addCustomComponent (&panel);
+        w.addButton ("START MIX", 1);
+        w.addButton ("CANCEL", 0);
+        w.setVisible (true);
+        snapshot (w, shots.getChildFile ("before_mix.png"));
+        check (panel.vocals() == 3 && ! panel.pitch() && panel.vocalsBox.getText().contains ("+3.0 dB"),
+               "Before MIX: vocals as last set (Forward, +3.0 dB on the list), pitch correction off unless turned on");
+        panel.pitchOn.setToggleState (true, juce::sendNotification);   // as a click does (radio group: OFF goes off)
+        check (panel.pitch(), "Before MIX: ON turns pitch correction on");
+        w.removeChildComponent (&panel);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
     if (only.isEmpty() || only == "sectionlevels")
     {   // a section's level move: up inside the section, exactly back to where it was after it (master effects with latency too)
         auto enginePtr = cdd::makeEngine ("DawTestsSectionLevels");
@@ -3258,6 +3343,12 @@ int main (int argc, char** argv)
         auto st = am.runNow ("mix");
         check (st["stage"] == "mastered" && juce::File (st["master_file"].toString()).existsAsFile() && (bool) st["lazy_mode"],
                "Lazy Mode: one START runs MIX and then MASTER, no stop in between (" + st["stage"].toString() + ")");
+        {
+            bool mixSaved = false;
+            if (auto* ex = st["exported"].getArray())
+                for (auto& e : *ex) mixSaved = mixSaved || (e.toString().endsWith (" - Mix.wav") && juce::File (e.toString()).existsAsFile());
+            check (mixSaved, "Lazy Mode: a copy of the mix (before mastering) is saved too (" + juce::JSON::toString (st["exported"], true) + ")");
+        }
         bool saidLazy = false; for (auto& l : am.report()) saidLazy = saidLazy || l.contains ("Lazy Mode");
         check (saidLazy && s.edit().state.getProperty ("cdReviewRequest").toString() == "after_master", "the report says so, and Claude is asked to review the master");
         // each vocal as it goes into the mix (its chain and fader), while it sings
@@ -3610,6 +3701,7 @@ int main (int argc, char** argv)
     {   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
         auto enginePtr = cdd::makeEngine ("DawTestsScroll");
         auto& engine = *enginePtr;
+        pump (1500);   // let the audio devices finish starting first (on a slow Mac runner their rebuild landed mid-check, run 85)
         cdd::Session s (engine);
         auto sd = dir.getChildFile ("scrollkeep"); sd.createDirectory();
         juce::Array<juce::File> stems;
@@ -3913,7 +4005,7 @@ int main (int argc, char** argv)
         };
         const double fx = peakOf ("SFX Riser");
         std::printf ("    riser at its loudest %.1f\n", fx);
-        check (v - fx > 2.0, "an FX riser, even at its loudest, stays under the lead vocal (" + juce::String (v - fx, 1) + " dB)");
+        check (v - fx > 7.0, "an FX riser, even at its loudest, stays well under the lead vocal (" + juce::String (v - fx, 1) + " dB)");
     }
 
     if (only.isEmpty() || only == "cleanup")

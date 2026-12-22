@@ -507,7 +507,7 @@ public:
     {
         static const std::map<juce::String, juce::uint32> col {
             { "Drums", 0xffe3262b }, { "Bass", 0xff8b5cf6 }, { "Rhythm Guitars", 0xff2f86e8 }, { "Lead Guitars", 0xff5cc8ff },
-            { "Keys and Synths", 0xff1fb34a }, { "Lead Vocals", 0xfff2c21b }, { "Backing Vocals", 0xffd98a1a }, { "FX", 0xfff2961e }, { "Other", 0xff8e8e95 } };
+            { "Keys and Synths", 0xff1fb34a }, { "Lead Vocals", 0xfff2c21b }, { "Backing Vocals", 0xffd98a1a }, { "FX", fxColour }, { "Other", 0xff8e8e95 } };
         auto it = col.find (family);
         return juce::Colour (it != col.end() ? it->second : 0xff8e8e95);
     }
@@ -932,6 +932,8 @@ public:
     static juce::Array<Session*>& live() { static juce::Array<Session*> l; return l; }
     /** Each kind of track has its colour: drums red, guitars blue, bass purple, vocals yellow, keys and synths green,
         FX orange (others grey). Neighbours of one kind get slightly different shades so they can be told apart. */
+    /** FX: a clear orange (it had been 0xfff2961e, too close to the backing vocals' darker yellow). */
+    static constexpr juce::uint32 fxColour = 0xffff5e14, oldFxColour = 0xfff2961e;
     static juce::Colour roleColour (const juce::String& r, int index)
     {
         juce::Colour base (0xff8e8e95);
@@ -940,7 +942,7 @@ public:
         else if (r == "Bass")                                                   base = juce::Colour (0xff8b5cf6);
         else if (r.contains ("Vocal"))                                          base = juce::Colour (0xfff2c21b);
         else if (juce::StringArray { "Keys", "Piano", "Synth", "Strings" }.contains (r)) base = juce::Colour (0xff1fb34a);
-        else if (r == "FX")                                                     base = juce::Colour (0xfff2961e);
+        else if (r == "FX")                                                     base = juce::Colour (fxColour);
         const int k = juce::jmax (0, index) % 3;
         return k == 1 ? base.brighter (0.25f) : k == 2 ? base.darker (0.25f) : base;
     }
@@ -1597,6 +1599,17 @@ private:
     void afterLoad()
     {
         editPtr->playInStopEnabled = true;
+        // FX tracks from before the new orange get it (only those still in the old FX colours)
+        {
+            const juce::Colour was (oldFxColour);
+            for (auto* t : tracks())
+                if (role (*t) == "FX")
+                {
+                    const auto c = t->getColour();
+                    if (c == was || c == was.brighter (0.25f) || c == was.darker (0.25f))
+                        t->state.setProperty (te::IDs::colour, roleColour ("FX", t->getIndexInEditTrackList()).toString(), nullptr);   // no undo step
+                }
+        }
         editPtr->getTransport().ensureContextAllocated();
         if (onEditChanged) onEditChanged();
     }

@@ -123,34 +123,79 @@ public:
         if (what == "mix") { askPitchThenMix(); return; }
         go (what);
     }
+    /** The Before MIX screen's two choices: pitch correction (off / on) and where the vocals sit. Short on words:
+        one line under each choice, the vocal one following the pick. */
+    struct BeforeMixPanel : public juce::Component
+    {
+        explicit BeforeMixPanel (int vocals)
+        {
+            for (auto* b : { &pitchOff, &pitchOn })
+            {
+                b->setClickingTogglesState (true);
+                b->setRadioGroupId (7101);
+                addAndMakeVisible (*b);
+            }
+            pitchOff.setToggleState (true, juce::dontSendNotification);
+            int id = 1;
+            for (auto& v : AutoMix::vocalPlacements())
+                vocalsBox.addItem (juce::String (v.name) + "    " + (v.db > 0 ? "+" : v.db < 0 ? "-" : "") + juce::String (std::abs (v.db), 1) + " dB", id++);
+            vocalsBox.setSelectedItemIndex (vocals, juce::dontSendNotification);
+            vocalsBox.onChange = [this] { repaint(); };
+            addAndMakeVisible (vocalsBox);
+            setSize (440, 176);
+        }
+        juce::TextButton pitchOff { "OFF" }, pitchOn { "ON" };
+        juce::ComboBox vocalsBox;
+        bool pitch() const { return pitchOn.getToggleState(); }
+        int vocals() const { return juce::jmax (0, vocalsBox.getSelectedItemIndex()); }
+
+        static constexpr int pad = 4, titleH = 18, rowH = 28, hintH = 18, gap = 26;
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (pad, 0);
+            r.removeFromTop (titleH);
+            auto row = r.removeFromTop (rowH);
+            pitchOff.setBounds (row.removeFromLeft (80));
+            row.removeFromLeft (6);
+            pitchOn.setBounds (row.removeFromLeft (80));
+            r.removeFromTop (hintH + gap + titleH);
+            vocalsBox.setBounds (r.removeFromTop (rowH).withWidth (220));
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().reduced (pad, 0);
+            auto title = [&] (const juce::String& t)
+            { g.setFont (neo::caps (10.5f)); g.setColour (neo::amber); g.drawText (t, r.removeFromTop (titleH), juce::Justification::topLeft); };
+            auto hint = [&] (const juce::String& t)
+            { g.setFont (neo::font (11.5f)); g.setColour (neo::textDim); g.drawText (t, r.removeFromTop (hintH).withTrimmedTop (4), juce::Justification::topLeft, true); };
+            title ("PITCH CORRECTION");
+            r.removeFromTop (rowH);
+            hint ("Fixes notes that are clearly off. Listen for a warbly or robotic voice.");
+            r.removeFromTop (gap - 4);
+            g.setColour (neo::edge); g.drawHorizontalLine (r.getY() - gap / 2 + 2, (float) r.getX(), (float) r.getRight());
+            title ("WHERE THE VOCALS SIT");
+            r.removeFromTop (rowH);
+            const auto& v = AutoMix::vocalPlacements()[(size_t) vocals()];
+            hint (juce::String (v.sound).substring (0, 1).toUpperCase() + juce::String (v.sound).substring (1) + ".");
+            g.setFont (neo::font (11.0f)); g.setColour (neo::textFaint);
+            g.drawText ("Change it any time: Mix > Vocal Placement.", r.removeFromTop (hintH), juce::Justification::topLeft, true);
+        }
+    };
+
     /** Before MIX: pitch correction or not, and where the vocals sit. Without a yes, MIX adds no Pitch anywhere. */
     void askPitchThenMix()
     {
-        auto* w = new juce::AlertWindow ("Before MIX", {}, juce::MessageBoxIconType::QuestionIcon);
-        w->addTextBlock ("PITCH CORRECTION\n"
-                         "MIX can add pitch correction to vocals with notes clearly off.\n"
-                         "If you use it, listen to the result closely for artifacts (a warbly, robotic or jumpy voice). If you hear any, "
-                         "you may want to tune the vocals in a more advanced tool before mixing them in Crucible. "
-                         "Without it, MIX leaves the vocals' pitch as they are.");
-        juce::String places;
-        for (auto& v : AutoMix::vocalPlacements())
-            places << "\n" << v.name << " (" << (v.db > 0 ? "+" : "") << juce::String (v.db, 1) << " dB): " << v.sound;
-        w->addTextBlock ("WHERE THE VOCALS SIT\n"
-                         "How far the lead vocal sits over the band (its doubles and the backing vocals move with it):" + places
-                         + "\nYou can change it later in REFINE from Mix › Vocal Placement.");
-        juce::StringArray names;
-        for (auto& v : AutoMix::vocalPlacements()) names.add (v.name);
-        w->addComboBox ("vocals", names, "Vocals");
-        if (auto* cb = w->getComboBoxComponent ("vocals")) cb->setSelectedItemIndex (autoMix.vocalPlacement(), juce::dontSendNotification);
-        w->addButton ("USE PITCH CORRECTION", 1);
-        w->addButton ("NO PITCH CORRECTION", 2);
+        auto* w = new juce::AlertWindow ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);
+        auto panel = std::make_shared<BeforeMixPanel> (autoMix.vocalPlacement());
+        w->addCustomComponent (panel.get());
+        w->addButton ("START MIX", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
         juce::Component::SafePointer<StageBar> safe (this);
-        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, panel] (int r)
         {
             if (safe == nullptr || r == 0) return;   // CANCEL: nothing starts
-            if (auto* cb = w->getComboBoxComponent ("vocals")) safe->autoMix.setVocalPlacement (cb->getSelectedItemIndex());
-            safe->autoMix.withPitch = r == 1;
+            safe->autoMix.setVocalPlacement (panel->vocals());
+            safe->autoMix.withPitch = panel->pitch();
             safe->go ("mix");
         }), true);
     }
