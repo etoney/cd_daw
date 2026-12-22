@@ -17,6 +17,8 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - The compressor's colour (Opto, FET, VCA, Vari-Mu) no longer adds harshness on bright tracks driven hard.
 - MIX finds a narrow hump inside a band (a pile-up around 500 to 800 Hz, say) and cuts it on the tracks that carry it, eases the cuts that were fighting a boost, and no longer gives up on a band while there's still a way to reach it.
 - Less memory used while measuring a song.
+
+## 0.1.0 build 91 - 2026-12-21
 - Fixed a crash when the mastering page opened (in Lazy Mode, for one) after another project or a mix version had been opened in the same sitting.
 - A cleaner Before MIX screen: pitch correction OFF or ON, and where the vocals sit with each setting's dB in the list.
 - FX tracks are a clear orange, so they no longer look like the backing vocals.
