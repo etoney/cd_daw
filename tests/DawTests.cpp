@@ -3608,6 +3608,35 @@ int main (int argc, char** argv)
         check (st2["stage"] == "mastered" && juce::File (st2["master_file"].toString()).existsAsFile() && refinedSaid,
                "Lazy Mode: START REFINE after your turn runs REFINE and then MASTER, no stop (" + st2["stage"].toString() + ")");
         check (std::abs (cdd::Session::volumeDb (bvTrack) - mine) < 0.05, "and your fader move is kept (" + juce::String (cdd::Session::volumeDb (bvTrack) - mine, 2) + " dB)");
+        // START REFINE again with nothing changed: REFINE is skipped, the mix stays exactly as it is, straight to MASTER
+        {
+            auto mixNow = [&]
+            {
+                juce::String m;
+                auto ss = ai.run ("session", {});
+                for (auto& t : *ss["tracks"].getArray())
+                    m << t["volume_db"].toString() << " " << t["pan"].toString() << " " << juce::JSON::toString (t["chain"], true) << "\n";
+                return m;
+            };
+            const auto before = mixNow();
+            check (! am.mixTouched(), "Lazy Mode: after REFINE and MASTER, nothing counts as changed");
+            auto st3 = am.runNow ("refine");
+            bool skipped = false, copy = false;
+            for (auto& l : am.report()) { skipped = skipped || l.contains ("REFINE was skipped"); copy = copy || l.contains ("A copy of the mix"); }
+            check (st3["stage"] == "mastered" && skipped && copy && juce::File (st3["master_file"].toString()).existsAsFile() && mixNow() == before,
+                   "Lazy Mode: START REFINE with no changes skips REFINE, leaves the mix as it was and masters");
+            // what counts as a change, and what doesn't
+            auto touched = [&] (std::function<void()> on, std::function<void()> off)
+            { on(); const bool t = am.mixTouched(); off(); return t && ! am.mixTouched(); };
+            const auto pan0 = cdd::Session::pan (bvTrack);
+            check (touched ([&] { cdd::Session::setPan (bvTrack, pan0 + 0.2); }, [&] { cdd::Session::setPan (bvTrack, pan0); }), "a pan move counts, and moved back it doesn't");
+            check (touched ([&] { am.setVocalPlacement (3); }, [&] { am.setVocalPlacement (2); }), "another vocal placement counts");
+            check (touched ([&] { cdd::Session::setVolumeDb (bvTrack, mine + 1.0); }, [&] { cdd::Session::setVolumeDb (bvTrack, mine); }), "a second move of a fader you'd already moved counts");
+            const auto name0 = bvTrack.getName();
+            bvTrack.setName ("Renamed"); cdd::Session::setSolo (bvTrack, true);
+            check (! am.mixTouched(), "a new name or a solo doesn't");
+            bvTrack.setName (name0); cdd::Session::setSolo (bvTrack, false);
+        }
         // where the vocals sit: Balanced (+1 dB) unless set; after a mix a new placement moves every vocal now, one undo step
         check (am.vocalPlacement() == 2 && std::abs (am.vocalShift()) < 1e-9 && std::abs (cdd::AutoMix::balanceTarget ("Lead Vocal") - 1.0) < 1e-9,
                "vocals: Balanced by default, the lead vocal +1 dB over the band");

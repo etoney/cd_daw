@@ -7,6 +7,8 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## 1.0.2 (not released)
+- If you change nothing after the mix, Lazy Mode's START REFINE skips REFINE, leaves the mix exactly as it is and goes straight to MASTER. With Lazy Mode off, Crucible tells you there's nothing to refine and asks what you want.
+- Changes you make after a mix and master without a REFINE are still kept by the next REFINE.
 - Pitch correction is on by default before a MIX, and its ON button lights up red with an orange outline so you can see which is picked.
 - Pop-ups use Crucible's own look (they were plain grey).
 - Crucible checks for a new version every time it starts, not once a day.

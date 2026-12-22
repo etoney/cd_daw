@@ -73,7 +73,7 @@ public:
         lazyBtn.setClickingTogglesState (true);
         lazyBtn.getProperties().set ("redOn", true);
         lazyBtn.setTooltip ("Lazy Mode: START MIX carries straight on through MASTER, with no stop for your changes. After your turn, "
-                            "START REFINE carries on through MASTER too, keeping your changes. "
+                            "START REFINE carries on through MASTER too, keeping your changes (with no changes it skips REFINE and goes straight to MASTER). "
                             "Claude reviews the master when it's done, and the master's folder opens.");
         lazyBtn.onClick = [this] { autoMix.setLazyMode (lazyBtn.getToggleState()); refresh(); };
         startBtn.onClick = [this] { startPage(); };
@@ -112,6 +112,16 @@ public:
         return "With a new reference, the next MIX starts over from the stems: every effect, level and pan comes off, "
                "your own changes too.\n\nYour current mix is saved first. You can go back to it in Mix > Mix Versions.";
     }
+    static juce::String nothingToRefineWords()
+    {
+        return "You haven't changed anything since the mix. Refining again could change how it sounds.";
+    }
+    /** 1: the mastering page (START MASTER is there); 2: REFINE runs all the same; 0: nothing. */
+    void answerNothingToRefine (int r)
+    {
+        if (r == 1) setPage ("master");
+        else if (r == 2) go ("refine");
+    }
     juce::String toldFor;   // the reference the user has already said yes to starting over for
     /** START on the page you're on (MIX, REFINE, or MASTER; YOUR TURN starts REFINE). */
     void startPage()
@@ -136,6 +146,14 @@ public:
             return;
         }
         if (what == "mix") { askPitchThenMix(); return; }
+        if (what == "refine" && ! autoMix.lazyMode() && autoMix.stage() != "stems" && ! autoMix.mixTouched())
+        {   // nothing for REFINE to fit around (Lazy Mode skips it by itself)
+            juce::Component::SafePointer<StageBar> safe (this);
+            juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Nothing to refine", nothingToRefineWords(),
+                "GO TO MASTER", "REFINE ANYWAY", "CANCEL", nullptr,
+                juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr) safe->answerNothingToRefine (r); }));
+            return;
+        }
         go (what);
     }
     /** The Before MIX screen's two choices: pitch correction (off / on) and where the vocals sit. Short on words:
