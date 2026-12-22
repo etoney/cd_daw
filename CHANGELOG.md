@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.2 build 102 - 2026-12-22
 - The mastering page shows CHANGES too: Claude's review and suggestions, above the targets.
 - Claude's review has a SEND TO CASTLE DANGER button, with room for your own comment. It shows you everything that goes before anything is sent: Claude's words, the measurements, and the track types with their effect settings. No audio, no song, track or file names.
 - If you change nothing after the mix, Lazy Mode's START REFINE skips REFINE, leaves the mix exactly as it is and goes straight to MASTER. With Lazy Mode off, Crucible tells you there's nothing to refine and asks what you want.
