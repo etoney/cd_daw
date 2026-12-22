@@ -6,6 +6,9 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- Changing the reference after a mix starts the mix over from the stems, so you get the same result as a fresh mix toward the new song. A message says so when you change it, and CANCEL puts the old reference back. What you changed by hand stays, and the mix you had is kept under Versions.
+
 ## 1.0.0 build 95 - 2026-12-22
 - Version 1.0.
 - MIX, REFINE and MASTER are faster: each listen to a track now costs about half what it did, and less of the work is repeated from pass to pass.

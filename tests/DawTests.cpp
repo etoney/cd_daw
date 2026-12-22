@@ -2610,9 +2610,8 @@ int main (int argc, char** argv)
                "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
                + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
         // judged where the test tones have sound (their presence and air are near silent, so those bands' gaps swing wildly)
-        // (2 dB of leeway: with these four test tones the tone pass's path matters; since hump cuts leave lead vocals
-        // alone MIX AGAIN lands 1.7 dB from the fresh mix, where it had landed 1.1 to 1.2)
-        check (afterMixMean < freshMean + 2.0, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
+        // (a new reference starts the mix over from the stems, so it's the same mix)
+        check (std::abs (afterMixMean - freshMean) < 0.5, "refcheck: MIX AGAIN after the swap ends about where a mix toward the new one from the start does ("
                + juce::String (afterMixMean, 1) + " vs " + juce::String (freshMean, 1) + " dB average gap, sub to upper mids)");
     }
 
@@ -3172,6 +3171,87 @@ int main (int argc, char** argv)
                 for (auto& e : *t["chain"].getArray())
                     if (e["type"].toString() == "eq") mid4 = juce::jmin (mid4, (double) e["settings"].getProperty ("mid4_db", 0.0));
         check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
+    }
+    if (part ("startover"))
+    {   // another reference after a mix: the next MIX starts over from the stems; what was changed by hand stays, and
+        // CANCEL on the pop-up puts the old reference back
+        auto td = dir.getChildFile ("startover"); td.createDirectory();
+        const double sr = 44100.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const juce::String& name, std::function<double (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (8.0 * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) gen (i / sr));
+            auto f = td.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.8 * std::exp (-x / 0.1) * std::sin (twoPi * 55 * x); };
+        auto gtr = [&] (double t) { double v = 0; for (int h = 1; h < 30; ++h) v += std::sin (twoPi * 110 * h * t + h) / h; return 0.12 * v; };
+        auto vox = [&] (double t) { double v = 0; for (int h = 1; h < 12; ++h) v += std::sin (twoPi * 330 * h * t + h) / h; return 0.12 * v; };
+        const juce::Array<juce::File> stems { write ("Kick.wav", kick), write ("Rhythm Gtr.wav", gtr), write ("Lead Vox.wav", vox) };
+        auto dark = write ("Dark Song.wav", [&] (double t) { return 0.7 * (kick (t) + 0.3 * std::sin (twoPi * 110 * t) + 0.2 * std::sin (twoPi * 330 * t)); });
+        auto bright = write ("Bright Song.wav", [&] (double t) { return 0.5 * (0.5 * kick (t) + 1.4 * gtr (t) + 1.2 * vox (t)); });
+        auto pick = [] (cdd::DawControl& c, const juce::File& f)
+        { c.run ("references", cdd::obj ({ { "action", "add" }, { "path", f.getFullPathName() } })); };
+        auto trackOf = [] (cdd::DawControl& c, const char* name)
+        { auto ss = c.run ("session", {}); for (auto& t : *ss["tracks"].getArray()) if (t["name"].toString() == name) return t; return juce::var(); };
+        auto kinds = [] (const juce::var& t) { juce::StringArray k; for (auto& e : *t["chain"].getArray()) k.add (e["type"].toString()); return k; };
+
+        auto e1 = cdd::makeEngine ("DawTestsStartOver");
+        cdd::Session s (*e1); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        s.addStems (stems);
+        ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Kick")["id"] }, { "type", "chorus" } }));   // there before the first MIX
+        pick (ai, dark);
+        check (! am.startsOver(), "startover: nothing to start over before the first mix");
+        am.runNow ("mix");
+        const auto darkRef = s.activeReference();
+        check (! am.startsOver(), "startover: the same reference: MIX doesn't start over by itself");
+        // by hand: the guitar's pan, a phaser-free effect on the vocal; and the vocals moved by the menu
+        ai.run ("set-track", cdd::obj ({ { "track", trackOf (ai, "Rhythm Gtr")["id"] }, { "pan", 0.4 } }));
+        ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Lead Vox")["id"] }, { "type", "chorus" } }));
+        am.changeVocalPlacement (3);
+        const int versionsBefore = s.versions().size();
+        pick (ai, bright);
+        check (am.startsOver() && (bool) am.status()["mix_starts_over"], "startover: another reference after a mix: the next MIX starts over");
+        {
+            cdd::DawView v (*e1, s);
+            v.setSize (1400, 820);
+            v.answerReferenceChange (false, darkRef);
+            check (s.activeReference() == darkRef && ! am.startsOver(), "startover: CANCEL puts the old reference back, and nothing starts over");
+            const auto now = s.activeReference();
+            s.removeReference (now);
+            v.answerReferenceChange (false, now);
+            check (s.activeReference() == now && s.references().contains (now), "startover: CANCEL after taking a reference off the list puts it back on");
+            pick (ai, bright);
+            v.answerReferenceChange (true, darkRef);
+            check (s.activeReference() != darkRef && v.pageShown() == "mix", "startover: CHANGE IT keeps the new one and goes to the MIX page");
+            pump (300);
+        }
+        am.runNow ("mix");
+        for (auto& line : am.report()) std::printf ("    | %s\n", line.toRawUTF8());
+        check (am.lastError().isEmpty() && ! am.startsOver(), "startover: the new mix ran, and is now the new reference's " + am.lastError());
+        auto g = trackOf (ai, "Rhythm Gtr"), l = trackOf (ai, "Lead Vox"), k = trackOf (ai, "Kick");
+        check (std::abs ((double) g["pan"] - 0.4) < 0.01, "startover: a pan set by hand stays (" + g["pan"].toString() + ")");
+        check (kinds (l).contains ("chorus"), "startover: an effect added by hand stays");
+        check (kinds (k).contains ("chorus"), "startover: an effect that was there before the first MIX stays");
+        check (s.versions().size() == versionsBefore + 1 && s.versions().joinIntoString (",").contains ("Mixed toward Dark Song"),
+               "startover: the old mix is kept as a version (" + s.versions().joinIntoString (", ") + ")");
+        // the same as these stems mixed toward it from the start, with the same things changed by hand left out of it
+        auto e2 = cdd::makeEngine ("DawTestsStartOverFresh");
+        cdd::Session s2 (*e2); cdd::DawControl ai2 (s2); cdd::AutoMix am2 (s2, ai2);
+        ai2.onStage = [&am2] (const juce::String& c, const juce::var& a) { return am2.command (c, a); };
+        s2.addStems (stems);
+        pick (ai2, bright);
+        am2.setVocalPlacement (3);
+        am2.runNow ("mix");
+        auto kinds2 = kinds (trackOf (ai2, "Rhythm Gtr"));
+        check (kinds (g) == kinds2, "startover: the guitar's chain is the one a fresh mix gives it (" + kinds (g).joinIntoString (" ") + " / " + kinds2.joinIntoString (" ") + ")");
+        const double vf = (double) l["volume_db"], vf2 = (double) trackOf (ai2, "Lead Vox")["volume_db"];
+        check (std::abs ((vf - (double) g["volume_db"]) - (vf2 - (double) trackOf (ai2, "Rhythm Gtr")["volume_db"])) < 2.0,
+               "startover: the vocal sits as a fresh mix places it, not pinned by Vocal Placement's move (" + juce::String (vf, 1) + " / " + juce::String (vf2, 1) + " dB)");
     }
     if (part ("swapedit"))
     {   // the build 84 crash: the mastering page's effect cards kept the old Edit's master effects alive after another

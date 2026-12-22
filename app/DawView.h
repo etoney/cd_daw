@@ -1484,7 +1484,8 @@ public:
         {
             auto refs = session.references();
             const int i = choose.getSelectedItemIndex();
-            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); updateThumb(); if (onChanged) onChanged(); }
+            const auto was = session.activeReference();
+            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); updateThumb(); if (onChanged) onChanged (was); }
         };
         add.setTooltip ("Add reference songs (they're never part of the mix)");
         remove.setTooltip ("Remove this reference from the session");
@@ -1495,11 +1496,12 @@ public:
             if (f == juce::File()) return;
             session.removeReference (f);
             refresh();
-            if (onChanged) onChanged();
+            if (onChanged) onChanged (f);
         };
         startTimerHz (4);
     }
-    std::function<void()> onAdd, onChanged, onSuggest;
+    std::function<void()> onAdd, onSuggest;
+    std::function<void (juce::File)> onChanged;   // with the reference it was before
     bool listening = false;
 
     void refresh()
@@ -1802,7 +1804,7 @@ public:
         session.onChangesChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DawView> (this)] { if (safe) safe->side.refreshChanges(); }); };
         refLane.onAdd = [this] { browseReferences(); };
         refLane.onSuggest = [this] { askForSuggestions(); };
-        refLane.onChanged = [this] { refPlayer.setReference (session.activeReference()); checkReferenceFit(); };
+        refLane.onChanged = [this] (juce::File was) { referenceChanged (was); };
         for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
         beforeBtn.setColour (juce::TextButton::buttonDown, neo::amber.withAlpha (0.55f));
@@ -2075,10 +2077,10 @@ public:
         auto files = audioFilesIn (paths);
         if (std::exchange (dropOnRef, false) || refLane.getBounds().contains (x, y))
         {   // onto the REFERENCE lane: reference songs (any format, MP3 too); the last one dropped is the one heard
+            const auto was = session.activeReference();
             for (auto& f : files) session.addReference (f);
             refLane.refresh();
-            refPlayer.setReference (session.activeReference());
-            checkReferenceFit();
+            referenceChanged (was);
             repaint();
             return;
         }
@@ -2733,6 +2735,39 @@ private:
             apiRound = 0;
         }, 8000);
     }
+    /** Another reference was picked, added or taken away. On a song that's mixed, that means the next MIX starts over:
+        say so, and on CANCEL put the old one back. */
+    void referenceChanged (const juce::File& was)
+    {
+        refPlayer.setReference (session.activeReference());
+        if (session.activeReference() == was || ! autoMix.startsOver()) { checkReferenceFit(); return; }
+        juce::Component::SafePointer<DawView> safe (this);
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Change the reference?", StageBar::startOverWords(),
+            "CHANGE IT", "CANCEL", nullptr, juce::ModalCallbackFunction::create ([safe, was] (int r)
+            {
+                if (safe != nullptr) safe->answerReferenceChange (r == 1, was);
+            }));
+    }
+public:
+    juce::String pageShown() const { return stageBar.getPage(); }
+    void answerReferenceChange (bool yes, const juce::File& was)
+    {
+        if (yes)
+        {
+            stageBar.toldFor = session.referenceKey();
+            stageBar.setPage ("mix");
+        }
+        else
+        {
+            if (was == juce::File()) session.removeReference (session.activeReference());   // there wasn't one: none again
+            else if (session.references().contains (was)) session.setActiveReference (was);
+            else session.addReference (was);   // it was taken off the list: back on
+            refLane.refresh();
+            refPlayer.setReference (session.activeReference());
+        }
+        checkReferenceFit();
+    }
+private:
     /** A reference that's added or picked: how well it fits the song (the stems as they come against it), measured off
         the message thread; a poor fit shows in CHANGES before MIX works toward it. */
     void checkReferenceFit()
@@ -3430,9 +3465,10 @@ private:
                                 | juce::FileBrowserComponent::canSelectMultipleItems,
                               [this] (const juce::FileChooser& fc)
         {
+            const auto was = session.activeReference();
             for (auto& f : fc.getResults()) session.addReference (f);
             refLane.refresh();
-            if (! fc.getResults().isEmpty()) checkReferenceFit();
+            if (! fc.getResults().isEmpty()) referenceChanged (was);
         });
     }
     void showVersions()

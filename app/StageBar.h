@@ -107,10 +107,25 @@ public:
     const juce::String& getPage() const { return page; }
     /** The page a session opens on: MIX before it's mixed, YOUR TURN after. */
     void pageForStage() { setPage (autoMix.stage() == "stems" ? "mix" : "turn"); }
+    static juce::String startOverWords()
+    {
+        return "This song was mixed toward another reference. The next MIX starts over from the stems, toward the new one. "
+               "What you changed by hand stays, and the mix you have now is kept under Versions.";
+    }
+    juce::String toldFor;   // the reference the user has already said yes to starting over for
     /** START on the page you're on (MIX, REFINE, or MASTER; YOUR TURN starts REFINE). */
     void startPage()
     {
         const auto what = page == "turn" ? juce::String ("refine") : page;
+        if (what == "mix" && autoMix.startsOver())
+        {   // another reference: it starts over, and what was changed by hand stays (said already when it was picked here)
+            if (toldFor == session.referenceKey()) { askPitchThenMix(); return; }
+            juce::Component::SafePointer<StageBar> safe (this);
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "New reference: start over?", startOverWords(),
+                "START OVER", "CANCEL", nullptr,
+                juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr && r == 1) safe->askPitchThenMix(); }));
+            return;
+        }
         if (what == "mix" && autoMix.stage() != "stems")
         {   // the mix starts over: say so first
             juce::Component::SafePointer<StageBar> safe (this);
