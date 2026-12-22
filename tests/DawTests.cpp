@@ -3949,6 +3949,9 @@ int main (int argc, char** argv)
         cdd::Session::addEffect (*t, "eq");
         pump (400);
         check (vp.getViewPositionY() == y0, "adding an effect to a track keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
+        // the window laid out again by itself (its size changed): still there
+        v.setSize (1390, 700); pump (100); v.setSize (1400, 700); pump (100);
+        check (vp.getViewPositionY() == y0, "resizing the window keeps the list where it was (" + juce::String (y0) + " -> " + juce::String (vp.getViewPositionY()) + ")");
         // a click on the label of an effect on part of a track opens that effect in the chain
         {
             auto* other = s.tracks()[11];

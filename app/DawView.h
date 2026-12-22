@@ -2404,7 +2404,11 @@ private:
     }
     void layoutArea()
     {
-        area.setBounds (0, 0, viewport.getMaximumVisibleWidth(), juce::jmax (viewport.getMaximumVisibleHeight(), area.contentHeight()));
+        // its size only, never its place: putting it at (0, 0) scrolled the list to the top each time the window was laid
+        // out again (adding an effect did, on Windows and the Mac)
+        const auto keep = viewport.getViewPosition();
+        area.setSize (viewport.getMaximumVisibleWidth(), juce::jmax (viewport.getMaximumVisibleHeight(), area.contentHeight()));
+        viewport.setViewPosition (keep);   // (clamped to what's there now)
         setStart (view.start);
     }
     void repaintAll() { repaint(); area.getLanes().repaint(); ruler.repaint(); }
