@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.0 build 95 - 2026-12-22
 - Version 1.0.
 - MIX, REFINE and MASTER are faster: each listen to a track now costs about half what it did, and less of the work is repeated from pass to pass.
 - Exporting masters is faster: the tries for each target work on the mix rendered once, not every stem again.
