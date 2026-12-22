@@ -12,6 +12,7 @@
 #include "StageBar.h"
 #include "MasteringPage.h"
 #include "HeaderParts.h"
+#include "SendReview.h"
 #include "CrucibleAssets.h"
 
 namespace cdd
@@ -1788,6 +1789,7 @@ public:
         };
         previewPlayer.onChange = [this] { side.getChanges().previewChanged(); };
         side.getChanges().currentVocals = [this] { return juce::String (AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name); };
+        side.getChanges().onSendReview = [this] { askToSendReview(); };
         side.getChanges().onUseVocals = [this] (const juce::String& v)
         {
             const int i = AutoMix::vocalPlacementByName (v);
@@ -2738,6 +2740,53 @@ private:
                 showActivity ("Claude made " + madeWords + juce::String (stage == "after_mix" ? ": REFINE keeps them" : stage == "before_mix" ? ": ready for MIX" : ""), true);
             apiRound = 0;
         }, 8000);
+    }
+    /** SEND TO CASTLE DANGER: shows everything that goes, with room for a comment; nothing leaves before SEND. */
+    void askToSendReview()
+    {
+        const auto data = SendReview::dataFor (session, control, AutoMix::vocalPlacements()[(size_t) autoMix.vocalPlacement()].name);
+        if (data.isVoid()) return;
+        auto* w = new juce::AlertWindow ("Send Claude's review to Castle Danger?", "It goes privately to Castle Danger Music Company, to help make Crucible better.",
+                                         juce::MessageBoxIconType::NoIcon, this);
+        auto panel = std::make_shared<SendReview::Panel> (data);
+        w->addCustomComponent (panel.get());
+        w->addButton ("SEND", 1);
+        w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<DawView> safe (this);
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, panel, data] (int r)
+        {
+            if (safe != nullptr && r == 1) safe->sendReview (data, panel->comment.getText());
+        }), true);
+    }
+    bool sendingReview = false;
+    void sendReview (const juce::var& data, const juce::String& comment)
+    {
+        if (sendingReview) return;
+        sendingReview = true;
+        showActivity ("Sending Claude's review to Castle Danger...", true);
+        juce::Component::SafePointer<DawView> safe (this);
+        const auto json = SendReview::message (data, comment);
+        const auto when = session.edit().state.getChildWithName ("CDREVIEW")["when"].toString();
+        juce::Thread::launch ([safe, json, when]
+        {
+            juce::String err;
+            try { err = SendReview::send (json); } catch (const std::exception& e) { err = e.what(); }
+            juce::MessageManager::callAsync ([safe, err, when]
+            {
+                if (safe == nullptr) return;
+                safe->sendingReview = false;
+                if (err.isNotEmpty())
+                {
+                    safe->showActivity ("Claude's review wasn't sent", false);
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "It wasn't sent", err, "OK", safe.getComponent());
+                    return;
+                }
+                auto rv = safe->session.edit().state.getChildWithName ("CDREVIEW");
+                if (rv.isValid() && rv["when"].toString() == when) rv.setProperty ("sent", juce::Time::getCurrentTime().toISO8601 (true), nullptr);
+                safe->side.refreshChanges();
+                safe->showActivity ("Sent. Thank you!", true);
+            });
+        });
     }
     /** Another reference was picked, added or taken away. On a song that's mixed, that means the next MIX starts over:
         say so, and on CANCEL put the old one back. */

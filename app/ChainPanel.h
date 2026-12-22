@@ -1042,6 +1042,8 @@ public:
     /** Claude's recommended vocal placement on the suggestions card: what USE does, and the current one. */
     std::function<void (const juce::String&)> onUseVocals;
     std::function<juce::String()> currentVocals;
+    /** SEND TO CASTLE DANGER on Claude's review (the view shows what goes, and asks). */
+    std::function<void()> onSendReview;
     /** What's playing changed: the PLAY buttons follow. */
     void previewChanged() { if (songs != nullptr) songs->update(); }
 
@@ -1078,6 +1080,7 @@ public:
         if (rv.isValid() && rv.getNumChildren() + rv["summary"].toString().length() > 0)
         {
             review = std::make_unique<ReviewCard> (rv);
+            review->send.onClick = [this] { if (onSendReview) onSendReview(); };
             list.addAndMakeVisible (*review);
         }
         for (int i = session.changes.size(); --i >= 0;)
@@ -1109,8 +1112,18 @@ private:
     /** Claude's review of the mix: what it heard, as findings, at the top of the list. */
     struct ReviewCard : public juce::Component
     {
-        explicit ReviewCard (juce::ValueTree v) : review (v) {}
+        explicit ReviewCard (juce::ValueTree v) : review (v)
+        {
+            const bool sent = review["sent"].toString().isNotEmpty();
+            send.setButtonText (sent ? "SENT, THANK YOU" : "SEND TO CASTLE DANGER");
+            send.setEnabled (! sent);
+            send.setTooltip ("Send this review to Castle Danger Music Company, to help make Crucible better. You see everything that goes first.");
+            addAndMakeVisible (send);
+        }
         juce::ValueTree review;
+        juce::TextButton send;
+        static constexpr int sendH = 26;
+        void resized() override { send.setBounds (14, getHeight() - 12 - sendH, juce::jmin (210, getWidth() - 28), sendH); }
         static juce::String stageName (const juce::String& s)
         {
             return s == "before_mix" ? "BEFORE MIX" : s == "after_master" ? "AFTER MASTER" : "AFTER MIX";
@@ -1132,7 +1145,7 @@ private:
         int heightFor (int w) const
         {
             juce::TextLayout t; t.createLayout (text (w), (float) (w - 28));
-            return 34 + (int) std::ceil (t.getHeight()) + 12;
+            return 34 + (int) std::ceil (t.getHeight()) + 12 + 10 + sendH;
         }
         void paint (juce::Graphics& g) override
         {

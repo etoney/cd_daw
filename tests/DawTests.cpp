@@ -167,7 +167,7 @@ int main (int argc, char** argv)
         "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
         "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
         "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
-        "cutthroat", "afterlife", "dominatrix" };
+        "cutthroat", "afterlife", "dominatrix", "sendreview" };
     juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
@@ -3387,6 +3387,73 @@ int main (int argc, char** argv)
         snapshot (w, shots.getChildFile ("before_mix_off.png"));
         check (! panel.pitch(), "Before MIX: OFF turns pitch correction off");
         w.removeChildComponent (&panel);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
+    if (part ("sendreview"))
+    {   // SEND TO CASTLE DANGER: Claude's review with the mix's numbers, and no names in it
+        neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
+        {
+        auto enginePtr = cdd::makeEngine ("DawTestsSendReview");
+        cdd::Session s (*enginePtr);
+        auto fd = dir.getChildFile ("sendreview"); fd.createDirectory();
+        const double sr = 44100.0;
+        auto tone = [&] (const juce::String& name, double hz)
+        {
+            juce::AudioBuffer<float> b (2, (int) (3 * sr));
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (c, i, (float) (0.2 * std::sin (2 * juce::MathConstants<double>::pi * hz * i / sr)));
+            auto f = fd.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        s.addStems ({ tone ("Bass Zebulon take 9.wav", 80), tone ("Lead Vox Marigold.wav", 440) });
+        s.addReference (tone ("Nightjar Brigade - Copper Lanterns.wav", 220));
+        s.saveAs (fd.getChildFile ("Velvet Anvil.cdsession"));
+        cdd::DawView v (*enginePtr, s);
+        v.setSize (1400, 820);
+        cdd::DawControl ai (s);
+        juce::String bassName;
+        const auto ses = ai.run ("session", {});
+        for (auto& t : *ses["tracks"].getArray()) if (t["role"].toString() == "Bass") bassName = t["name"].toString();
+        ai.run ("add-effect", cdd::obj ({ { "track", bassName }, { "type", "eq" }, { "settings", cdd::obj ({ { "low_db", -2.5 } }) } }));
+        ai.run ("review", cdd::obj ({ { "stage", "after_mix" } }));
+        ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_mix" }, { "summary", "Velvet Anvil sits close to Copper Lanterns by Nightjar Brigade." },
+                                      { "findings", juce::Array<juce::var> { cdd::obj ({ { "kind", "issue" }, { "track", bassName }, { "text", "the " + bassName + " is 3 dB too loud" } }) } } }));
+        const auto data = cdd::SendReview::dataFor (s, ai, "Balanced");
+        const auto text = cdd::SendReview::asText (data);
+        const auto json = cdd::SendReview::message (data, "  Too much bass for me  ");
+        std::printf ("%s\n", text.toRawUTF8());
+        bool named = false;
+        for (auto* n : { "Zebulon", "Marigold", "Nightjar", "Copper", "Lanterns", "Velvet", "Anvil", "take 9", ".wav" }) named = named || json.containsIgnoreCase (n);
+        named = named || json.contains (fd.getFullPathName()) || json.containsIgnoreCase (juce::SystemStats::getLogonName() + "/");
+        check (! named, "send: no track, song, reference or file name goes");
+        check (text.contains ("Issue: Bass: the Bass is 3 dB too loud") && text.contains ("the song sits close to the reference"), "send: Claude's words, with types in place of names");
+        check (text.contains ("low db -2.5") && data["measured"]["against_reference"].isObject() && text.contains ("MEASURED"), "send: the effects' settings and the measurements go");
+        const auto back = juce::JSON::parse (json);
+        check (back["comment"] == "Too much bass for me" && back["text"] == text && back["product"] == "crucible" && json.getNumBytesAsUTF8() < 96 * 1024,
+               "send: the user's comment goes with it, and the message is what was on the screen");
+        // every number in the data can be read on the screen
+        int unseen = 0;
+        for (auto& t : *data["tracks"].getArray()) for (auto& e : *t["effects"].getArray())
+            for (auto& nv : e["settings"].getDynamicObject()->getProperties())
+                if (! text.contains (nv.name.toString().replace ("_", " ") + " " + cdd::SendReview::number (nv.value))) ++unseen;
+        check (unseen == 0, "send: every setting that goes is on the screen first");
+        cdd::SendReview::Panel panel (data);
+        juce::AlertWindow w ("Send Claude's review to Castle Danger?", "It goes privately to Castle Danger Music Company, to help make Crucible better.", juce::MessageBoxIconType::NoIcon);
+        w.addCustomComponent (&panel);
+        w.addButton ("SEND", 1); w.addButton ("CANCEL", 0);
+        w.setVisible (true);
+        snapshot (w, shots.getChildFile ("send_review.png"));
+        w.removeChildComponent (&panel);
+        v.getSide().show (true); v.getSide().refreshChanges();
+        snapshot (v, shots.getChildFile ("review_card.png"));
+        const auto err = cdd::SendReview::send (json, "http://127.0.0.1:9/nothing-here");
+        check (err.isNotEmpty(), "send: when it can't be sent, it says so (" + err + ")");
+        if (std::getenv ("CDD_SEND_LIVE") != nullptr)   // the real thing, once, to the site
+            check (cdd::SendReview::send (cdd::SendReview::message (data, "TEST from Crucible's own checks: please ignore")).isEmpty(), "send: the site takes it");
+        }
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
     if (part ("sectionlevels"))
