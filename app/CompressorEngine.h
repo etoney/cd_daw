@@ -86,7 +86,7 @@ public:
     {
         env[0] = env[1] = 0; power = 0; gr = grFast = grSlow = 0; memory = 0;
         for (auto& f : sc) f.reset();
-        for (int c = 0; c < 2; ++c) dcX[c] = dcY[c] = 0;
+        for (int c = 0; c < 2; ++c) dcX[c] = dcY[c] = lpA[c] = lpB[c] = 0;
         lastGr = 0;
     }
     /** The most it turned down in the last block (dB, <= 0). */
@@ -118,7 +118,7 @@ private:
     juce::dsp::IIR::Filter<float> sc[2];
     float scHzNow = -1;
     float env[2] {}, power = 0, gr = 0, grFast = 0, grSlow = 0, memory = 0, lastGr = 0;
-    float dcX[2] {}, dcY[2] {};
+    float dcX[2] {}, dcY[2] {}, lpA[2] {}, lpB[2] {};
 
     float coeff (float ms) const { return ms < 1.0e-3f ? 0.0f : (float) std::exp (-1.0 / (ms * 1.0e-3 * sr)); }
     /** JUCE's ballistics constant, so Digital with a hard knee is the old compressor exactly. */
@@ -169,6 +169,8 @@ private:
         static const float biasOf[] { 0.0f, 0.18f, 0.02f, 0.05f, 0.3f };
         const float colour = juce::jlimit (0.0f, 1.0f, s.colour) * (all ? 2.0f : 1.0f);
         const float bias = biasOf[m], tb = std::tanh (bias), slope0 = 1.0f - tb * tb;
+        const float lpG = 1.0f - (float) std::exp (-2.0 * juce::MathConstants<double>::pi * std::min (6000.0, sr * 0.14) / sr);
+        const float dcC = (float) std::exp (-2.0 * juce::MathConstants<double>::pi * 3.5 / sr);   // 3.5 Hz at any sample rate
         float most = 0;
         for (int i = 0; i < n; ++i)
         {
@@ -203,12 +205,17 @@ private:
                 float x = ch[c][i] * g;
                 if (drive > 1.0e-4f)
                 {
+                    // the colour is made from the sound below about 6 kHz and added to the whole: its harmonics stay
+                    // under the top of the range, so none fold back down as harshness (cymbals and "s" sounds driven
+                    // hard did, at the plain sample rate), and the top end passes as it is
+                    const float l1 = lpA[c] + lpG * (x - lpA[c]); lpA[c] = l1;
+                    const float v = lpB[c] + lpG * (l1 - lpB[c]); lpB[c] = v;
                     const float k = 1.0f + drive;
-                    float y = (std::tanh (k * x + bias) - tb) / (k * slope0);
-                    // the even harmonics leave a little DC: a very low high-pass takes it out
-                    const float out = y - dcX[c] + 0.9995f * dcY[c];
-                    dcX[c] = y; dcY[c] = out;
-                    x = out;
+                    const float added = (std::tanh (k * v + bias) - tb) / (k * slope0) - v;
+                    // the even harmonics leave a little DC: a very low high-pass takes it out (of what's added only)
+                    const float out = added - dcX[c] + dcC * dcY[c];
+                    dcX[c] = added; dcY[c] = out;
+                    x += out;
                 }
                 ch[c][i] = x;
             }

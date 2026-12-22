@@ -83,6 +83,43 @@ inline std::array<double, 5> design (Type t, double sr, double f, double q, doub
     return { b0, b1, b2, a1, a2 };
 }
 
+/** A second-order filter that keeps its numbers and its memory in 64-bit (a 20 Hz cut at 96 kHz stays where it's set)
+    and glides to new numbers over a few samples instead of stepping: for filters that move while the sound plays
+    (dynamic EQ, de-esser, ducker, resonance). Nothing is allocated when it changes. Up to two channels. */
+struct Biquad
+{
+    double c[5] { 1, 0, 0, 0, 0 }, to[5] { 1, 0, 0, 0, 0 }, step[5] {};
+    double s1[2] {}, s2[2] {};
+    int left = 0;
+    void reset() { s1[0] = s1[1] = s2[0] = s2[1] = 0; for (int k = 0; k < 5; ++k) c[k] = to[k]; left = 0; }
+    /** At once. */
+    void set (const std::array<double, 5>& n) { for (int k = 0; k < 5; ++k) c[k] = to[k] = n[(size_t) k]; left = 0; }
+    /** Over the next `samples` samples. */
+    void glideTo (const std::array<double, 5>& n, int samples)
+    {
+        if (samples <= 1) { set (n); return; }
+        for (int k = 0; k < 5; ++k) { to[k] = n[(size_t) k]; step[k] = (to[k] - c[k]) / samples; }
+        left = samples;
+    }
+    void process (float* const* ch, int chans, int n)
+    {
+        chans = std::min (chans, 2);
+        for (int i = 0; i < n; ++i)
+        {
+            if (left > 0) { if (--left == 0) for (int k = 0; k < 5; ++k) c[k] = to[k]; else for (int k = 0; k < 5; ++k) c[k] += step[k]; }
+            for (int h = 0; h < chans; ++h)
+            {
+                const double x = ch[h][i], y = c[0] * x + s1[h];
+                s1[h] = c[1] * x - c[3] * y + s2[h];
+                s2[h] = c[2] * x - c[4] * y;
+                ch[h][i] = (float) y;
+            }
+        }
+        for (int h = 0; h < 2; ++h) { if (std::abs (s1[h]) < 1.0e-30) s1[h] = 0; if (std::abs (s2[h]) < 1.0e-30) s2[h] = 0; }
+    }
+    void process (float* d, int n) { float* one[1] { d }; process (one, 1, n); }
+};
+
 inline juce::dsp::IIR::Coefficients<float>::Ptr coefficients (Type t, double sr, double f, double q, double gain)
 {
     const auto c = design (t, sr, f, q, gain);

@@ -25,6 +25,12 @@ struct Measure
     double lra = 0;               // loudness range (LU): how much the 3-second loudness moves
     double share[numBands] {};    // each band's share of the whole (dB)
     double level[numBands] {};    // each band's power (dB, comparable between measurements)
+    // third octaves, 31.5 Hz to 12.5 kHz (centres 1 kHz x 2^(i/3)): a narrow hump inside a band shows here even when
+    // the band's average is in line (Error 404: 500-800 Hz 3 dB over with the whole mids band only 1.5 over)
+    static constexpr int numThirds = 27, firstThird = -15;
+    static double thirdHz (int i) { return 1000.0 * std::pow (2.0, (firstThird + i) / 3.0); }
+    double thirdShare[numThirds] {};   // dB, each third's share of the whole
+    double thirdLevel[numThirds] {};   // dB, comparable between measurements
     double sideToMidDb = -100;
     double topLufs = -100;      // its loudest 400 ms
     double activeLufs = -100;   // how loud it is while it plays: the middle of its 400 ms blocks within 20 dB of its loudest
@@ -225,8 +231,272 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
         m.share[k] = 10.0 * std::log10 (bp / total + 1e-20);
         m.level[k] = 10.0 * std::log10 (bp + 1e-20);
     }
+    for (int i = 0; i < Measure::numThirds; ++i)
+    {
+        const double fc = Measure::thirdHz (i), lo = fc * std::pow (2.0, -1.0 / 6.0), hi = juce::jmin (fc * std::pow (2.0, 1.0 / 6.0), sr / 2);
+        const double bp = hi > lo ? bandPower (all, sr, lo, hi) : 0.0;
+        m.thirdShare[i] = 10.0 * std::log10 (bp / total + 1e-20);
+        m.thirdLevel[i] = 10.0 * std::log10 (bp + 1e-20);
+    }
     m.ok = true;
     return m;
+}
+
+/** True peak (4x) of sound that arrives a piece at a time: the same answer as truePeakDb() on the whole of it. */
+class TruePeakStream
+{
+public:
+    explicit TruePeakStream (int numChans)
+        : chans (juce::jlimit (1, 2, numChans)), os ((size_t) chans, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, false), tmp (chans, block)
+    { os.initProcessing ((size_t) block); tmp.clear(); }
+    void push (const float* const* d, int n)
+    {
+        for (int at = 0; at < n;)
+        {
+            const int len = juce::jmin (block - fill, n - at);
+            for (int c = 0; c < chans; ++c) juce::FloatVectorOperations::copy (tmp.getWritePointer (c, fill), d[c] + at, len);
+            fill += len; at += len; any = true;
+            if (fill == block) flush();
+        }
+    }
+    double finishDb()
+    {
+        if (! any) return -100.0;
+        if (fill > 0) flush();
+        flush();   // the filters' last ring
+        return juce::Decibels::gainToDecibels ((double) peak, -100.0);
+    }
+private:
+    static constexpr int block = 8192;
+    int chans, fill = 0;
+    bool any = false;
+    juce::dsp::Oversampling<float> os;
+    juce::AudioBuffer<float> tmp;
+    float peak = 0;
+    void flush()
+    {
+        if (fill < block) for (int c = 0; c < chans; ++c) juce::FloatVectorOperations::clear (tmp.getWritePointer (c, fill), block - fill);
+        juce::dsp::AudioBlock<float> blk (tmp);
+        auto up = os.processSamplesUp (blk);
+        for (size_t c = 0; c < up.getNumChannels(); ++c)
+        {
+            const auto r = juce::FloatVectorOperations::findMinAndMax (up.getChannelPointer (c), (int) up.getNumSamples());
+            peak = juce::jmax (peak, std::abs (r.getStart()), std::abs (r.getEnd()));
+        }
+        fill = 0;
+    }
+};
+
+/** measure() for sound that arrives a piece at a time (a file read in chunks): the same numbers, without holding the
+    song in memory. measure() on a five-minute song kept three to four copies of it (about 400 MB); this keeps a few
+    hundred kilobytes. */
+class Stream
+{
+public:
+    Stream (double sampleRate, int numChans)
+        : sr (sampleRate), chans (juce::jlimit (1, 2, numChans)), tp (chans), fft (order), win ((size_t) N, juce::dsp::WindowingFunction<float>::hann, false)
+    {
+        hop = juce::jmax (1, (int) (0.1 * sr));
+        {   // the K-weighting filters of BS.1770 for this sample rate (as kWeightedPower)
+            const double f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;
+            const double K = std::tan (juce::MathConstants<double>::pi * f0 / sr), Vh = std::pow (10.0, G / 20.0), Vb = std::pow (Vh, 0.4996667741545416);
+            const double a0 = 1.0 + K / Q + K * K;
+            sb[0] = (Vh + Vb * K / Q + K * K) / a0; sb[1] = 2.0 * (K * K - Vh) / a0; sb[2] = (Vh - Vb * K / Q + K * K) / a0;
+            sa[1] = 2.0 * (K * K - 1.0) / a0; sa[2] = (1.0 - K / Q + K * K) / a0;
+        }
+        {
+            const double f0 = 38.13547087602444, Q = 0.5003270373238773;
+            const double K = std::tan (juce::MathConstants<double>::pi * f0 / sr), d = 1.0 + K / Q + K * K;
+            ha[1] = 2.0 * (K * K - 1.0) / d; ha[2] = (1.0 - K / Q + K * K) / d;
+        }
+        for (auto* v : { &mono, &side }) v->assign ((size_t) N, 0.0f);
+        work.assign ((size_t) N * 2, 0.0f);
+        pMid.assign ((size_t) N / 2 + 1, 0.0); pSide.assign ((size_t) N / 2 + 1, 0.0);
+    }
+    /** One or two channels (the second ignored for a mono stream). */
+    void push (const float* const* d, int n)
+    {
+        if (n <= 0) return;
+        tp.push (d, n);
+        const float* L = d[0]; const float* R = chans > 1 ? d[1] : d[0];
+        for (int i = 0; i < n; ++i)
+        {
+            if (((total + i) & 0x1ffff) == 0) breathe();
+            double z2 = 0;
+            for (int c = 0; c < chans; ++c)
+            {
+                auto& k = kw[c];
+                const double x = c == 0 ? L[i] : R[i];
+                const double y = sb[0] * x + sb[1] * k.x1 + sb[2] * k.x2 - sa[1] * k.y1 - sa[2] * k.y2;
+                k.x2 = k.x1; k.x1 = x;
+                const double z = y - 2.0 * k.y1 + k.y2 - ha[1] * k.z1 - ha[2] * k.z2;
+                k.y2 = k.y1; k.y1 = y; k.z2 = k.z1; k.z1 = z;
+                z2 += z * z;
+            }
+            hopSum += z2;
+            if (++inHop == hop) { hops.push_back (hopSum); hopSum = 0; inHop = 0; }
+            // the tone: 8192-point frames, half overlapping, of the centre and the sides
+            mono[(size_t) fill] = 0.5f * (L[i] + R[i]); side[(size_t) fill] = 0.5f * (L[i] - R[i]);
+            if (++fill == N)
+            {
+                frame (mono, pMid); if (chans > 1) frame (side, pSide);
+                ++frames;
+                std::copy (mono.begin() + N / 2, mono.end(), mono.begin()); std::copy (side.begin() + N / 2, side.end(), side.begin());
+                fill = N / 2;
+            }
+        }
+        total += n;
+    }
+    void push (const juce::AudioBuffer<float>& b, int n)
+    {
+        const float* d[2] { b.getReadPointer (0), b.getNumChannels() > 1 ? b.getReadPointer (1) : b.getReadPointer (0) };
+        push (d, n);
+    }
+    /** The 3-second loudness every half second (LUFS): the mastering page's curve. */
+    std::vector<float> shortTerm() const
+    {
+        std::vector<float> out;
+        for (auto z : windowsOf (30, 5, (int) (3.0 * sr))) out.push_back ((float) lkfs (z));
+        return out;
+    }
+    Measure finish()
+    {
+        Measure m;
+        if (total < (juce::int64) sr) return m;
+        m.seconds = (double) total / sr;
+        {
+            const auto blocks = windowsOf (4, 1, (int) (0.4 * sr));
+            m.lufs = -100.0;
+            if (total >= (juce::int64) (0.4 * sr))
+            {
+                double sum = 0; int cnt = 0;
+                for (auto z : blocks) if (lkfs (z) > -70.0) { sum += z; ++cnt; }
+                if (cnt > 0)
+                {
+                    const double rel = lkfs (sum / cnt) - 10.0;
+                    sum = 0; cnt = 0;
+                    for (auto z : blocks) if (lkfs (z) > rel) { sum += z; ++cnt; }
+                    if (cnt > 0) m.lufs = lkfs (sum / cnt);
+                }
+            }
+            {   // loudness range, as loudnessRange()
+                const auto st = windowsOf (30, 5, (int) (3.0 * sr));
+                std::vector<double> l;
+                double sum = 0; int cnt = 0;
+                for (auto z : st) if (lkfs (z) > -70.0) { sum += z; ++cnt; }
+                if (cnt >= 3)
+                {
+                    const double rel = lkfs (sum / cnt) - 20.0;
+                    for (auto z : st) if (lkfs (z) > rel) l.push_back (lkfs (z));
+                    if (l.size() >= 3)
+                    {
+                        std::sort (l.begin(), l.end());
+                        auto at = [&] (double q) { return l[(size_t) juce::jlimit (0.0, (double) l.size() - 1, std::round (q * (l.size() - 1)))]; };
+                        m.lra = at (0.95) - at (0.10);
+                    }
+                }
+            }
+            std::vector<double> l;
+            double top = -200;
+            for (auto z : blocks) top = juce::jmax (top, lkfs (z));
+            m.topLufs = top > -150 ? top : -100;
+            for (auto z : blocks) if (lkfs (z) > -70.0 && lkfs (z) > top - 20.0) l.push_back (lkfs (z));
+            if (! l.empty()) { std::nth_element (l.begin(), l.begin() + (long) (l.size() / 2), l.end()); m.activeLufs = l[l.size() / 2]; }
+        }
+        m.truePeakDb = tp.finishDb();
+        m.plr = m.lufs > -99 ? m.truePeakDb - m.lufs : 0;
+        auto p = pMid;
+        if (frames > 0) for (auto& v : p) v /= frames;
+        auto all = p;
+        if (chans > 1)
+        {
+            auto ps = pSide;
+            if (frames > 0) for (auto& v : ps) v /= frames;
+            double sm = 0, ss = 0; for (size_t k = 0; k < p.size(); ++k) { sm += p[k]; ss += ps[k]; all[k] += ps[k]; }
+            m.sideToMidDb = 10.0 * std::log10 (ss / juce::jmax (1e-20, sm) + 1e-20);
+        }
+        fillTone (m, all, sr);
+        m.ok = true;
+        return m;
+    }
+    /** The bands and third octaves from a power spectrum (measure() uses it too). */
+    static void fillTone (Measure& m, const std::vector<double>& all, double sr)
+    {
+        auto power = [&] (double lo, double hi)
+        {
+            const double binHz = sr / ((double) (all.size() - 1) * 2.0);
+            double sum = 0;
+            for (size_t k = 0; k < all.size(); ++k) { const double f = (double) k * binHz; if (f >= lo && f < hi) sum += all[k]; }
+            return sum;
+        };
+        const double total = juce::jmax (1e-20, power (20, 20000));
+        for (int k = 0; k < Measure::numBands; ++k)
+        {
+            const double bp = power (Measure::bandLo[k], juce::jmin (Measure::bandHi[k], sr / 2));
+            m.share[k] = 10.0 * std::log10 (bp / total + 1e-20);
+            m.level[k] = 10.0 * std::log10 (bp + 1e-20);
+        }
+        for (int i = 0; i < Measure::numThirds; ++i)
+        {
+            const double fc = Measure::thirdHz (i), lo = fc * std::pow (2.0, -1.0 / 6.0), hi = juce::jmin (fc * std::pow (2.0, 1.0 / 6.0), sr / 2);
+            const double bp = lo < hi ? power (lo, hi) : 0.0;
+            m.thirdShare[i] = 10.0 * std::log10 (bp / total + 1e-20);
+            m.thirdLevel[i] = 10.0 * std::log10 (bp + 1e-20);
+        }
+    }
+private:
+    static constexpr int order = 13, N = 1 << order;
+    double sr; int chans;
+    TruePeakStream tp;
+    juce::dsp::FFT fft;
+    juce::dsp::WindowingFunction<float> win;
+    double sb[3] {}, sa[3] { 1, 0, 0 }, ha[3] { 1, 0, 0 };
+    struct KW { double x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0; } kw[2];
+    int hop = 4410, inHop = 0, fill = 0, frames = 0;
+    double hopSum = 0;
+    juce::int64 total = 0;
+    std::vector<double> hops, pMid, pSide;   // the K-weighted power of each tenth of a second; the spectra, summed
+    std::vector<float> mono, side, work;
+    void frame (const std::vector<float>& x, std::vector<double>& p)
+    {
+        std::fill (work.begin(), work.end(), 0.0f);
+        std::copy (x.begin(), x.end(), work.begin());
+        win.multiplyWithWindowingTable (work.data(), (size_t) N);
+        fft.performFrequencyOnlyForwardTransform (work.data());
+        for (int k = 0; k <= N / 2; ++k) p[(size_t) k] += (double) work[(size_t) k] * work[(size_t) k];
+    }
+    /** Mean power in windows of `len` tenths of a second, every `step` tenths (a mono stream counts on both sides). */
+    std::vector<double> windowsOf (int len, int step, int samples) const
+    {
+        std::vector<double> out;
+        const double scale = (chans == 1 ? 2.0 : 1.0) / (double) juce::jmax (1, samples);
+        for (int s = 0; s + len <= (int) hops.size(); s += step)
+        {
+            double sum = 0; for (int k = 0; k < len; ++k) sum += hops[(size_t) (s + k)];
+            out.push_back (sum * scale);
+        }
+        return out;
+    }
+};
+
+/** A file's true peak (4x), read a piece at a time. */
+inline double truePeakOfFile (const juce::File& f)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+    if (rd == nullptr || rd->lengthInSamples <= 0) return -100.0;
+    const int chans = (int) juce::jmin (2u, rd->numChannels), chunk = 65536;
+    TruePeakStream tp (chans);
+    juce::AudioBuffer<float> b (chans, chunk);
+    for (juce::int64 at = 0; at < rd->lengthInSamples; at += chunk)
+    {
+        breathe();
+        const int len = (int) juce::jmin ((juce::int64) chunk, rd->lengthInSamples - at);
+        rd->read (&b, 0, len, at, true, true);
+        const float* d[2] { b.getReadPointer (0), b.getReadPointer (chans - 1) };
+        tp.push (d, len);
+    }
+    return tp.finishDb();
 }
 
 /** Reads a file (or part of it: from `start` for `length` seconds; length 0 = to the end) and measures it. */
@@ -239,9 +509,16 @@ inline Measure measureFile (const juce::File& f, double start = 0, double length
     auto len = length > 0 ? (juce::int64) (length * rd->sampleRate) : rd->lengthInSamples - from;
     len = juce::jmin (len, rd->lengthInSamples - from);
     if (len <= 0) return {};
-    juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), (int) len);
-    rd->read (&b, 0, (int) len, from, true, true);
-    return measure (b, rd->sampleRate);
+    const int chans = (int) juce::jmin (2u, rd->numChannels), chunk = 65536;
+    Stream st (rd->sampleRate, chans);
+    juce::AudioBuffer<float> b (chans, chunk);
+    for (juce::int64 at = 0; at < len; at += chunk)
+    {
+        const int n = (int) juce::jmin ((juce::int64) chunk, len - at);
+        rd->read (&b, 0, n, from + at, true, true);
+        st.push (b, n);
+    }
+    return st.finish();
 }
 
 /** A whole song for the mastering page: its measurements, and its short-term loudness (3 s) every half second. */
@@ -258,11 +535,18 @@ inline SongLoudness songLoudness (const juce::File& f)
     juce::AudioFormatManager fm; fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
     if (rd == nullptr || rd->lengthInSamples <= 0) return out;
-    juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), (int) rd->lengthInSamples);
-    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
-    out.m = measure (b, rd->sampleRate);
+    const int chans = (int) juce::jmin (2u, rd->numChannels), chunk = 65536;
+    Stream st (rd->sampleRate, chans);
+    juce::AudioBuffer<float> b (chans, chunk);
+    for (juce::int64 at = 0; at < rd->lengthInSamples; at += chunk)
+    {
+        const int n = (int) juce::jmin ((juce::int64) chunk, rd->lengthInSamples - at);
+        rd->read (&b, 0, n, at, true, true);
+        st.push (b, n);
+    }
+    out.m = st.finish();
     out.seconds = rd->lengthInSamples / rd->sampleRate;
-    for (auto z : windows (kWeightedPower (b, rd->sampleRate), rd->sampleRate, 3.0, 0.5)) out.shortTerm.push_back ((float) lkfs (z));
+    out.shortTerm = st.shortTerm();
     out.ok = out.m.ok;
     return out;
 }

@@ -273,6 +273,7 @@ public:
     {
         stopTimer();
         if (! tasks.empty()) { tasks.clear(); error = "stopped (the session changed)"; }
+        holdPlayback = nullptr;
         mixFxOff.clear(); proxy = nullptr;   // nothing of the old Edit kept past it (an effect that outlives its Edit crashes)
     }
     juce::String stage() const { auto s = session.edit().state[stageId].toString(); return s.isEmpty() ? juce::String ("stems") : s; }
@@ -544,14 +545,7 @@ private:
                 auto it = peakCache.find (path);
                 if (it == peakCache.end())
                 {
-                    double pk = -100.0;
-                    juce::AudioFormatManager fm; fm.registerBasicFormats();
-                    if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (juce::File (path)) })
-                    {
-                        juce::AudioBuffer<float> b ((int) juce::jmin (2u, rd->numChannels), (int) rd->lengthInSamples);
-                        rd->read (&b, 0, b.getNumSamples(), 0, true, true);
-                        pk = analysis::truePeakDb (b);
-                    }
+                    const double pk = analysis::truePeakOfFile (juce::File (path));   // read a piece at a time
                     it = peakCache.emplace (path, pk).first;
                 }
                 peak = juce::jmax (peak, it->second);
@@ -736,6 +730,9 @@ private:
         if (session.tracks().isEmpty()) throw CommandError ("add stems first");
         activityCache.clear();   // clips may have moved since
         trackHeard.clear(); listensSaved = 0;
+        // playback is set aside once for the whole stage: without this the engine took the session's playback down and
+        // built it up again (every effect of every track) around each of the stage's renders
+        holdPlayback = std::make_unique<te::Edit::ScopedRenderStatus> (session.edit(), true);
         readTarget();
         RenderControl::stop = false; stopping = false;
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
@@ -766,6 +763,7 @@ private:
         if (onProgress) onProgress();
     }
     bool inStep = false, stopping = false;
+    std::unique_ptr<te::Edit::ScopedRenderStatus> holdPlayback;
     void timerCallback() override
     {
         stopTimer();
@@ -774,6 +772,7 @@ private:
     }
     void finished()
     {
+        holdPlayback = nullptr;   // playback comes back
         for (auto& f : tmp.findChildFiles (juce::File::findFiles, false, "*.wav")) f.deleteFile();
         if (error.isEmpty()) fraction = 1.0;
     }
@@ -1100,7 +1099,7 @@ private:
                     if (juce::String (b.kind) == "eq" && runKind == "mix" && ! fxLocked (id, have))
                     {
                         auto reset = obj ({});
-                        for (auto* k : { "low_db", "mid1_db", "mid2_db", "high_db" })
+                        for (auto* k : { "low_db", "mid1_db", "mid2_db", "mid4_db", "high_db" })
                         {
                             const double want = (double) b.settings.getProperty (k, 0.0), now = (double) have["settings"].getProperty (k, 0.0);
                             if (std::abs (now - want) > 0.05) reset.getDynamicObject()->setProperty (k, want);
@@ -1108,7 +1107,27 @@ private:
                         if (reset.getDynamicObject()->getProperties().size() > 0)
                             steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", reset },
                                               { "reason", t["name"].toString() + "'s EQ starts over for the new mix (its tone moves from the last mix are cleared)" } }));
-                    }   // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
+                    }
+                    // and the cuts after the EQ that the last mix eased for its boosts (the vocal carve, the Resonance
+                    // Suppressor, the De-esser) go back to this track type's start too: left eased, a MIX AGAIN toward a
+                    // darker reference kept 8 dB too much upper mids in the swap check
+                    if (runKind == "mix" && ! fxLocked (id, have))
+                    {
+                        const juce::String kind (b.kind);
+                        auto reset = obj ({});
+                        for (auto* k : { "band1_db", "band2_db", "depth_db", "amount_db" })
+                        {
+                            if (! ((kind == "dynamic-eq" && juce::String (k).startsWith ("band")) || (kind == "resonance" && juce::String (k) == "depth_db")
+                                   || (kind == "de-esser" && juce::String (k) == "amount_db")) || ! b.settings.hasProperty (k)) continue;
+                            const double want = (double) b.settings[k], now = (double) have["settings"].getProperty (k, want);
+                            if (now < want - 0.05) reset.getDynamicObject()->setProperty (k, want);
+                        }
+                        if (reset.getDynamicObject()->getProperties().size() > 0)
+                            steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", reset },
+                                              { "reason", t["name"].toString() + "'s " + juce::String (kind == "dynamic-eq" ? "vocal carve" : kind == "resonance" ? "Resonance Suppressor" : "De-esser")
+                                                          + " goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
+                    }
+                    // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
                     if (juce::String (b.kind) == "eq" && (bool) have.getProperty ("before_modes", false) && ! fxLocked (id, have)
                         && b.settings.hasProperty ("character") && (int) b.settings["character"] != eqd::clean)
                         steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", obj ({ { "character", b.settings["character"] } }) },
@@ -1142,9 +1161,21 @@ private:
                 && fxOf (t, "dynamic-eq").isVoid() && ! removedByUser (id, "dynamic-eq"))
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "dynamic-eq" }, { "key", lead["id"] },
                                   { "settings", obj ({ { "band1_hz", 2500 }, { "band1_db", 4 }, { "band1_q", 1.2 }, { "band2_hz", 1000 }, { "band2_db", 2 },
-                                                       { "band2_q", 1.0 }, { "threshold_db", -45 }, { "attack_ms", 5 }, { "release_ms", 150 } }) },
+                                                       { "band2_q", 1.0 }, { "threshold_db", -32 }, { "attack_ms", 5 }, { "release_ms", 150 } }) },
                                   { "reason", "Makes room for " + lead["name"].toString() + ": " + t["name"].toString()
                                               + " dips around 2.5 kHz only while the vocal sings there" } }));
+            // MIX AGAIN: a vocal carve the last mix eased for a boost goes back to where it starts
+            if (const auto dyn = fxOf (t, "dynamic-eq"); runKind == "mix" && lead.isObject() && dyn.isObject() && ! fxLocked (id, dyn)
+                && juce::StringArray { "Rhythm Guitar", "Lead Guitar", "Acoustic Guitar", "Keys", "Piano", "Synth" }.contains (role))
+            {
+                auto reset = obj ({});
+                const double b1 = (double) dyn["settings"].getProperty ("band1_db", 4.0), b2 = (double) dyn["settings"].getProperty ("band2_db", 2.0);
+                if (std::abs ((double) dyn["settings"].getProperty ("band1_hz", 0.0) - 2500.0) < 1.0 && b1 < 3.95) reset.getDynamicObject()->setProperty ("band1_db", 4.0);
+                if (std::abs ((double) dyn["settings"].getProperty ("band2_hz", 0.0) - 1000.0) < 1.0 && b2 < 1.95) reset.getDynamicObject()->setProperty ("band2_db", 2.0);
+                if (reset.getDynamicObject()->getProperties().size() > 0)
+                    steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", dyn["id"] }, { "settings", reset },
+                                      { "reason", t["name"].toString() + "'s vocal carve goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
+            }
             if (kick.isObject() && role == "Bass" && fxOf (t, "ducker").isVoid() && ! removedByUser (id, "ducker"))
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "ducker" }, { "key", kick["id"] },
                                   { "settings", obj ({ { "depth_db", 5 }, { "crossover_hz", 150 }, { "threshold_db", -30 }, { "attack_ms", 1 }, { "release_ms", 90 } }) },
@@ -1385,24 +1416,46 @@ private:
                     auto f = tmp.getChildFile ("track.wav");
                     SectionLevelsAside aside (session);
                     // nothing it's heard through has changed since it was last listened to: it would measure the same
-                    const auto key = heardThroughKey (*t, win);
-                    if (auto it = trackHeard.find (id); it != trackHeard.end() && it->second.first == key) { trackM[id] = it->second.second; ++listensSaved; return; }
-                    if (session.renderTrack (*t, f, 32, win)) { trackM[id] = analysis::measureFile (f); trackHeard[id] = { key, trackM[id] }; }
+                    // It's listened to as it arrives at the master (the master's own glue and clipper cost more than the
+                    // track did, and a track alone doesn't drive them as the mix does); the master's plain gain is added
+                    // to the numbers. A fader that moved since the last listen is added the same way, when nothing
+                    // after the fader reacts to level (no effects on its bus).
+                    const bool linear = faderIsLinear (*t);
+                    const double fader = t->getVolumePlugin() != nullptr ? (double) t->getVolumePlugin()->getVolumeDb() : 0.0;
+                    const double master = masterPlainGainDb();
+                    const auto key = heardThroughKey (*t, win, linear);
+                    if (auto it = trackHeard.find (id); it != trackHeard.end() && it->second.key == key && (! linear || (fader > -60.0 && it->second.faderDb > -60.0)))
+                    {
+                        trackM[id] = shifted (it->second.m, master + (linear ? fader - it->second.faderDb : 0.0));
+                        ++listensSaved;
+                        return;
+                    }
+                    if (session.renderTrack (*t, f, 32, win, false))
+                    {
+                        const auto m = analysis::measureFile (f);
+                        trackHeard[id] = { key, m, fader };
+                        trackM[id] = shifted (m, master);
+                    }
                 }
             });
         }
         tasks.push_back ([this, n] { plan (n); });
     }
 
-    /** Everything a track is heard through when it's listened to alone: its own clips, chain, level and pan, the
-        tracks its effects listen to (a key), its folder's chain and level, the master's chain and level, and where
-        in the song. The same key: the same sound. */
-    std::map<juce::String, std::pair<juce::int64, Measure>> trackHeard;
+    /** Everything a track is heard through when it's listened to alone: its own clips, chain and pan, the tracks its
+        effects listen to (a key), its folder's chain and level, and where in the song. Not the master (it's listened to
+        before it), and not its own fader when a fader move only makes it louder or quieter. The same key: the same sound. */
+    struct Heard { juce::int64 key = 0; Measure m; double faderDb = 0; };
+    std::map<juce::String, Heard> trackHeard;
     int listensSaved = 0;
-    juce::int64 heardThroughKey (te::AudioTrack& t, juce::Range<double> win)
+    juce::int64 heardThroughKey (te::AudioTrack& t, juce::Range<double> win, bool withoutFader)
     {
         juce::String k;
-        k << t.state.toXmlString() << "|" << win.getStart() << "-" << win.getEnd() << "|" << session.renderTail();
+        auto st = t.state.createCopy();
+        if (withoutFader)
+            for (auto c : st)
+                if (c.hasType (te::IDs::PLUGIN) && c[te::IDs::type].toString() == te::VolumeAndPanPlugin::xmlTypeName) c.removeProperty (te::IDs::volume, nullptr);
+        k << st.toXmlString() << "|" << win.getStart() << "-" << win.getEnd() << "|" << session.renderTail();
         for (auto* fx : Session::chain (t))
             if (auto* key = Session::keyOf (*fx)) k << "|key:" << key->state.toXmlString();
         for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack())
@@ -1410,10 +1463,28 @@ private:
             k << "|bus:" << (int) f->isMuted (false) << (int) f->isSolo (false);
             for (auto* p : f->pluginList.getPlugins()) k << p->state.toXmlString();
         }
-        k << "|master:";
-        for (auto* p : session.edit().getMasterPluginList().getPlugins()) k << p->state.toXmlString();
-        if (auto vp = session.edit().getMasterVolumePlugin()) k << vp->state.toXmlString();
         return k.hashCode64();
+    }
+    /** A fader move only makes this track louder or quieter where it's measured: nothing on its bus reacts to level. */
+    static bool faderIsLinear (te::AudioTrack& t)
+    {
+        for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack())
+            for (auto* fx : Session::busChain (*f)) if (fx->isEnabled()) return false;
+        return true;
+    }
+    /** The master's plain gain (its fader and trims): what a track measured before the master gains on its way out. */
+    double masterPlainGainDb()
+    {
+        double g = session.masterVolumeDb();
+        for (auto* fx : session.masterChain())
+            if (fx->isEnabled() && juce::String (fx->kind()) == "trim") g += fx->stored (fx->indexOf ("gain_db"));
+        return g;
+    }
+    static Measure shifted (Measure m, double db)
+    {
+        for (auto* v : { &m.lufs, &m.truePeakDb, &m.topLufs, &m.activeLufs }) if (*v > -99.0) *v += db;
+        for (auto& l : m.level) l += db;
+        return m;
     }
 
     /** The mix clipper: the master's clipper that isn't part of the mastering chain. */
@@ -1980,6 +2051,45 @@ private:
                     }
             return current;
         };
+        // a boost is only heard if the effects after the EQ don't take it straight back out: the vocal carve (Dynamic EQ),
+        // the Resonance Suppressor and the De-esser all cut in the upper mids and presence. When a band needs boosting,
+        // those cuts in it are eased first on the tracks that carry it (Dec 2026, "Error 404": the guitars' +6 dB at
+        // 3 kHz met a 4 dB carve at 2.5 kHz that ran nearly all the time, and the upper mids stayed 3 to 6 dB short).
+        std::map<juce::String, std::map<juce::String, std::pair<juce::var, juce::String>>> eases;   // track -> effect id -> (settings, why)
+        auto easeCuts = [&] (const juce::var& t, int band, double room)   // how much it could ease (dB); adds the steps
+        {
+            const double lo = Measure::bandLo[band] / 1.25, hi = Measure::bandHi[band] * 1.25;
+            const auto id = t["id"].toString(), name = t["name"].toString();
+            const juce::String words = Measure::bandWords[band];
+            double eased = 0;
+            auto ease = [&] (const juce::var& fx, const char* key, double floor, double step, const juce::String& what)
+            {
+                if (! fx.isObject() || fxLocked (id, fx) || ! (bool) fx.getProperty ("on", true)) return;
+                auto& slot = eases[id][fx["id"].toString()];
+                if (! slot.first.isObject()) slot.first = obj ({});
+                const double now = slot.first.hasProperty (key) ? (double) slot.first[key] : (double) fx["settings"].getProperty (key, 0.0);
+                if (now <= floor + 0.05) return;
+                const double to = std::round (juce::jmax (floor, now - juce::jmin (step, room)) * 10.0) / 10.0;
+                slot.first.getDynamicObject()->setProperty (key, to);
+                slot.second = name + "'s " + what + " eased from " + juce::String (now, 1) + " to " + juce::String (to, 1) + " dB: it was cutting the "
+                              + words + " the tone pass is boosting (the mix is short of them against the reference)";
+                eased = juce::jmax (eased, now - to);
+            };
+            const auto dyn = fxOf (t, "dynamic-eq");
+            for (auto* b : { "1", "2" })
+            {
+                const double hz = (double) dyn["settings"].getProperty (juce::String ("band") + b + "_hz", 0.0);
+                if (dyn.isObject() && hz >= lo && hz <= hi)
+                    ease (dyn, (juce::String ("band") + b + "_db").toRawUTF8(), 1.0, 2.0, "vocal carve");
+            }
+            const auto res = fxOf (t, "resonance");
+            if (res.isObject() && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo)
+                ease (res, "depth_db", 2.0, 1.0, "Resonance Suppressor");
+            const auto de = fxOf (t, "de-esser");
+            if (de.isObject() && (double) de["settings"].getProperty ("freq_hz", 5500.0) < hi && band >= 5)
+                ease (de, "amount_db", 3.0, 1.5, "De-esser");
+            return eased;
+        };
         double toneErr = 0;
         std::map<juce::String, std::map<juce::String, std::tuple<double, int, juce::String>>> eqMoves;   // track -> gain key -> (move, band, why)
         juce::String worst; double worstD = 0;
@@ -1988,12 +2098,38 @@ private:
             const double d = mixM.share[band] - refM.share[band];
             auto& gaps = toneGap[band];
             gaps.push_back (std::abs (d));
-            if (std::abs (d) < 1.5) continue;
+            // a band a little over, next to one that's short: cut it first (the short one's share rises with it, the
+            // way an engineer clears the mud before reaching for brightness)
+            bool shortNext = false;
+            for (int nb : { band - 1, band + 1 })
+                if (nb >= 0 && nb < Measure::numBands && mixM.share[nb] - refM.share[nb] <= -2.0) shortNext = true;
+            if (std::abs (d) < (d > 0 && shortNext ? 1.0 : 1.5)) continue;
             // moved on each of the last passes and no closer (within 1 dB of where it was two passes ago): moving it
             // again only spreads cuts or boosts onto more tracks. Leave it, and say the reference probably doesn't fit.
             const size_t n = gaps.size();
+            // before giving up on a band that needs boosting: is there still a way to reach it (a carrier with EQ room, or
+            // a cut after its EQ that can be eased)? Then it isn't the reference's fault yet: keep going (at most 8 passes)
+            bool stillAWay = false;
+            if (d < 0 && n < 8)
+                for (auto& t : *heard.getArray())
+                {
+                    auto it = trackM.find (t["id"].toString());
+                    if (it == trackM.end() || ! it->second.ok || it->second.level[band] < -120 || fxLocked (t["id"].toString(), fxOf (t, "eq"))) continue;
+                    if (balanceRole (t) == "Hi-Hat" || balanceRole (t) == "Cymbals") continue;
+                    const double share = std::pow (10.0, (it->second.level[band] - mixM.level[band]) / 10.0);
+                    if (share < 0.02) continue;
+                    const auto dyn = fxOf (t, "dynamic-eq"), res = fxOf (t, "resonance");
+                    const double lo = Measure::bandLo[band] / 1.25, hi = Measure::bandHi[band] * 1.25;
+                    const bool carve = dyn.isObject() && (((double) dyn["settings"].getProperty ("band1_hz", 0.0) >= lo && (double) dyn["settings"].getProperty ("band1_hz", 0.0) <= hi
+                                                           && (double) dyn["settings"].getProperty ("band1_db", 0.0) > 1.05)
+                                                          || ((double) dyn["settings"].getProperty ("band2_hz", 0.0) >= lo && (double) dyn["settings"].getProperty ("band2_hz", 0.0) <= hi
+                                                              && (double) dyn["settings"].getProperty ("band2_db", 0.0) > 1.05));
+                    const bool resCut = res.isObject() && (double) res["settings"].getProperty ("depth_db", 0.0) > 2.05
+                                        && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo;
+                    if (toneNow (t, band) < toneBoostMax - 0.05 || carve || resCut) { stillAWay = true; break; }
+                }
             if (stuckBands.count (band) > 0
-                || (n >= 3 && gaps[n - 2] >= 1.5 && gaps[n - 3] >= 1.5 && std::abs (d) >= 3.0
+                || (! stillAWay && n >= 3 && gaps[n - 2] >= 1.5 && gaps[n - 3] >= 1.5 && std::abs (d) >= 3.0
                     && gaps[n - 3] - gaps[n - 1] < juce::jmax (1.0, 0.15 * gaps[n - 3])))   // under 15 % of the gap closed in two passes
             {
                 if (stuckBands.insert (band).second)
@@ -2025,18 +2161,21 @@ private:
             double total = 0; for (auto& p : powers) total += p.first;
             double covered = 0;
             const double move = juce::jlimit (-6.0, 6.0, -d * 0.7);
-            int picked = 0;
-            for (size_t k = 0; k < powers.size() && picked < 2; ++k)
+            int picked = 0, full = 0;
+            for (size_t k = 0; k < powers.size() && picked < (full > 0 ? 4 : 2); ++k)
             {
                 auto& t = powers[k].second;
                 const auto key = juce::String (bandEq (band).first);
                 // a track that hardly carries the band (under 5 % of it, like a vocal's 60 Hz) isn't moved for it:
-                // cutting or boosting there changes nothing you'd hear in that band
-                if (powers[k].first < 0.05 * total) break;
+                // cutting or boosting there changes nothing you'd hear in that band. When the main carriers have no
+                // room left, the smaller ones (down to 2 %) share the boost
+                if (powers[k].first < (full > 0 && move > 0 ? 0.02 : 0.05) * total) break;
+                if (move > 0) easeCuts (t, band, move);   // the cuts after the EQ in this band first
                 // a track already at the limit in this direction has no room: the next carrier takes it
                 const double now = toneNow (t, band);
                 if (move > 0 ? now >= toneBoostMax - 0.05 : now <= toneCutMax + 0.05)
                 {
+                    ++full;
                     covered += powers[k].first;   // it still carries its share; it just can't move
                     if (move > 0 && now > toneBoostMax + 0.05)   // past the limit from before: back to it, the next tracks take the rest
                         eqMoves[t["id"].toString()][key] = { toneBoostMax - now, band,
@@ -2051,11 +2190,67 @@ private:
                 auto& slots = eqMoves[t["id"].toString()];
                 if (slots.count (key) == 0 || std::abs (move) > std::abs (std::get<0> (slots[key]))) slots[key] = { move, band, why };
                 covered += powers[k].first;
-                if (covered >= 0.6 * total && picked > 0) break;
+                if (covered >= 0.6 * total && picked > 0 && full == 0) break;
             }
             if (picked == 0)
                 found.add (juce::String (Measure::bandWords[band]) + ": no track has room left to " + (move > 0 ? "boost (+6 dB at most on one track)" : "cut")
                            + "; MASTER's tone stages take the rest");
+        }
+        // humps: a third of an octave that sticks out over the reference by 2.5 dB or more (and more than its band does)
+        // is cut there, on the tracks that carry it, with the EQ's spare bell (mid 4, about two thirds of an octave wide)
+        {
+            int at = -1; double most = 0;
+            for (int i = 0; i < Measure::numThirds; ++i)
+            {
+                const double fc = Measure::thirdHz (i);
+                if (fc < 150.0 || fc > 6000.0) continue;
+                int band = 0; while (band < Measure::numBands - 1 && fc >= Measure::bandHi[band]) ++band;
+                const double d3 = mixM.thirdShare[i] - refM.thirdShare[i], dBand = mixM.share[band] - refM.share[band];
+                if (d3 >= 2.5 && d3 > dBand + 1.0 && d3 > most) { most = d3; at = i; }
+            }
+            if (at >= 0)
+            {
+                const double fc = Measure::thirdHz (at);
+                std::vector<std::pair<double, juce::var>> carriers;
+                double total = 0;
+                for (auto& t : *heard.getArray())
+                {
+                    auto it = trackM.find (t["id"].toString());
+                    if (it == trackM.end() || ! it->second.ok || fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
+                    const double pw = std::pow (10.0, it->second.thirdLevel[at] / 10.0);
+                    total += pw;
+                    // never on a lead vocal: where it sits is the user's choice (Vocal Placement), and a cut this
+                    // narrow on it pulled a chorus line 3 dB under the verse's in the harmonies check
+                    if (t["role"].toString() == "Lead Vocal") continue;
+                    carriers.push_back ({ pw, t });
+                }
+                std::sort (carriers.begin(), carriers.end(), [] (auto& a, auto& b) { return a.first > b.first; });
+                int cut = 0;
+                for (auto& [pw, t] : carriers)
+                {
+                    if (cut >= 3 || pw < 0.12 * total) break;
+                    const auto eq = fxOf (t, "eq");
+                    const double hz = eq.isObject() ? (double) eq["settings"].getProperty ("mid4_hz", 0.0) : 0.0,
+                                 now = eq.isObject() ? (double) eq["settings"].getProperty ("mid4_db", 0.0) : 0.0;
+                    const bool free = std::abs (now) < 0.05;
+                    if (! free && std::abs (std::log2 (juce::jmax (1.0, hz) / fc)) >= 0.2) continue;   // its spare bell is cutting somewhere else
+                    const double from = free ? 0.0 : now;
+                    const double to = std::round (juce::jmax (-6.0, from - juce::jmin (4.0, most * 0.7)) * 10.0) / 10.0;
+                    if (std::abs (to - from) < 0.05) continue;
+                    const auto why = "The mix has a hump around " + juce::String (juce::roundToInt (fc)) + " Hz, " + juce::String (most, 1)
+                                     + " dB over the reference (more than the band around it); " + t["name"].toString() + " carries it, so cut "
+                                     + juce::String (from - to, 1) + " dB there (to " + juce::String (to, 1) + " dB)";
+                    auto settings = obj ({ { "mid4_hz", std::round (free ? fc : hz) }, { "mid4_q", 2.0 }, { "mid4_db", to } });
+                    if (eq.isObject())
+                        steps.add (obj ({ { "command", "set-effect" }, { "track", t["id"] }, { "effect", eq["id"] }, { "settings", settings }, { "reason", why } }));
+                    else
+                        steps.add (obj ({ { "command", "add-effect" }, { "track", t["id"] }, { "type", "eq" }, { "position", 1 + (t["trim_db"].isVoid() ? 0 : 1) },
+                                          { "settings", settings }, { "reason", why } }));
+                    ++cut;
+                }
+                if (cut > 0) found.add ("cut a " + juce::String (most, 1) + " dB hump at " + juce::String (juce::roundToInt (fc)) + " Hz on " + juce::String (cut) + " track" + (cut == 1 ? "" : "s"));
+                toneErr += most - 2.5;
+            }
         }
         for (auto& [id, slots] : eqMoves)
         {
@@ -2086,6 +2281,15 @@ private:
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "eq" }, { "position", 1 + (t["trim_db"].isVoid() ? 0 : 1) },
                                   { "settings", juce::var (settings) }, { "reason", whys.joinIntoString (". ") } }));
         }
+        int easedCount = 0;
+        for (auto& [id, fxs] : eases)
+            for (auto& [fxId, sw] : fxs)
+                if (sw.first.isObject() && sw.first.getDynamicObject()->getProperties().size() > 0)
+                {
+                    steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", fxId }, { "settings", sw.first }, { "reason", sw.second } }));
+                    ++easedCount;
+                }
+        if (easedCount > 0) found.add ("eased " + juce::String (easedCount) + " cut" + (easedCount == 1 ? "" : "s") + " after the EQs that were working against a boost");
         if (worst.isNotEmpty()) found.add ("tone: " + worst + " " + (worstD > 0 ? "+" : "") + juce::String (worstD, 1) + " dB vs the reference");
 
         // 3. dynamics, in two parts. The compressors (on the tracks, and the mix glue on the master) even out how much
@@ -2439,17 +2643,23 @@ private:
     // each round renders one stand-in track through the mastering chain instead of every stem again.
     te::AudioTrack* proxy = nullptr;
     juce::Array<juce::ReferenceCountedObjectPtr<CDEffect>> mixFxOff;   // the mix's master effects, already in the stand-in
-    void freezeMix()
+    bool preFresh = false;   // an export run: the mix rendered for one target serves the next (nothing in it changes between them)
+    void freezeMix (bool reuse = false)
     {
         unfreezeMix();
         std::vector<std::pair<juce::ReferenceCountedObjectPtr<CDEffect>, bool>> mOn;
         for (auto* fx : session.masterChain())
             if ((bool) fx->state[masteringId]) { mOn.push_back ({ fx, fx->isEnabled() }); fx->setOnQuietly (false); }
         auto pre = tmp.getChildFile ("premaster.wav");
-        say ("Mastering: rendering the mix once");
-        rendering = true;
-        const bool ok = session.renderMix (pre, 32);
-        rendering = false;
+        bool ok = true;
+        if (! (reuse && preFresh && pre.existsAsFile()))
+        {
+            say (reuse ? "Exporting the master: rendering the mix once" : "Mastering: rendering the mix once");
+            rendering = true;
+            ok = session.renderMix (pre, 32);
+            rendering = false;
+        }
+        preFresh = reuse && ok;
         for (auto& [fx, on] : mOn) fx->setOnQuietly (on);
         if (! ok) throw CommandError ("the mix couldn't be rendered");
         for (auto* fx : session.masterChain())
@@ -2572,13 +2782,16 @@ private:
     {
         auto d = [&] (int b) { return m.share[b] - refM.share[b]; };
         auto move = [&] (double diff) { return std::abs (diff) < 1.0 ? 0.0 : std::round (juce::jlimit (-most, most, -part * diff) * 10.0) / 10.0; };
-        const double low = move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), presence = move (0.5 * (d (4) + d (5))), air = move (d (6));
+        // a move for each band (the sub and the bass share the low shelf): the mids had none, and the upper mids and
+        // presence were averaged into one, so a mix with one over and the other under was left as it was
+        const double low = move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), mids = move (d (3)), upper = move (d (4)),
+                     presence = move (d (5)), air = move (d (6));
         auto* eq = stageFx (k, "eq");
-        if (low == 0 && lowMid == 0 && presence == 0 && air == 0)
+        if (low == 0 && lowMid == 0 && mids == 0 && upper == 0 && presence == 0 && air == 0)
         {   // already close: no tone move (an EQ left from an earlier master goes flat, not on with its old settings)
             if (eq != nullptr && k == 0)
             {
-                setMastering (eq, obj ({ { "low_db", 0.0 }, { "mid1_db", 0.0 }, { "mid2_db", 0.0 }, { "high_db", 0.0 } }),
+                setMastering (eq, obj ({ { "low_db", 0.0 }, { "mid1_db", 0.0 }, { "mid2_db", 0.0 }, { "mid3_db", 0.0 }, { "mid4_db", 0.0 }, { "high_db", 0.0 } }),
                               "Tone before the stages: the mix is already within 1 dB of the reference in every band");
                 eq->setOnQuietly (true);
             }
@@ -2592,11 +2805,14 @@ private:
         const double cap = k == 0 ? 3.0 : 1.5;
         auto settings = obj ({ { "low_db", juce::jlimit (-cap, cap, low) }, { "low_hz", 100 },
                                { "mid1_db", juce::jlimit (-cap, cap, lowMid) }, { "mid1_hz", 350 }, { "mid1_q", 0.7 },
-                               { "mid2_db", juce::jlimit (-cap, cap, presence) }, { "mid2_hz", 4000 }, { "mid2_q", 0.7 },
+                               { "mid3_db", juce::jlimit (-cap, cap, mids) }, { "mid3_hz", 1000 }, { "mid3_q", 0.7 },
+                               { "mid2_db", juce::jlimit (-cap, cap, upper) }, { "mid2_hz", 2800 }, { "mid2_q", 0.9 },
+                               { "mid4_db", juce::jlimit (-cap, cap, presence) }, { "mid4_hz", 5600 }, { "mid4_q", 0.9 },
                                { "high_db", juce::jlimit (-cap, cap, air) }, { "high_hz", 10000 } });
         const juce::String why = (k == 0 ? juce::String ("Tone before the stages: ") : "Stage " + juce::String (k) + " nudges the tone: ")
                                  + "broad moves toward the reference (low end " + juce::String (0.5 * (d (0) + d (1)), 1) + " dB, low mids " + juce::String (d (2), 1)
-                                 + ", presence " + juce::String (0.5 * (d (4) + d (5)), 1) + ", air " + juce::String (d (6), 1) + " dB against it)";
+                                 + ", mids " + juce::String (d (3), 1) + ", upper mids " + juce::String (d (4), 1)
+                                 + ", presence " + juce::String (d (5), 1) + ", air " + juce::String (d (6), 1) + " dB against it)";
         if (eq == nullptr) eq = addToStage (k, "eq", settings, why);
         else setMastering (eq, settings, why);
     }
@@ -2865,6 +3081,7 @@ private:
             tasks.push_back ([this] { writeStems(); });
         }
         if (o.mix) tasks.push_back ([this] { exportMix(); });
+        preFresh = false;
         for (auto& id : o.masters) tasks.push_back ([this, id] { exportMaster (Targets::find (id)); });
         tasks.push_back ([this] { exportFinish(); });
     }
@@ -2973,40 +3190,71 @@ private:
         auto probe = tmp.getChildFile ("target.wav");
         Measure m;
         bool capped = false;
-        for (int round = 0; round < 4; ++round)
+        double eased = 0;
+        // the tries work on a stand-in (the mix rendered once, for every target of this export): only the mastering
+        // chain runs each time, not every stem again. A target at another sample rate is rendered whole.
+        const bool standIn = std::abs (rate - session.sessionRate()) < 1.0;
+        try
         {
-            if (! session.renderMix (probe, 32, {}, rate)) throw CommandError ("the master couldn't be rendered");
-            m = analysis::measureFile (probe);
-            if (! m.ok) throw CommandError ("the master is too short or silent");
-            const bool loudOk = std::abs (m.lufs - t.lufs) <= 0.3, peakOk = m.truePeakDb <= t.peakDb + 0.02;
-            if (loudOk && peakOk) break;
-            // quieter: less limiter gain (about dB for dB); louder: more, never past what limits cleanly
-            const double maxGain = ceiling - clipCeil + maxLimiting;
-            if (t.lufs < m.lufs && ! (! peakOk && loudOk))
-            {   // quieter: the limiter works as it is, and its output comes down (peaks and all)
-                outDb = juce::jlimit (-30.0, 0.0, outDb + (t.lufs - m.lufs));
-                lim->setQuietly (lim->indexOf ("output_db"), (float) outDb);
-                if (! peakOk) { ceiling = juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - t.peakDb) - 0.05); lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling); }
-                continue;
+            if (standIn) freezeMix (true);
+            for (int round = 0; round < 6; ++round)
+            {
+                bool ok;
+                rendering = true;
+                if (proxy != nullptr) { proxy->setMute (false); ok = session.renderTrack (*proxy, probe, 32, {}, true); proxy->setMute (true); }
+                else ok = session.renderMix (probe, 32, {}, rate);
+                rendering = false;
+                if (! ok) throw CommandError ("the master couldn't be rendered");
+                m = analysis::measureFile (probe);
+                if (! m.ok) throw CommandError ("the master is too short or silent");
+                const bool loudOk = std::abs (m.lufs - t.lufs) <= 0.3, peakOk = m.truePeakDb <= t.peakDb + 0.02;
+                if (loudOk && peakOk) break;
+                // quieter: less limiter gain (about dB for dB); louder: more, never past what limits cleanly
+                const double maxGain = ceiling - clipCeil + maxLimiting;
+                if (t.lufs < m.lufs && ! (! peakOk && loudOk))
+                {   // a quieter target: the last limiter is eased back first, so the master keeps more of its dynamics and
+                    // its peaks stay near the target's; only what's left after that comes off the output
+                    const double down = m.lufs - t.lufs;
+                    if (gain > 0.05)
+                    {
+                        const double g2 = juce::jmax (0.0, gain - down);
+                        eased += gain - g2; gain = g2;
+                        lim->setQuietly (lim->indexOf ("gain_db"), (float) gain);
+                    }
+                    else
+                    {
+                        outDb = juce::jlimit (-30.0, 0.0, outDb - down);
+                        lim->setQuietly (lim->indexOf ("output_db"), (float) outDb);
+                    }
+                    if (! peakOk) { ceiling = juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - t.peakDb) - 0.05); lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling); }
+                    continue;
+                }
+                double next = gain + (t.lufs - m.lufs) / (t.lufs < m.lufs ? 1.0 : 0.8);
+                if (next > maxGain) { next = maxGain; capped = true; }
+                next = juce::jlimit (0.0, 30.0, next);
+                if (! peakOk) ceiling = juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - t.peakDb) - 0.05);
+                if (std::abs (next - gain) < 0.05 && peakOk) break;
+                gain = next;
+                lim->setQuietly (lim->indexOf ("gain_db"), (float) gain);
+                lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling);
             }
-            double next = gain + (t.lufs - m.lufs) / (t.lufs < m.lufs ? 1.0 : 0.8);
-            if (next > maxGain) { next = maxGain; capped = true; }
-            next = juce::jlimit (0.0, 30.0, next);
-            if (! peakOk) ceiling = juce::jlimit (-12.0, 0.0, ceiling - (m.truePeakDb - t.peakDb) - 0.05);
-            if (std::abs (next - gain) < 0.05 && peakOk) break;
-            gain = next;
-            lim->setQuietly (lim->indexOf ("gain_db"), (float) gain);
-            lim->setQuietly (lim->indexOf ("ceiling_db"), (float) ceiling);
+            unfreezeMix();
         }
+        catch (...) { rendering = false; unfreezeMix(); restoreAfterExport(); throw; }
+        // the file itself is the real thing (every stem through everything), and what's reported is read from it
         auto out = exportOpts.folder.getChildFile (songName() + " - Master - " + t.fileTag() + ".wav");
-        if (t.bits == 32 && std::abs (rate - (t.rate > 0 ? t.rate : session.sessionRate())) < 1) probe.copyFileTo (out);
-        else if (! session.renderMix (out, t.bits, {}, rate, t.bits == 16)) throw CommandError ("couldn't write " + out.getFullPathName().toStdString());
+        rendering = true;
+        const bool wrote = session.renderMix (out, t.bits, {}, rate, t.bits == 16);
+        rendering = false;
+        if (! wrote) { restoreAfterExport(); throw CommandError ("couldn't write " + out.getFullPathName().toStdString()); }
+        if (auto fm = analysis::measureFile (out); fm.ok) m = fm;
         exported.add (out.getFullPathName());
         probe.deleteFile();
         restoreAfterExport();
         summary.add (t.name + ": " + juce::String (m.lufs, 1) + " LUFS, true peak " + juce::String (m.truePeakDb, 1) + " dBFS, "
                      + (t.bits == 32 ? juce::String ("32-bit float") : juce::String (t.bits) + "-bit" + (t.bits == 16 ? " dithered" : ""))
                      + " at " + juce::String (rate / 1000.0, 1) + " kHz: " + out.getFileName()
+                     + (eased > 0.2 ? " (the last limiter eased " + juce::String (eased, 1) + " dB for this quieter target)" : juce::String())
                      + (capped && m.lufs < t.lufs - 0.3 ? " (short of " + juce::String (t.lufs, 0) + " LUFS: any louder would crunch)" : juce::String()));
         stepDone();
     }

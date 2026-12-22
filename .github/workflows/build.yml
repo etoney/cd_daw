@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel, windows-latest]   # the Intel Mac builds universal (arm64 + x86_64)
+        shard: [1, 2, 3]                       # the checks, in thirds side by side; the first job also builds and packages the app
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -35,21 +36,24 @@ jobs:
         run: cmake --build build --config Release --parallel --target DawTests
       - name: Run the checks (and take pictures of the window)
         shell: bash
+        env:
+          CDD_SHARD: ${{ matrix.shard }}/3
         run: |
           t=$(find build -type f \( -name DawTests -o -name DawTests.exe \) -perm -u+x | head -1)
           [ -n "$t" ] || t=$(find build -type f -name DawTests.exe | head -1)
           "$t" "$PWD/shots"
       - name: Crucible's Overlord (its tests, and Claude running the DAW end to end)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.shard == 1
         shell: bash
         run: |
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet ./overlord pytest
           t=$(find "$PWD/build" -type f -name DawTests -perm -u+x | head -1)
           cd overlord && CD_DAW_TESTS="$t" /tmp/venv/bin/python -m pytest -q tests -rs
       - name: Build the app
+        if: matrix.shard == 1
         run: cmake --build build --config Release --parallel --target Crucible
       - name: Universal, signed and notarized (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.shard == 1
         shell: bash
         env:
           MACOS_CERT_APP_P12: ${{ secrets.MACOS_CERT_APP_P12 }}
@@ -64,7 +68,7 @@ jobs:
           [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "::error::not universal"; exit 1; }
           mkdir -p out && bash scripts/mac-sign.sh "$app" "out/CDMC Crucible-macOS.zip"
       - name: Crucible's installer (macOS .pkg), test-installed here
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.shard == 1
         shell: bash
         env:
           MACOS_CERT_INSTALLER_P12: ${{ secrets.MACOS_CERT_INSTALLER_P12 }}
@@ -84,7 +88,7 @@ jobs:
           (cd /tmp/z && ditto -c -k --sequesterRsrc --keepParent "$D" "$GITHUB_WORKSPACE/out/$D.zip")
           rm "out/CDMC_Crucible-macOS.pkg"
       - name: Collect (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard == 1
         shell: bash
         run: |
           exe=$(find build -name "CDMC Crucible.exe" | head -1)
@@ -97,7 +101,7 @@ jobs:
           } > out/app/SOURCE.txt
           (cd out && 7z a -tzip "CDMC Crucible-Windows.zip" app > /dev/null)
       - name: Crucible's installer (Windows setup), test-installed here
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard == 1
         shell: pwsh
         run: |
           $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\([^ ]+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
@@ -149,9 +153,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots-${{ runner.os }}
+          name: shots-${{ runner.os }}-${{ matrix.shard }}
           path: shots
       - uses: actions/upload-artifact@v4
+        if: matrix.shard == 1
         with:
           name: app-${{ runner.os }}
           path: out/*.zip
