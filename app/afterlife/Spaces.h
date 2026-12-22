@@ -88,7 +88,25 @@ inline void fadeTail (juce::AudioBuffer<float>& ir, float fraction)
 
 //==============================================================================
 // A built-in space at the given decay (seconds to fall 60 dB), stereo, at the given sample rate.
+inline juce::AudioBuffer<float> buildSpaceFresh (int index, float decaySec, double sr);
+/** The same room, size and sample rate again (every render sets its reverbs up afresh): the last few built are kept. */
 inline juce::AudioBuffer<float> buildSpace (int index, float decaySec, double sr)
+{
+    struct Kept { int index; int decayCs; double sr; juce::AudioBuffer<float> ir; };
+    static std::vector<Kept> kept;
+    static juce::CriticalSection lock;
+    const int cs = juce::roundToInt (decaySec * 100.0f);
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& k : kept) if (k.index == index && k.decayCs == cs && k.sr == sr) return k.ir;
+    }
+    auto ir = buildSpaceFresh (index, decaySec, sr);
+    const juce::ScopedLock sl (lock);
+    if (kept.size() >= 8) kept.erase (kept.begin());
+    kept.push_back ({ index, cs, sr, ir });
+    return ir;
+}
+inline juce::AudioBuffer<float> buildSpaceFresh (int index, float decaySec, double sr)
 {
     using namespace irdetail;
     const auto& d = spaces()[(size_t) juce::jlimit (0, numBuiltInSpaces() - 1, index)];

@@ -193,7 +193,10 @@ public:
         for (int pos = 0; pos < n; pos += maxBlock)
         {
             const int len = juce::jmin (maxBlock, n - pos);
-            for (int c = 0; c < chans; ++c) dry.copyFrom (c, 0, b, c, start + pos, len);
+            // MIX at 100% on the whole track: all effect, so the dry sound isn't kept or blended
+            const float mixWanted = get ((int) paramDefs.size() - 1);   // mix is always the last setting
+            const bool allEffect = nSec == 0 && mixWanted >= 0.9999f && ! mixSmoothed.isSmoothing() && mixSmoothed.getCurrentValue() >= 0.9999f;
+            if (! allEffect) for (int c = 0; c < chans; ++c) dry.copyFrom (c, 0, b, c, start + pos, len);
             float* gate = nullptr;
             if (nSec > 0)
             {   // a section effect: its input is the sound inside its ranges only (10 ms fades in and out)
@@ -216,16 +219,21 @@ public:
             keyData = (keyed() && b.getNumChannels() > 2 && getSidechainSourceID().isValid()) ? b.getReadPointer (2, start + pos) : nullptr;
             blockTime = fc.editTime.getStart().inSeconds() + pos / sampleRate;   // where on the timeline this block starts
             juce::dsp::AudioBlock<float> block (b.getArrayOfWritePointers(), (size_t) chans, (size_t) (start + pos), (size_t) len);
-            const double msIn = meanSquare (b, chans, start + pos, len);
+            // rendering to a file: nobody's watching the panel's meters
+            const bool metered = offlineRenders().load (std::memory_order_relaxed) == 0;
+            const double msIn = metered ? meanSquare (b, chans, start + pos, len) : 0.0;
             process (block);
+            if (metered)
             {   // what goes in and comes out (before MIX), for the chain panel: about 300 ms of memory
                 const double msOut = meanSquare (b, chans, start + pos, len);
                 const float k = (float) (1.0 - std::exp (-len / (0.3 * sampleRate)));
                 levelIn.store (levelIn.load (std::memory_order_relaxed) + k * ((float) msIn - levelIn.load (std::memory_order_relaxed)), std::memory_order_relaxed);
                 levelOut.store (levelOut.load (std::memory_order_relaxed) + k * ((float) msOut - levelOut.load (std::memory_order_relaxed)), std::memory_order_relaxed);
             }
-            mixSmoothed.setTargetValue (get ((int) paramDefs.size() - 1));   // mix is always the last setting
+            if (allEffect) { dryStale = true; continue; }
+            mixSmoothed.setTargetValue (mixWanted);
             const int lat = latencySamples();
+            if (dryStale) { dryStale = false; for (auto& r : dryRing) std::fill (r.begin(), r.end(), 0.0f); }   // the dry sound wasn't being kept
             for (int i = 0; i < len; ++i)
             {
                 const float m = mixSmoothed.getNextValue();
@@ -245,7 +253,7 @@ public:
                 if (lat > 0) ringPos = (ringPos + 1) % lat;
             }
         }
-        te::sanitiseValues (b, start, n, 4.0f);
+        te::sanitiseValues (b, start, n, 64.0f);   // only a runaway (+36 dBFS) is stopped: a hot track with a big boost isn't clipped
     }
 
     /** The level going in and coming out of the effect (before MIX), dBFS RMS over about 300 ms; -100 when silent. */
@@ -275,6 +283,7 @@ protected:
 
     std::vector<float> dryRing[2];
     int ringPos = 0;
+    bool dryStale = false;
     // the section ranges, read on the message thread (load, undo, change) for the audio thread
     static constexpr int maxSections = 32;
     std::array<double, maxSections> secStart {}, secEnd {};
@@ -347,14 +356,20 @@ private:
     using C = juce::dsp::IIR::Coefficients<float>;
     static constexpr int bands = 8;
     static constexpr int nv = 19;
-    F f[bands][2];
+    eqd::Biquad f[bands];   // 64-bit: a low cut at 20 Hz stays exact at any sample rate
     float last[nv] {};
     bool used[bands] {};
-    void prepare (const juce::dsp::ProcessSpec&) override { for (auto& b : f) for (auto& x : b) x.reset(); std::fill (std::begin (last), std::end (last), -1.0f); }
-    void resetState() override { for (auto& b : f) for (auto& x : b) x.reset(); }
+    void prepare (const juce::dsp::ProcessSpec&) override { for (auto& b : f) b.reset(); std::fill (std::begin (last), std::end (last), -1.0f); }
+    void resetState() override { for (auto& b : f) b.reset(); }
 public:
     /** Band b's filter (0 high-pass, 1 low shelf, 2-5 bells, 6 high shelf, 7 low-pass) for settings v, in its character. */
     static C::Ptr band (int b, const float* v, double sr)
+    {
+        const auto c = bandNumbers (b, v, sr);
+        return new C ((float) c[0], (float) c[1], (float) c[2], 1.0f, (float) c[3], (float) c[4]);
+    }
+    /** The same filter as its numbers (b0, b1, b2, a1, a2), in 64-bit: what the sound goes through. */
+    static std::array<double, 5> bandNumbers (int b, const float* v, double sr)
     {
         const int ch = juce::jlimit (0, 2, juce::roundToInt (v[0]));
         const double nyq = sr * 0.499;
@@ -362,14 +377,14 @@ public:
         auto g = [] (float db) { return (double) juce::Decibels::decibelsToGain (db); };
         switch (b)
         {
-            case 0: return eqd::highPassC (sr, hz (v[1]));
-            case 1: return eqd::lowShelfC (sr, hz (v[2]), eqd::characterQ (ch, eqd::lowShelf, 0.71, v[3]), g (v[3]));
-            case 6: return eqd::highShelfC (sr, hz (v[16]), eqd::characterQ (ch, eqd::highShelf, 0.71, v[17]), g (v[17]));
-            case 7: return eqd::lowPassC (sr, hz (v[18]));
+            case 0: return eqd::design (eqd::highPass, sr, hz (v[1]), 0.7071, 1.0);
+            case 1: return eqd::design (eqd::lowShelf, sr, hz (v[2]), eqd::characterQ (ch, eqd::lowShelf, 0.71, v[3]), g (v[3]));
+            case 6: return eqd::design (eqd::highShelf, sr, hz (v[16]), eqd::characterQ (ch, eqd::highShelf, 0.71, v[17]), g (v[17]));
+            case 7: return eqd::design (eqd::lowPass, sr, hz (v[18]), 0.7071, 1.0);
             default:
             {
                 const int k = 4 + (b - 2) * 3;   // mid1 at v[4..6], mid2 at v[7..9], ...
-                return eqd::peak (sr, hz (v[k]), eqd::characterQ (ch, eqd::bell, v[k + 2], v[k + 1]), g (v[k + 1]));
+                return eqd::design (eqd::bell, sr, hz (v[k]), eqd::characterQ (ch, eqd::bell, v[k + 2], v[k + 1]), g (v[k + 1]));
             }
         }
     }
@@ -390,11 +405,7 @@ private:
         if (std::equal (std::begin (v), std::end (v), std::begin (last))) return;
         std::copy (std::begin (v), std::end (v), std::begin (last));
         const double sr = sampleRate;
-        for (int b = 0; b < bands; ++b)
-        {
-            auto c = band (b, v, sr);
-            for (auto& x : f[b]) *x.coefficients = *c;
-        }
+        for (int b = 0; b < bands; ++b) f[b].set (bandNumbers (b, v, sr));
         const bool u[bands] = { v[1] > 20.5f, std::abs (v[3]) > 0.01f, std::abs (v[5]) > 0.01f, std::abs (v[8]) > 0.01f,
                                 std::abs (v[11]) > 0.01f, std::abs (v[14]) > 0.01f, std::abs (v[17]) > 0.01f, v[18] < 19990.0f };
         std::copy (std::begin (u), std::end (u), std::begin (used));
@@ -402,13 +413,9 @@ private:
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         update();
-        for (size_t ch = 0; ch < blk.getNumChannels(); ++ch)
-        {
-            auto* d = blk.getChannelPointer (ch);
-            for (int b = 0; b < bands; ++b)
-                if (used[b])
-                    for (size_t i = 0; i < blk.getNumSamples(); ++i) d[i] = f[b][ch].processSample (d[i]);
-        }
+        float* ch[2] { blk.getChannelPointer (0), blk.getNumChannels() > 1 ? blk.getChannelPointer (1) : nullptr };
+        for (int b = 0; b < bands; ++b)
+            if (used[b]) f[b].process (ch, (int) juce::jmin ((size_t) 2, blk.getNumChannels()), (int) blk.getNumSamples());
     }
 };
 
@@ -2272,13 +2279,14 @@ public:
 private:
     using F = juce::dsp::IIR::Filter<float>;
     using C = juce::dsp::IIR::Coefficients<float>;
-    F detect[2], cut[2][2];
+    F detect[2];
+    eqd::Biquad cut[2];
     float env[2] {}, lastHz[2] { -1, -1 }, lastQ[2] {}, lastCut[2] { 99, 99 };
     void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
     void resetState() override
     {
         for (auto& d : detect) d.reset();
-        for (auto& b : cut) for (auto& f : b) f.reset();
+        for (auto& b : cut) b.reset();
         env[0] = env[1] = 0; lastHz[0] = lastHz[1] = -1; lastCut[0] = lastCut[1] = 99;
     }
     void process (juce::dsp::AudioBlock<float>& blk) override
@@ -2312,17 +2320,15 @@ private:
                 const float level = juce::Decibels::gainToDecibels (env[b] * 1.414f, -120.0f);
                 const float c = juce::jlimit (0.0f, depth, (level - thr) * 0.5f);   // 2:1 above the threshold, at most the depth
                 cutNow[b] = c;
-                if (std::abs (c - lastCut[b]) > 0.05f)
-                {
+                if (std::abs (c - lastCut[b]) > 0.02f)
+                {   // the cut glides there over these samples (no steps to hear)
+                    const bool first = lastCut[b] > 98.0f;
                     lastCut[b] = c;
-                    auto co = eqd::peak (sampleRate, f, q, juce::Decibels::decibelsToGain (-c));
-                    for (auto& fl : cut[b]) *fl.coefficients = *co;
+                    const auto co = eqd::design (eqd::bell, sampleRate, f, q, juce::Decibels::decibelsToGain (-c));
+                    if (first) cut[b].set (co); else cut[b].glideTo (co, len);
                 }
-                for (int ch = 0; ch < chans; ++ch)
-                {
-                    auto* d = blk.getChannelPointer ((size_t) ch) + pos;
-                    for (int i = 0; i < len; ++i) d[i] = cut[b][ch].processSample (d[i]);
-                }
+                float* ptrs[2] { blk.getChannelPointer (0) + pos, chans > 1 ? blk.getChannelPointer (1) + pos : nullptr };
+                cut[b].process (ptrs, juce::jmin (2, chans), len);
             }
         }
     }
@@ -2343,10 +2349,10 @@ public:
     std::atomic<float> duckNow { 0.0f };
 private:
     // the low end comes down with a low shelf that moves with the key: no phase trouble from splitting the sound
-    juce::dsp::IIR::Filter<float> shelf[2];
+    eqd::Biquad shelf;
     float env = 0, lastDuck = -1, lastHz = -1, gainNow = 1;
     void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
-    void resetState() override { for (auto& f : shelf) f.reset(); env = 0; lastDuck = -1; lastHz = -1; gainNow = 1; }
+    void resetState() override { shelf.reset(); env = 0; lastDuck = -1; lastHz = -1; gainNow = 1; }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         if (keyData == nullptr) { duckNow = 0; return; }   // nothing to listen to: the track goes through as it is
@@ -2378,18 +2384,15 @@ private:
                 gainNow = g;
                 continue;
             }
-            if (std::abs (duck - lastDuck) > 0.1f || hz != lastHz)
+            if (std::abs (duck - lastDuck) > 0.03f || hz != lastHz)
             {
+                const bool first = lastDuck < 0;
                 lastDuck = duck; lastHz = hz;
-                auto c = eqd::lowShelfC (sampleRate, juce::jmin ((double) hz, sampleRate * 0.45), 0.71f,
-                                                                            juce::Decibels::decibelsToGain (-duck));
-                for (auto& f : shelf) *f.coefficients = *c;
+                const auto c = eqd::design (eqd::lowShelf, sampleRate, juce::jmin ((double) hz, sampleRate * 0.45), 0.71, juce::Decibels::decibelsToGain (-duck));
+                if (first) shelf.set (c); else shelf.glideTo (c, len);
             }
-            for (int ch = 0; ch < chans; ++ch)
-            {
-                auto* d = blk.getChannelPointer ((size_t) ch) + pos;
-                for (int i = 0; i < len; ++i) d[i] = shelf[ch].processSample (d[i]);
-            }
+            float* ptrs[2] { blk.getChannelPointer (0) + pos, chans > 1 ? blk.getChannelPointer (1) + pos : nullptr };
+            shelf.process (ptrs, juce::jmin (2, chans), len);
         }
     }
 };
@@ -2410,15 +2413,16 @@ public:
     std::atomic<float> cutNow { 0.0f };
 private:
     using C = juce::dsp::IIR::Coefficients<float>;
-    juce::dsp::IIR::Filter<float> detect, shelf[2];
+    juce::dsp::IIR::Filter<float> detect, detectR;
+    eqd::Biquad shelf;
     float envS = 0, envF = 0, lastCut = -1, lastHz = -1;
     juce::AudioBuffer<float> orig;
     void prepare (const juce::dsp::ProcessSpec& s) override { orig.setSize (2, (int) s.maximumBlockSize); resetState(); }
-    void resetState() override { detect.reset(); for (auto& f : shelf) f.reset(); envS = envF = 0; lastCut = lastHz = -1; }
+    void resetState() override { detect.reset(); detectR.reset(); shelf.reset(); envS = envF = 0; lastCut = lastHz = -1; }
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         const float hz = (float) juce::jmin ((double) p ("freq_hz"), sampleRate * 0.45);
-        if (hz != lastHz) { lastHz = hz; *detect.coefficients = *C::makeHighPass (sampleRate, hz, 0.7f); lastCut = -1; }
+        if (hz != lastHz) { lastHz = hz; auto dc = C::makeHighPass (sampleRate, hz, 0.7f); *detect.coefficients = *dc; *detectR.coefficients = *dc; lastCut = -1; }
         const float thr = p ("threshold_db"), most = p ("amount_db");
         const float att = std::exp (-1.0f / (float) (0.0008 * sampleRate));
         const float rel = std::exp (-1.0f / (float) (p ("release_ms") * 0.001 * sampleRate));
@@ -2430,8 +2434,16 @@ private:
             const int len = juce::jmin (16, n - pos);
             for (int i = 0; i < len; ++i)
             {
-                const float x = chans > 1 ? 0.5f * (blk.getSample (0, pos + i) + blk.getSample (1, pos + i)) : blk.getSample (0, pos + i);
-                const float s = std::abs (detect.processSample (x)), f = std::abs (x);
+                // each side on its own (their power together), so an "s" panned to one side, or out of phase between
+                // the sides, counts for what it is; a centred voice reads exactly as before
+                float s, f;
+                if (chans > 1)
+                {
+                    const float l = blk.getSample (0, pos + i), r = blk.getSample (1, pos + i);
+                    const float sl = detect.processSample (l), sr2 = detectR.processSample (r);
+                    s = std::sqrt (0.5f * (sl * sl + sr2 * sr2)); f = std::sqrt (0.5f * (l * l + r * r));
+                }
+                else { const float x = blk.getSample (0, pos + i); s = std::abs (detect.processSample (x)); f = std::abs (x); }
                 envS = s > envS ? att * envS + (1 - att) * s : rel * envS + (1 - rel) * s;
                 envF = f > envF ? att * envF + (1 - att) * f : rel * envF + (1 - rel) * f;
             }
@@ -2439,17 +2451,15 @@ private:
             const float ratio = envF > 1.0e-4f ? juce::Decibels::gainToDecibels (envS / envF) : -100.0f;
             const float cut = juce::jlimit (0.0f, most, ratio - thr);
             cutNow = cut;
-            if (std::abs (cut - lastCut) > 0.1f)
+            if (std::abs (cut - lastCut) > 0.03f)
             {
+                const bool first = lastCut < 0;
                 lastCut = cut;
-                auto c = eqd::highShelfC (sampleRate, hz, 0.71f, juce::Decibels::decibelsToGain (-cut));
-                for (auto& f : shelf) *f.coefficients = *c;
+                const auto c = eqd::design (eqd::highShelf, sampleRate, hz, 0.71, juce::Decibels::decibelsToGain (-cut));
+                if (first) shelf.set (c); else shelf.glideTo (c, len);
             }
-            for (int ch = 0; ch < chans; ++ch)
-            {
-                auto* d = blk.getChannelPointer ((size_t) ch) + pos;
-                for (int i = 0; i < len; ++i) d[i] = shelf[ch].processSample (d[i]);
-            }
+            float* ptrs[2] { blk.getChannelPointer (0) + pos, chans > 1 ? blk.getChannelPointer (1) + pos : nullptr };
+            shelf.process (ptrs, juce::jmin (2, chans), len);
         }
         if (listen)   // only what was taken out
             for (int ch = 0; ch < chans; ++ch)
@@ -2478,61 +2488,86 @@ public:
     /** The peaks it's holding down right now (Hz, dB cut), for the screen. */
     std::atomic<float> slotHz[slots] {}, slotCut[slots] {};
 private:
-    static constexpr int fftOrder = 11, fftSize = 1 << fftOrder, hop = 512;
-    juce::dsp::FFT fft { fftOrder };
-    juce::dsp::WindowingFunction<float> window { (size_t) fftSize, juce::dsp::WindowingFunction<float>::hann };
-    std::vector<float> ring = std::vector<float> ((size_t) fftSize, 0.0f), work = std::vector<float> ((size_t) fftSize * 2, 0.0f);
-    std::vector<float> mag = std::vector<float> ((size_t) fftSize / 2, 0.0f), avgPow = std::vector<float> ((size_t) fftSize / 2, 0.0f), smooth = std::vector<float> ((size_t) fftSize / 2, 0.0f);
-    int ringPos = 0, sinceHop = 0;
-    struct Slot { float hz = 0, target = 0, cut = 0, lastCut = -1, lastHz = -1, lastQ = -1; juce::dsp::IIR::Filter<float> f[2]; };
+    // the look: 2048 points at 44.1/48 kHz, 4096 at 88.2/96, 8192 above, so it sees the same detail at any sample rate
+    int fftOrder = 11, fftSize = 1 << 11, hop = 512;
+    std::unique_ptr<juce::dsp::FFT> fft;
+    std::unique_ptr<juce::dsp::WindowingFunction<float>> window;
+    std::vector<float> ring[2], work, mag, avgPow, smooth, sums;
+    int ringPos = 0, sinceHop = 0, heardChans = 1;
+    struct Slot { float hz = 0, target = 0, cut = 0, lastCut = -1, lastHz = -1, lastQ = -1; eqd::Biquad f; };
     Slot slot[slots];
-    void prepare (const juce::dsp::ProcessSpec&) override { resetState(); }
+    void prepare (const juce::dsp::ProcessSpec& s) override
+    {
+        fftOrder = s.sampleRate > 100000.0 ? 13 : s.sampleRate > 50000.0 ? 12 : 11;
+        fftSize = 1 << fftOrder; hop = fftSize / 4;
+        fft = std::make_unique<juce::dsp::FFT> (fftOrder);
+        window = std::make_unique<juce::dsp::WindowingFunction<float>> ((size_t) fftSize, juce::dsp::WindowingFunction<float>::hann);
+        for (auto& r : ring) r.assign ((size_t) fftSize, 0.0f);
+        work.assign ((size_t) fftSize * 2, 0.0f);
+        for (auto* v : { &mag, &avgPow, &smooth }) v->assign ((size_t) fftSize / 2, 0.0f);
+        sums.assign ((size_t) fftSize / 2 + 1, 0.0f);
+        resetState();
+    }
     void resetState() override
     {
-        std::fill (ring.begin(), ring.end(), 0.0f); std::fill (avgPow.begin(), avgPow.end(), 0.0f); ringPos = sinceHop = 0;
+        for (auto& r : ring) std::fill (r.begin(), r.end(), 0.0f);
+        std::fill (avgPow.begin(), avgPow.end(), 0.0f); ringPos = sinceHop = 0;
         for (auto& s : slot) { s = Slot(); }
     }
     void analyse()
     {
-        for (int i = 0; i < fftSize; ++i) work[(size_t) i] = ring[(size_t) ((ringPos + i) % fftSize)];
-        std::fill (work.begin() + fftSize, work.end(), 0.0f);
-        window.multiplyWithWindowingTable (work.data(), (size_t) fftSize);
-        fft.performFrequencyOnlyForwardTransform (work.data());
         const int bins = fftSize / 2;
+        // each side on its own, their power together: a ring on a part panned to one side, or out of phase between
+        // the sides, counts for what it is (a centred sound reads exactly as it did)
+        for (int c = 0; c < heardChans; ++c)
+        {
+            for (int i = 0; i < fftSize; ++i) work[(size_t) i] = ring[c][(size_t) ((ringPos + i) & (fftSize - 1))];
+            std::fill (work.begin() + fftSize, work.end(), 0.0f);
+            window->multiplyWithWindowingTable (work.data(), (size_t) fftSize);
+            fft->performFrequencyOnlyForwardTransform (work.data());
+            const float w = heardChans > 1 ? 0.5f : 1.0f;
+            for (int k = 0; k < bins; ++k) { const float pw = w * work[(size_t) k] * work[(size_t) k]; if (c == 0) smooth[(size_t) k] = pw; else smooth[(size_t) k] += pw; }
+        }
+        // the size of the look doesn't change the numbers (a 4096-point look reads 6 dB higher than a 2048 one otherwise)
+        const float norm = (2048.0f / (float) fftSize) * (2048.0f / (float) fftSize);
         // averaged over the last few looks, so the natural flicker of noise and cymbals isn't mistaken for a ring
         for (int k = 0; k < bins; ++k)
         {
-            const float pw = work[(size_t) k] * work[(size_t) k];
-            avgPow[(size_t) k] = avgPow[(size_t) k] * 0.85f + pw * 0.15f;
+            avgPow[(size_t) k] = avgPow[(size_t) k] * 0.85f + smooth[(size_t) k] * norm * 0.15f;
             mag[(size_t) k] = 10.0f * std::log10 (avgPow[(size_t) k] + 1.0e-18f);
         }
-        // the spectrum's general shape: each bin against about a third of an octave around it
+        // the spectrum's general shape: each bin against about a third of an octave around it (a running sum)
+        sums[0] = 0; for (int k = 0; k < bins; ++k) sums[(size_t) k + 1] = sums[(size_t) k] + mag[(size_t) k];
         for (int k = 1; k < bins; ++k)
         {
-            const int w = juce::jmax (2, k / 8);
-            float sum = 0; int cnt = 0;
-            for (int j = juce::jmax (1, k - w); j <= juce::jmin (bins - 1, k + w); ++j) { sum += mag[(size_t) j]; ++cnt; }
-            smooth[(size_t) k] = sum / (float) cnt;
+            const int w = juce::jmax (2, k / 8), a = juce::jmax (1, k - w), b = juce::jmin (bins - 1, k + w);
+            smooth[(size_t) k] = (sums[(size_t) b + 1] - sums[(size_t) a]) / (float) (b - a + 1);
         }
         const double binHz = sampleRate / fftSize;
         const float lo = p ("low_hz"), hi = juce::jmin (p ("high_hz"), (float) (sampleRate * 0.45));
         const float sens = p ("sensitivity_db"), depth = p ("depth_db");
         const float floorDb = -70.0f;   // nothing to tame in near-silence
-        struct Peak { float hz, excess; };
-        std::vector<Peak> peaks;
+        struct Peak { float hz = 0, excess = 0; };
+        Peak peaks[slots]; int numPeaks = 0;   // the biggest few, kept in order (nothing allocated)
         for (int k = 2; k < bins - 2; ++k)
         {
             const float f = (float) (k * binHz);
             if (f < lo || f > hi) continue;
             const float e = mag[(size_t) k] - smooth[(size_t) k];
             if (e > sens && mag[(size_t) k] > floorDb && mag[(size_t) k] >= mag[(size_t) k - 1] && mag[(size_t) k] >= mag[(size_t) k + 1])
-                peaks.push_back ({ f, e });
+            {
+                int at = numPeaks;
+                while (at > 0 && peaks[at - 1].excess < e) --at;
+                if (at >= slots) continue;
+                for (int j = juce::jmin (numPeaks, slots - 1); j > at; --j) peaks[j] = peaks[j - 1];
+                peaks[at] = { f, e };
+                numPeaks = juce::jmin (slots, numPeaks + 1);
+            }
         }
-        std::sort (peaks.begin(), peaks.end(), [] (const Peak& a, const Peak& b) { return a.excess > b.excess; });
-        if ((int) peaks.size() > slots) peaks.resize (slots);
         bool used[slots] {};
-        for (auto& pk : peaks)
+        for (int n = 0; n < numPeaks; ++n)
         {   // the slot already near this frequency, else a free one
+            const auto& pk = peaks[n];
             int best = -1; float bestD = 1.0e9f;
             for (int s = 0; s < slots; ++s)
                 if (! used[s] && slot[s].target > 0 && std::abs (std::log2 (slot[s].hz / pk.hz)) < 0.15f && std::abs (slot[s].hz - pk.hz) < bestD)
@@ -2548,6 +2583,8 @@ private:
     void process (juce::dsp::AudioBlock<float>& blk) override
     {
         const int n = (int) blk.getNumSamples(), chans = (int) blk.getNumChannels();
+        if (fft == nullptr || chans < 1) return;
+        heardChans = juce::jmin (2, chans);
         const float q = p ("sharpness");
         const float speed = std::exp (-16.0f / (float) (p ("speed_ms") * 0.001 * sampleRate));   // per 16 samples
         for (int pos = 0; pos < n; pos += 16)
@@ -2555,28 +2592,28 @@ private:
             const int len = juce::jmin (16, n - pos);
             for (int i = 0; i < len; ++i)
             {
-                ring[(size_t) ringPos] = chans > 1 ? 0.5f * (blk.getSample (0, pos + i) + blk.getSample (1, pos + i)) : blk.getSample (0, pos + i);
-                ringPos = (ringPos + 1) % fftSize;
+                ring[0][(size_t) ringPos] = blk.getSample (0, pos + i);
+                if (chans > 1) ring[1][(size_t) ringPos] = blk.getSample (1, pos + i);
+                ringPos = (ringPos + 1) & (fftSize - 1);
             }
             sinceHop += len;
             if (sinceHop >= hop) { sinceHop = 0; analyse(); }
+            float* ptrs[2] { blk.getChannelPointer (0) + pos, chans > 1 ? blk.getChannelPointer (1) + pos : nullptr };
             for (int s = 0; s < slots; ++s)
             {
                 auto& sl = slot[s];
                 sl.cut = sl.target + (sl.cut - sl.target) * speed;
                 slotHz[s] = sl.hz; slotCut[s] = sl.cut;
                 if (sl.cut < 0.05f && sl.target <= 0) continue;
-                if (std::abs (sl.cut - sl.lastCut) > 0.1f || sl.hz != sl.lastHz || q != sl.lastQ)
-                {
+                if (std::abs (sl.cut - sl.lastCut) > 0.03f || sl.hz != sl.lastHz || q != sl.lastQ)
+                {   // a cut that's already working glides; one just starting (or moved to a new peak while idle) is set
+                    const bool moved = sl.hz != sl.lastHz || q != sl.lastQ;
+                    const bool atOnce = sl.lastCut < 0 || (moved && sl.cut < 0.3f);
                     sl.lastCut = sl.cut; sl.lastHz = sl.hz; sl.lastQ = q;
-                    auto c = eqd::peak (sampleRate, sl.hz, q, juce::Decibels::decibelsToGain (-sl.cut));
-                    for (auto& f : sl.f) *f.coefficients = *c;
+                    const auto c = eqd::design (eqd::bell, sampleRate, sl.hz, q, juce::Decibels::decibelsToGain (-sl.cut));
+                    if (atOnce) sl.f.set (c); else sl.f.glideTo (c, len);
                 }
-                for (int ch = 0; ch < chans; ++ch)
-                {
-                    auto* d = blk.getChannelPointer ((size_t) ch) + pos;
-                    for (int i = 0; i < len; ++i) d[i] = sl.f[ch].processSample (d[i]);
-                }
+                sl.f.process (ptrs, heardChans, len);
             }
         }
     }

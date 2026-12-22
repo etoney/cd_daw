@@ -94,6 +94,8 @@ struct DawEngineBehaviour : public te::EngineBehaviour
         l.maxPluginsOnTrack = 32;
         return l;
     }
+    /** New clips are converted with the engine's best method when their rate isn't the render's. */
+    ClipDefaults getClipDefaults() override { ClipDefaults d; d.resamplingQuality = te::ResamplingQuality::sincBest; return d; }
 };
 
 inline std::unique_ptr<te::Engine> makeEngine (const juce::String& name)
@@ -1427,7 +1429,7 @@ public:
         p.bitDepth = bitDepth;
         p.sampleRateForAudio = sampleRate > 0 ? sampleRate : sessionRate();
         p.ditheringEnabled = dither && bitDepth < 32;
-        p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
+        p.blockSizeForAudio = renderBlock;   // the same on every computer, whatever the audio device's buffer
         p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (renderTail()) };   // reverb and echo tails ring out
         if (range.getLength() > 0)   // just part of it (measuring)
             p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + renderTail())) };
@@ -1435,7 +1437,9 @@ public:
         p.useMasterPlugins = true;
         p.canRenderInMono = false;
         out.deleteFile();
+        trace ("render mix");
         const bool ok = te::Renderer::renderToFile ("Mix", p) == out && out.existsAsFile();
+        trace ("rendered mix");
         return ok && ! RenderControl::stop.load();
     }
 
@@ -1563,7 +1567,7 @@ public:
         p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
         p.bitDepth = bitDepth;
         p.sampleRateForAudio = sessionRate();
-        p.blockSizeForAudio = juce::jmax (64, engine.getDeviceManager().getBlockSize());
+        p.blockSizeForAudio = renderBlock;   // the same on every computer, whatever the audio device's buffer
         p.time = { 0s, te::toPosition (len) + te::TimeDuration::fromSeconds (renderTail()) };
         if (range.getLength() > 0)   // just part of it (measuring)
             p.time = { te::TimePosition::fromSeconds (range.getStart()), te::TimePosition::fromSeconds (juce::jmin (range.getEnd(), len.inSeconds() + renderTail())) };
@@ -1577,11 +1581,35 @@ public:
         return ok && ! RenderControl::stop.load();
     }
 
+    /** Every render works in blocks this long: a small device buffer would only slow it down, and the same session
+        comes out the same on any computer. */
+    static constexpr int renderBlock = 1024;
     /** The rate the session plays and renders at (the audio device's). */
     double sessionRate() const
     {
+        // the stems' own rate (the one most of them have): nothing is converted on the way through, whatever the
+        // sound card happens to be set to. No stems yet: the audio device's.
+        std::map<int, int> count;
+        for (auto* t : te::getAudioTracks (*editPtr))
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::AudioClipBase*> (c))
+                    if (const double r = w->getAudioFile().getSampleRate(); r >= 8000.0) ++count[juce::roundToInt (r)];
+        int best = 0, most = 0;
+        for (auto& [r, n] : count) if (n > most || (n == most && r > best)) { best = r; most = n; }
+        if (best > 0) return (double) best;
         const double sr = engine.getDeviceManager().getSampleRate();
         return sr > 0 ? sr : 44100.0;
+    }
+    /** Every clip is converted with the engine's best method (sinc) whenever its rate isn't the one being played or
+        rendered at; the engine's own default (Lagrange) loses some top end. No undo step. */
+    void bestConversion()
+    {
+        const auto best = juce::VariantConverter<te::ResamplingQuality>::toVar (te::ResamplingQuality::sincBest);
+        for (auto* t : te::getAudioTracks (*editPtr))
+            for (auto* c : t->getClips())
+                if (auto* w = dynamic_cast<te::AudioClipBase*> (c))
+                    if (w->getResamplingQuality() != te::ResamplingQuality::sincBest)
+                        w->state.setProperty (te::IDs::resamplingQuality, best, nullptr);
     }
     static juce::Colour trackColour (int i)
     {
@@ -1610,6 +1638,7 @@ private:
                         t->state.setProperty (te::IDs::colour, roleColour ("FX", t->getIndexInEditTrackList()).toString(), nullptr);   // no undo step
                 }
         }
+        bestConversion();
         editPtr->getTransport().ensureContextAllocated();
         if (onEditChanged) onEditChanged();
     }

@@ -30,6 +30,20 @@ else()
     FetchContent_MakeAvailable(tracktion)
     set(TE_DIR ${tracktion_SOURCE_DIR})
 endif()
+# The engine's renderer waits half a second of real time before every render ("to give plugins time to warm up").
+# Crucible's effects are ready when they're set up, and a MIX makes hundreds of renders: the wait is kept only for
+# real-time renders.
+set(_nrc_file ${TE_DIR}/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp)
+file(READ ${_nrc_file} _nrc)
+string(FIND "${_nrc}" "if (r.realTimeRender) juce::Thread::sleep ((int) (blockLength" _nrc_done)
+if(_nrc_done EQUAL -1)
+    string(REPLACE "juce::Thread::sleep ((int) (blockLength.inSeconds() * 1000));"
+                   "if (r.realTimeRender) juce::Thread::sleep ((int) (blockLength.inSeconds() * 1000));" _nrc_new "${_nrc}")
+    if(_nrc_new STREQUAL _nrc)
+        message(FATAL_ERROR "The engine's render wait wasn't found: check tracktion_NodeRenderContext.cpp")
+    endif()
+    file(WRITE ${_nrc_file} "${_nrc_new}")
+endif()
 add_subdirectory(${TE_DIR}/modules tracktion)
 
 set(DAW_DEFS

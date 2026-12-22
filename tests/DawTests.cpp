@@ -3175,6 +3175,30 @@ int main (int argc, char** argv)
             v.showMasterPage (false);
         }
     }
+    if (only == "timing")
+    {
+        auto enginePtr = cdd::makeEngine ("DawTestsTiming");
+        cdd::Session s (*enginePtr); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto td = dir.getChildFile ("timing"); td.createDirectory();
+        const char* names[] = { "Kick","Snare","Toms","Overheads","Hi Hat","Room","Bass DI","Bass Amp","Rhythm Gtr L","Rhythm Gtr R","Rhythm Gtr 2L","Rhythm Gtr 2R","Lead Gtr","Clean Gtr","Acoustic Gtr","Piano","Synth Pad","Strings","Lead Vox","Lead Vox Double","BGV 1","BGV 2","BGV 3","BGV 4" };
+        const double sr = 48000; const int n = (int) (60 * sr);
+        juce::Array<juce::File> files; juce::Random r (3);
+        auto make = [&] (const juce::String& nm, double f, float g) {
+            juce::AudioBuffer<float> b (2, n);
+            for (int i = 0; i < n; ++i) { const double t = i / sr; float v = 0; for (int h = 1; h < 12; ++h) v += (float) (std::sin (6.2831853 * f * h * t + h) / h); v = g * v * (float) (0.6 + 0.4 * std::sin (t * 3)) + 0.02f * g * (r.nextFloat() - 0.5f); b.setSample (0, i, v); b.setSample (1, i, v * 0.9f); }
+            auto out = td.getChildFile (nm + ".wav"); out.deleteFile(); juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (out.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24)); w->writeFromAudioSampleBuffer (b, 0, n); w.reset(); return out; };
+        int k = 0; for (auto* nm : names) { files.add (make (nm, 55.0 * (1 + (k % 9)), 0.2f)); ++k; }
+        auto ref = make ("Reference", 110, 0.5f);
+        s.addStems (files); pump (1000);
+        ai.run ("references", cdd::obj ({ { "action", "add" }, { "path", ref.getFullPathName() } }));
+        cdd::traceOn() = true;
+        const auto t0 = juce::Time::getMillisecondCounter();
+        am.runNow ("mix");
+        std::fprintf (stderr, "TOTAL mix ms %u\n", juce::Time::getMillisecondCounter() - t0);
+        cdd::traceOn() = false;
+    }
     if (only.isEmpty() || only == "drumview")
     {   // which way stereo drum stems were mixed, read from a toms stem: high toms one side, the floor tom the other
         auto fd = dir.getChildFile ("drumview"); fd.createDirectory();
