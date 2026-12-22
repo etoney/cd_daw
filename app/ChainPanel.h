@@ -1157,7 +1157,7 @@ private:
             g.setColour (neo::teal); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.2f);
             auto area = getLocalBounds().reduced (14, 8);
             g.setFont (neo::caps (10.5f)); g.setColour (neo::teal);
-            g.drawText ("CLAUDE'S REVIEW  /  " + stageName (review["stage"].toString()), area.removeFromTop (18), juce::Justification::centredLeft);
+            g.drawText ((getWidth() < 320 ? "CLAUDE  /  " : "CLAUDE'S REVIEW  /  ") + stageName (review["stage"].toString()), area.removeFromTop (18), juce::Justification::centredLeft);
             g.setFont (neo::caps (8.5f)); g.setColour (neo::textFaint);
             g.drawText (review["when"].toString(), getLocalBounds().reduced (14, 8).removeFromTop (18), juce::Justification::centredRight);
             area.removeFromTop (6);
