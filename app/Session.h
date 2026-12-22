@@ -94,6 +94,8 @@ struct DawEngineBehaviour : public te::EngineBehaviour
         l.maxPluginsOnTrack = 32;
         return l;
     }
+    /** The engine would open every input and output by itself: makeEngine opens the outputs only. */
+    bool autoInitialiseDeviceManager() override { return false; }
     /** New clips are converted with the engine's best method when their rate isn't the render's. */
     ClipDefaults getClipDefaults() override { ClipDefaults d; d.resamplingQuality = te::ResamplingQuality::sincBest; return d; }
 };
@@ -101,6 +103,14 @@ struct DawEngineBehaviour : public te::EngineBehaviour
 inline std::unique_ptr<te::Engine> makeEngine (const juce::String& name)
 {
     auto e = std::make_unique<te::Engine> (name, std::make_unique<DawUIBehaviour>(), std::make_unique<DawEngineBehaviour>());
+    // outputs only: Crucible never records, and an open input lights the Mac's orange microphone dot
+    e->getDeviceManager().initialise (0, 2);
+    auto& adm = e->getDeviceManager().deviceManager;
+    if (auto setup = adm.getAudioDeviceSetup(); setup.inputDeviceName.isNotEmpty())   // settings saved before this kept one
+    {
+        setup.inputDeviceName = {}; setup.inputChannels.clear(); setup.useDefaultInputChannels = false;
+        adm.setAudioDeviceSetup (setup, true);
+    }
     registerEffects (*e);
     e->getPluginManager().createBuiltInType<MeterTap>();
     return e;

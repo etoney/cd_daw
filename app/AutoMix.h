@@ -100,7 +100,7 @@ public:
             if (! o.stems && ! o.mix && o.masters.isEmpty()) throw CommandError ("nothing to export: stems, mix and/or masters");
             exportOpts = o;
         }
-        if (cmd == "mix") withPitch = (bool) args.getProperty ("pitch", false);
+        if (cmd == "mix") withPitch = (bool) args.getProperty ("pitch", true);
         if ((bool) args.getProperty ("wait", false)) return runNow (cmd);
         return start (cmd);
     }
@@ -226,8 +226,8 @@ public:
                 if (const double d = bandLeftOverRightDb (fileOf (t), 6000.0f, 0.0f); std::abs (d) >= 1.5) return d;
         return 0.0;
     }
-    /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). Off unless
-        asked for: MIX then adds no Pitch anywhere. */
+    /** Pitch correction in this MIX: the user answers when starting MIX (Claude passes pitch=true/false). On unless
+        it's turned off there; off, MIX adds no Pitch anywhere. */
     bool withPitch = false;
     void setLazyMode (bool on) { session.edit().state.setProperty ("cdLazy", on, nullptr); }
     bool isRunning() const { return inStep || ! tasks.empty(); }   // the step in progress counts: MIX isn't done until it ends
@@ -250,6 +250,7 @@ public:
         {
             session.edit().state.setProperty (stageId, "mixed", nullptr);
             saveSnapshot();   // what the user changes from here on is theirs: REFINE keeps it
+            session.edit().state.removeProperty (mixMarkId, nullptr);   // unfinished: REFINE has work to do even if nothing changes
             summary.add ("You stopped it at \"" + where + "\". Make your changes, then REFINE carries on and keeps them.");
         }
         else if (runKind == "export")
@@ -282,6 +283,13 @@ public:
         if (stage() == "stems") return false;
         const auto was = session.edit().state[Session::mixedTowardId].toString(), now = session.referenceKey();
         return was.isNotEmpty() && now.isNotEmpty() && was != now;
+    }
+    /** Anything that shapes the mix is different from how the last MIX or REFINE left it (or that one didn't finish, or
+        the mix is from before Crucible kept track): there's something for REFINE to do. Quick: nothing is listened to. */
+    bool mixTouched()
+    {
+        const auto was = session.edit().state[mixMarkId].toString();
+        return was.isEmpty() || was != mixMark (control.run ("session", {}));
     }
     juce::String stage() const { auto s = session.edit().state[stageId].toString(); return s.isEmpty() ? juce::String ("stems") : s; }
     juce::String doing() const { return doingNow; }
@@ -504,7 +512,7 @@ private:
     };
     static inline const juce::Identifier stageId { "cdStage" }, snapId { "cdAutoSnapshot" }, locksId { "cdAutoLocks" },
                                          pushId { "cdDynPush" }, clipPushId { "cdClipPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" },
-                                         cleanedId { "cdCleaned" };
+                                         cleanedId { "cdCleaned" }, mixMarkId { "cdMixMark" }, mixCopyId { "cdMixCopy" };
 
     Session& session;
     DawControl& control;
@@ -821,6 +829,58 @@ private:
             if ((bool) fx->state[masteringId]) ids.add (fx->itemID.toString());
         return ids;
     }
+    /** The whole mix in one mark: every level, pan, mute, effect and trim, the clips, buses and section levels, where
+        the vocals sit and the reference. More than findUserChanges looks at (that one finds what to keep): a new stem, a
+        moved clip or a second change to a kept effect counts here too. The master fader and MASTER's stages don't, nor
+        do solo, names and notes: REFINE has nothing to do about those. */
+    juce::String mixMark (const juce::var& s) const
+    {
+        juce::String m = juce::JSON::toString (snapshotOf (s), true);
+        if (auto* a = s["tracks"].getArray())
+            for (auto& t : *a)
+            {
+                m << "|" << t["id"].toString() << t["role"].toString() << "/" << t["folder"].toString() << "/" << t["trim_db"].toString();
+                if (auto* cl = t["clips"].getArray())
+                    for (auto& c : *cl)
+                        m << ";" << c["file"].toString().replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false) << "," << c["start"].toString()
+                          << "," << c["end"].toString() << "," << c["offset"].toString() << "," << c["fade_in"].toString() << "," << c["fade_out"].toString()
+                          << "," << c["fade_shapes"].toString();
+            }
+        if (auto* a = s["sections"].getArray())
+            for (auto& x : *a)
+                if (std::abs ((double) x["gain_db"]) > 0.001)
+                    m << "|section " << x["start"].toString() << "-" << x["end"].toString() << " " << x["gain_db"].toString();
+        m << "|vocals " << vocalPlacement() << "|" << session.referenceKey();
+        return juce::String (m.length()) + "-" + juce::String::toHexString (m.hashCode64());
+    }
+    /** A copy of the mix (-6 dBFS true peak, no mastering) in the exports folder. */
+    void saveMixCopy (const juce::String& ending, const juce::String& words)
+    {
+        auto dir = exportFolder();
+        dir.createDirectory();
+        auto out = dir.getNonexistentChildFile (songName() + ending, ".wav", false);
+        if (! session.renderMix (out, 24)) return;
+        exported.add (out.getFullPathName());
+        summary.add (words + out.getFullPathName());
+        session.edit().state.setProperty (mixCopyId, out.getFullPathName(), nullptr);
+    }
+    /** Lazy Mode's START REFINE with nothing changed since the last MIX or REFINE: the mix stays exactly as it is. */
+    void skipRefine()
+    {
+        summary.add ("No changes since the mix, so REFINE was skipped: the mix stays exactly as it was.");
+        masteringOff();
+        if (const auto had = session.edit().state[mixCopyId].toString(); had.isNotEmpty() && juce::File::isAbsolutePath (had) && juce::File (had).existsAsFile())
+            summary.add ("A copy of the mix: " + had);
+        else
+        {
+            say ("Saving a copy of the mix");
+            saveMixCopy (" - Mix", "A copy of the mix: ");
+        }
+        if (stopping) return;
+        runKind = "master"; fraction = 0; pass = 0; masterFile = juce::File();
+        tasks.push_back ([this] { masterStart(); });
+        say ("Nothing to refine; mastering next (Lazy Mode)");
+    }
     void saveSnapshot()
     {
         session.edit().state.setProperty (snapId, juce::JSON::toString (snapshotOf (control.run ("session", {})), true), nullptr);
@@ -1009,6 +1069,9 @@ private:
         }
         const bool mixedBefore = session.edit().state[snapId].toString().isNotEmpty();
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
+        if (refine && lazyMode() && ! mixTouched()) { skipRefine(); return; }
+        session.edit().state.removeProperty (mixMarkId, nullptr);   // until this one finishes
+        session.edit().state.removeProperty (mixCopyId, nullptr);
         if (refine)
         {
             goneBack.clear();
@@ -1229,7 +1292,7 @@ private:
         applyAll (steps); steps.clear();
         if (added > 0) summary.add ("Built starting chains (" + juce::String (added) + " effects) for what's on each track.");
 
-        // pitch: only if the user asked for it when starting MIX; then a vocal gets Pitch (Natural, the song's key)
+        // pitch: unless the user turned it off when starting MIX; a vocal gets Pitch (Natural, the song's key)
         // only where held notes are clearly off
         if (withPitch) addPitchWhereNeeded (heard);
 
@@ -2580,13 +2643,11 @@ private:
         if (runKind == "refine" || (runKind == "mix" && lazyMode() && ! stopping))
         {   // a copy of the mix (-6 dBFS true peak, no mastering), in the exports folder, so you have it: after REFINE, and
             // after a Lazy MIX (it goes straight on to MASTER, so there's no REFINE to save one)
-            auto dir = exportFolder();
-            dir.createDirectory();
             const bool refined = runKind == "refine";
-            auto out = dir.getNonexistentChildFile (songName() + (refined ? " - Refined Mix" : " - Mix"), ".wav", false);
-            if (session.renderMix (out, 24)) { exported.add (out.getFullPathName()); summary.add (juce::String (refined ? "A copy of the refined mix: " : "A copy of the mix: ") + out.getFullPathName()); }
+            saveMixCopy (refined ? " - Refined Mix" : " - Mix", refined ? "A copy of the refined mix: " : "A copy of the mix: ");
         }
         saveSnapshot();
+        if (! stopping) session.edit().state.setProperty (mixMarkId, mixMark (control.run ("session", {})), nullptr);
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
         if ((runKind == "mix" || runKind == "refine") && ! stopping)
         {
@@ -3049,6 +3110,9 @@ private:
                          + juce::String (refM.plr, 1) + "): it may sound squashed. Check it against REF.");
         session.edit().state.setProperty (stageId, "mastered", nullptr);
         session.edit().state.setProperty ("cdReviewRequest", "after_master", nullptr);   // Claude reviews the master next, unasked
+        // changes made after the mix and mastered without a REFINE stay the user's: the next REFINE keeps them
+        findUserChanges (control.run ("session", {}));
+        saveLocks();
         saveSnapshot();
         if (thenExport) { thenExport = false; queueExport(); }
         try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}

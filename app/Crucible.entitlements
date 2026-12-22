@@ -6,7 +6,5 @@
     <key>com.apple.security.cs.disable-library-validation</key><true/>
     <!-- some plugins need this to run -->
     <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
-    <!-- recording -->
-    <key>com.apple.security.device.audio-input</key><true/>
 </dict>
 </plist>

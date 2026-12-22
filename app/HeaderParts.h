@@ -115,6 +115,7 @@ public:
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         const auto current = currentVersion();
         if (current.isEmpty()) return;   // a build of your own (and the tests): nothing to compare, the site isn't asked
+        cdupdate::checkEveryHours() = 0.05;   // every time Crucible starts (3 minutes: not twice for a quick restart)
         checker = cdupdate::Checker::get();
         juce::Component::SafePointer<UpdateLamp> safe (this);
         checker->whenReady ([safe, current] (const juce::var& m)

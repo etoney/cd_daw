@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(CD_DAW VERSION 1.0.1)
+project(CD_DAW VERSION 1.0.2)
 set(CD_DAW_BUILD "dev" CACHE STRING "The build number (CI's run number), shown in the app")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -94,8 +94,6 @@ juce_add_gui_app(Crucible
     DOCUMENT_EXTENSIONS crucible cdsession
     VERSION ${PROJECT_VERSION}
     BUILD_VERSION ${CD_DAW_BUILD_VERSION}
-    MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Recording"
     NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE
     PLUGINHOST_AU TRUE)
 target_sources(Crucible PRIVATE app/Main.cpp)

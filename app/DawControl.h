@@ -1553,6 +1553,7 @@ private:
                 rv.setProperty ("summary", sum, nullptr);
             }
             rv.setProperty ("made", made.size(), nullptr);
+            if (measuredAt == stage && measured.isObject()) rv.setProperty ("numbers", juce::JSON::toString (measured, true), nullptr);   // what it was judged by (SendReview)
             rv.setProperty ("when", juce::Time::getCurrentTime().formatted ("%b %d, %H:%M"), nullptr);
             if (auto* f = a.getProperty ("findings", {}).getArray())
                 for (auto& x : *f)
@@ -1634,8 +1635,16 @@ private:
             }
             tmp.deleteFile();
         }
+        // kept for the review that follows: the measurements alone, without the reference's name
+        measuredAt = stage;
+        measured = obj ({});
+        if (refM.ok) measured.getDynamicObject()->setProperty ("reference", measureVar (refM));
+        for (auto* k : { "mix", "master", "against_reference" })
+            if (out->hasProperty (k)) measured.getDynamicObject()->setProperty (k, out->getProperty (k));
         return result;
     }
+    juce::String measuredAt;
+    juce::var measured;
 
     //==============================================================================
     // Reference suggestions: the user presses SUGGEST in the REFERENCE lane; Claude reads the song's profile (context),

@@ -73,7 +73,7 @@ public:
         lazyBtn.setClickingTogglesState (true);
         lazyBtn.getProperties().set ("redOn", true);
         lazyBtn.setTooltip ("Lazy Mode: START MIX carries straight on through MASTER, with no stop for your changes. After your turn, "
-                            "START REFINE carries on through MASTER too, keeping your changes. "
+                            "START REFINE carries on through MASTER too, keeping your changes (with no changes it skips REFINE and goes straight to MASTER). "
                             "Claude reviews the master when it's done, and the master's folder opens.");
         lazyBtn.onClick = [this] { autoMix.setLazyMode (lazyBtn.getToggleState()); refresh(); };
         startBtn.onClick = [this] { startPage(); };
@@ -112,6 +112,16 @@ public:
         return "With a new reference, the next MIX starts over from the stems: every effect, level and pan comes off, "
                "your own changes too.\n\nYour current mix is saved first. You can go back to it in Mix > Mix Versions.";
     }
+    static juce::String nothingToRefineWords()
+    {
+        return "You haven't changed anything since the mix. Refining again could change how it sounds.";
+    }
+    /** 1: the mastering page (START MASTER is there); 2: REFINE runs all the same; 0: nothing. */
+    void answerNothingToRefine (int r)
+    {
+        if (r == 1) setPage ("master");
+        else if (r == 2) go ("refine");
+    }
     juce::String toldFor;   // the reference the user has already said yes to starting over for
     /** START on the page you're on (MIX, REFINE, or MASTER; YOUR TURN starts REFINE). */
     void startPage()
@@ -136,6 +146,14 @@ public:
             return;
         }
         if (what == "mix") { askPitchThenMix(); return; }
+        if (what == "refine" && ! autoMix.lazyMode() && autoMix.stage() != "stems" && ! autoMix.mixTouched())
+        {   // nothing for REFINE to fit around (Lazy Mode skips it by itself)
+            juce::Component::SafePointer<StageBar> safe (this);
+            juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Nothing to refine", nothingToRefineWords(),
+                "GO TO MASTER", "REFINE ANYWAY", "CANCEL", nullptr,
+                juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr) safe->answerNothingToRefine (r); }));
+            return;
+        }
         go (what);
     }
     /** The Before MIX screen's two choices: pitch correction (off / on) and where the vocals sit. Short on words:
@@ -144,13 +162,18 @@ public:
     {
         explicit BeforeMixPanel (int vocals)
         {
-            for (auto* b : { &pitchOff, &pitchOn })
+            // ON lights up (red, with an orange outline); OFF, when it's the pick, is only outlined in grey
+            pitchOn.getProperties().set ("redOn", true);
+            pitchOn.getProperties().set ("ring", true);
+            pitchOff.getProperties().set ("accent", (juce::int64) neo::text.getARGB());
+            for (auto* b : { &pitchOn, &pitchOff })
             {
+                b->onStateChange = [this] { repaint(); };
                 b->setClickingTogglesState (true);
                 b->setRadioGroupId (7101);
                 addAndMakeVisible (*b);
             }
-            pitchOff.setToggleState (true, juce::dontSendNotification);
+            pitchOn.setToggleState (true, juce::dontSendNotification);   // on unless turned off
             int id = 1;
             for (auto& v : AutoMix::vocalPlacements())
                 vocalsBox.addItem (juce::String (v.name) + "    " + (v.db > 0 ? "+" : v.db < 0 ? "-" : "") + juce::String (std::abs (v.db), 1) + " dB", id++);
@@ -170,9 +193,9 @@ public:
             auto r = getLocalBounds().reduced (pad, 0);
             r.removeFromTop (titleH);
             auto row = r.removeFromTop (rowH);
-            pitchOff.setBounds (row.removeFromLeft (80));
-            row.removeFromLeft (6);
             pitchOn.setBounds (row.removeFromLeft (80));
+            row.removeFromLeft (6);
+            pitchOff.setBounds (row.removeFromLeft (80));
             r.removeFromTop (hintH + gap + titleH);
             vocalsBox.setBounds (r.removeFromTop (rowH).withWidth (220));
         }
@@ -183,7 +206,7 @@ public:
             { g.setFont (neo::caps (10.5f)); g.setColour (neo::amber); g.drawText (t, r.removeFromTop (titleH), juce::Justification::topLeft); };
             auto hint = [&] (const juce::String& t)
             { g.setFont (neo::font (11.5f)); g.setColour (neo::textDim); g.drawText (t, r.removeFromTop (hintH).withTrimmedTop (4), juce::Justification::topLeft, true); };
-            title ("PITCH CORRECTION");
+            title (pitch() ? "PITCH CORRECTION: ON" : "PITCH CORRECTION: OFF");
             r.removeFromTop (rowH);
             hint ("Fixes notes that are clearly off. Listen for a warbly or robotic voice.");
             r.removeFromTop (gap - 4);
@@ -197,7 +220,7 @@ public:
         }
     };
 
-    /** Before MIX: pitch correction or not, and where the vocals sit. Without a yes, MIX adds no Pitch anywhere. */
+    /** Before MIX: pitch correction or not, and where the vocals sit. Pitch correction is on unless it's turned off. */
     void askPitchThenMix()
     {
         auto* w = new juce::AlertWindow ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);

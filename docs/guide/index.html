@@ -190,7 +190,7 @@
     <li><b>NEW PROJECT.</b> Name it, choose whether to copy the stems into the project folder (recommended), then choose where the folder goes.</li>
     <li><b>Add your stems.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
     <li><b>Add a reference song</b>: a released song you want your mix to sound like. Drop it on the REFERENCE lane, or press <span class="pill">SUGGEST</span> for ideas.</li>
-    <li><b>Press START MIX.</b> It asks two things first: pitch correction or not, and where the vocals sit. Then Crucible mixes toward the reference, and it's your turn.</li>
+    <li><b>Press START MIX.</b> It asks two things first: pitch correction (on unless you turn it off), and where the vocals sit. Then Crucible mixes toward the reference, and it's your turn.</li>
   </ol>
   <h3>A project that moved</h3>
   <p>If you move or rename a project's folder, the list shows it as <i>Not found</i>. Click it (or right-click › <b>Locate…</b>) and point at the project's new folder or its <i>.crucible</i> file. The list follows it to the new place and the project opens, its stems included. Right-click › <b>Remove from this list</b> only takes it off the list; the files stay where they are.</p>
@@ -312,7 +312,7 @@
     <tr><td><b>Up front</b> (+4.5 dB)</td><td>the vocal well over everything (ballads, singer-led songs)</td></tr>
   </table>
   <p>After a mix, a new setting moves every vocal right away, so you can hear it before REFINE or MASTER (one Undo takes it back). When Claude suggests reference songs it also recommends a setting from those songs; press <b>USE</b> on the suggestions card to take it.</p>
-  <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes, and saves a copy of the mix (before mastering) as well as the master. After your turn, START REFINE reads <b>START REFINE + MASTER</b>: it refines around your changes, keeps them, and goes straight on to MASTER without going back to MIX. The session remembers it.</p>
+  <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes, and saves a copy of the mix (before mastering) as well as the master. After your turn, START REFINE reads <b>START REFINE + MASTER</b>: it refines around your changes, keeps them, and goes straight on to MASTER without going back to MIX. If you changed nothing since the mix, it skips REFINE, leaves the mix exactly as it is and masters it. The session remembers it.</p>
   <p><b>Changing the reference after a mix:</b> a message tells you the next MIX will start over. <b>START OVER</b> keeps the new reference and takes you to the MIX page; <b>CANCEL</b> puts the old one back. When you press START MIX, every effect, level and pan comes off, your own changes too, and the song is mixed from the stems toward the new reference. The mix you had is kept under Versions. Nothing reruns by itself.</p>
   <h3>The report</h3>
   <p>Mix › <b>Report</b> shows what Crucible did and why, step by step: what it found, what it changed, how close it got to the reference.</p>
@@ -373,6 +373,7 @@
   <ul>
     <li><b>CHANGES</b> lists every change Claude (or MIX) made, newest first, each with its reason. There's nothing to approve: change anything you like on the tracks afterwards. The count on the tab stays after a run.</li>
     <li><b>Reviews.</b> When MASTER finishes, Claude is asked to review the master against the reference. Mix › <b>Ask Claude for a Review</b> asks for one any time. The review appears at the top of CHANGES: a summary, then what's good, what's an issue and what to try.</li>
+    <li><b>SEND TO CASTLE DANGER</b>, under a review, sends it to us to help make Crucible better. You see everything that goes first, with room for a comment of your own, and nothing leaves until you press SEND: Claude's words, the measurements, the types of tracks with their levels and effect settings, the version, and Mac or Windows. No audio, and no song, track or file names.</li>
     <li><b>Without API Mode</b>, the request is copied for you: paste it into Claude (for example <i>"In Crucible, review the master."</i>).</li>
   </ul>
   <figure><img src="img/review.jpg" style="max-width:420px" alt="Claude's review at the top of CHANGES"><figcaption>A review in CHANGES.</figcaption></figure>
@@ -403,6 +404,7 @@
     <li><b>Meters</b>: integrated, short-term and momentary loudness (LUFS), true peak, loudness range, peak-to-loudness, how much the limiter and clipper take, correlation and width.</li>
     <li><b>Loudness over the song</b> against the target, and the <b>tone against the reference</b> band by band.</li>
     <li><b>The master chain</b>, editable, with each stage marked STAGE 1, 2…</li>
+    <li><b>CHANGES</b>: Claude's review, its suggestions and every change, above the targets. In a narrower window it's a tab beside CHAIN.</li>
     <li><b>Targets</b>: Loud rock (−9 LUFS, −1 dBTP), Spotify, YouTube, Apple Music, Amazon Music, Tidal, Deezer, CD, and your own (+ CUSTOM). Tick the ones to export; one is MAIN, the one MASTER aims at.</li>
   </ul>
   <h3>Mastering in stages</h3>

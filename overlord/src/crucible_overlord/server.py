@@ -312,10 +312,11 @@ def build_server():
         "review_request: review it then (daw_review) without being asked. wait=true returns when it's done "
         "(minutes on a long song); otherwise it starts and you can poll status. lazy=true turns on Lazy Mode (the user's LAZY "
         "button): mix then carries straight on through master with no stop for the user's changes, and refine (after the user's "
-        "turn) carries on through master keeping their changes; lazy=false turns it off. "
-        "pitch (mix only): pitch correction, which the user is asked about when they press START MIX. Ask them before a mix "
-        "and pass their answer; without pitch=true MIX adds no Pitch anywhere. If they say yes, tell them to listen to "
-        "the vocals closely for artifacts, and that if there are any they may want to tune them in a more advanced tool "
+        "turn) carries on through master keeping their changes (if nothing changed since the mix, refine is skipped, the mix is "
+        "left exactly as it is and it goes straight to master); lazy=false turns it off. "
+        "pitch (mix only): pitch correction of notes that are clearly off, on by default; the user can turn it off when they "
+        "press START MIX. Tell them it's on before a mix and pass pitch=false if they don't want it (MIX then adds no Pitch "
+        "anywhere). With it on, tell them to listen to the vocals closely for artifacts, and that if there are any they may want to tune them in a more advanced tool "
         "before mixing in Crucible. "
         "vocals: where the vocals sit against the band, which the user is also asked when they press START MIX (and can "
         "change in Mix > Vocal Placement): Buried (-1.5 dB: the voice is one of the instruments, shoegaze, some doom and "
@@ -325,7 +326,7 @@ def build_server():
         "on the next MIX or REFINE. status shows the current one. Ask the user before changing it."))
     @_blocking
     def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False,
-                  lazy: bool | None = None, pitch: bool = False,
+                  lazy: bool | None = None, pitch: bool = True,
                   vocals: Literal["Buried", "In the band", "Balanced", "Forward", "Up front"] | None = None) -> dict:
         extra = {} if lazy is None else {"lazy": lazy}
         if vocals is not None:

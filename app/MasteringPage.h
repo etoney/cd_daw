@@ -96,7 +96,7 @@ private:
 class MasteringPage : public juce::Component, private juce::Timer
 {
 public:
-    MasteringPage (Session& s, AutoMix& a, DawControl& c) : session (s), autoMix (a), control (c), targets (s)
+    MasteringPage (Session& s, AutoMix& a, DawControl& c) : session (s), autoMix (a), control (c), targets (s), changes (s)
     {
         for (auto* b : { &backBtn, &masterBtn, &resetBtn, &addTargetBtn, &folderBtn, &exportBtn, &revealBtn, &analyzeBtn })
             addAndMakeVisible (*b);
@@ -126,6 +126,12 @@ public:
         targetsView.setScrollBarsShown (true, false);
         addAndMakeVisible (targetsView);
         addAndMakeVisible (chain);
+        changes.reviewFirst = true;
+        addAndMakeVisible (changes);
+        for (auto* b : { &chainTab, &changesTab }) { b->setClickingTogglesState (true); b->setRadioGroupId (78); addChildComponent (*b); }
+        chainTab.setToggleState (true, juce::dontSendNotification);
+        chainTab.onClick = [this] { showChanges (false); };
+        changesTab.onClick = [this] { showChanges (true); };
         startTimerHz (25);
     }
     ~MasteringPage() override { stopTimer(); if (job != nullptr) job->stopThread (4000); }
@@ -138,6 +144,8 @@ public:
     void opened()
     {
         chain.showMaster (session);
+        changes.refresh();
+        reviewSeen = reviewNow();
         targets.setSize (targetsView.getMaximumVisibleWidth(), targets.getHeight());
         targets.refresh();
         session.meterTap();
@@ -145,6 +153,28 @@ public:
         loadAnalysis();
         resized();
     }
+    /** CHANGES here: Claude's review and every change, the same as the mix page's tab. */
+    ChangesPanel& getChanges() { return changes; }
+    /** Something changed in CHANGES. A new review comes into view (a narrow window shows the chain or the changes). */
+    void refreshChanges (int count)
+    {
+        changesWords = count > 0 ? "CHANGES (" + juce::String (count) + ")" : juce::String ("CHANGES");
+        changesTab.setButtonText (changesWords);
+        if (! isVisible()) return;   // opened() catches up
+        changes.refresh();
+        if (const auto r = reviewNow(); r != reviewSeen) { reviewSeen = r; if (r.isNotEmpty()) showChanges (true); }
+        repaint (changesTitle);
+    }
+    void showChanges (bool on)
+    {
+        changesTab.setToggleState (on, juce::dontSendNotification);
+        chainTab.setToggleState (! on, juce::dontSendNotification);
+        resized();
+    }
+    /** For the tests. */
+    bool changesOnShow() const { return changes.isVisible(); }
+    bool chainOnShow() const { return chain.isVisible(); }
+
     /** A file just mastered or exported: its loudness over time and its tone, worked out in the background. */
     void analyze (const juce::File& f)
     {
@@ -182,6 +212,7 @@ public:
         g.setFont (neo::caps (10.0f)); g.setColour (neo::textFaint);
         g.drawText ("TARGETS  (TICK FOR EXPORT; MAIN: WHAT MASTER AIMS AT)", targetsTitle, juce::Justification::centredLeft, true);
         g.drawText ("EXPORT", exportTitle, juce::Justification::centredLeft);
+        if (! changesTitle.isEmpty()) g.drawText (changesWords, changesTitle, juce::Justification::centredLeft);
         g.setFont (neo::font (11.0f)); g.setColour (neo::textDim);
         g.drawText (folder().getFullPathName(), folderLabel, juce::Justification::centredLeft, true);
         if (exportNote.isNotEmpty())
@@ -248,13 +279,32 @@ public:
         exp.removeFromTop (4);
         noteArea = exp;
         right.removeFromBottom (8);
-        auto tgArea = wide ? right : right.removeFromBottom (juce::jmin (TargetsList::rowH * 6 + 26, right.getHeight() / 2));
+        // wide: the changes over the targets, which keep their full list when there's room; narrower: CHAIN / CHANGES tabs
+        chainTab.setVisible (! wide); changesTab.setVisible (! wide);
+        changes.setVisible (wide || changesTab.getToggleState());
+        chain.setVisible (wide || ! changesTab.getToggleState());
+        changesTitle = {};
+        auto tgArea = wide ? right.removeFromBottom (juce::jmin (juce::jmax (TargetsList::rowH, targets.getHeight()) + 20, right.getHeight() * 45 / 100)) : right.removeFromBottom (juce::jmin (TargetsList::rowH * 6 + 26, right.getHeight() / 2));
         targetsTitle = tgArea.removeFromTop (18).withTrimmedRight (90);
         addTargetBtn.setBounds (juce::Rectangle<int> (tgArea.getRight() - 86, targetsTitle.getY() - 2, 86, 20));
         targetsView.setBounds (tgArea);
         targets.setSize (juce::jmax (200, targetsView.getMaximumVisibleWidth()), targets.getHeight());
-        if (wide) chain.setBounds (chainCol);
-        else { right.removeFromBottom (8); chain.setBounds (right); }
+        right.removeFromBottom (8);
+        if (wide)
+        {
+            chain.setBounds (chainCol);
+            changesTitle = right.removeFromTop (18);
+            changes.setBounds (right.expanded (ChangesPanel::padX, 0));   // its own margin, so the cards line up with the targets
+        }
+        else
+        {
+            auto tabs = right.removeFromTop (26);
+            chainTab.setBounds (tabs.removeFromLeft (tabs.getWidth() * 2 / 5)); tabs.removeFromLeft (4);
+            changesTab.setBounds (tabs);
+            right.removeFromTop (4);
+            chain.setBounds (right);
+            changes.setBounds (right.expanded (ChangesPanel::padX, 0));
+        }
     }
 public:
     /** For the tests: the file the graphs are drawn from, and whether they're ready. */
@@ -267,6 +317,12 @@ private:
     DawControl& control;
     ChainPanel chain;
     TargetsList targets;
+    ChangesPanel changes;
+    juce::TextButton chainTab { "CHAIN" }, changesTab { "CHANGES" };
+    juce::Rectangle<int> changesTitle;
+    juce::String changesWords { "CHANGES" }, reviewSeen;
+    /** Which review is on show (its time and stage): empty when there's none. */
+    juce::String reviewNow() const { auto rv = session.edit().state.getChildWithName ("CDREVIEW"); return rv.isValid() ? rv["when"].toString() + rv["stage"].toString() + rv["summary"].toString() : juce::String(); }
     juce::Viewport targetsView;
     juce::TextButton backBtn { "BACK TO THE MIX" }, masterBtn { "MASTER" }, resetBtn { "RESET METERS" }, analyzeBtn { "ANALYZE" },
                      addTargetBtn { "+ CUSTOM" }, folderBtn { "CHANGE..." }, exportBtn { "EXPORT" }, revealBtn { "SHOW" };

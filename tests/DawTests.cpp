@@ -167,7 +167,7 @@ int main (int argc, char** argv)
         "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
         "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
         "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
-        "cutthroat", "afterlife", "dominatrix" };
+        "cutthroat", "afterlife", "dominatrix", "sendreview" };
     juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
@@ -2064,7 +2064,26 @@ int main (int argc, char** argv)
             for (int i = 0; i < 400 && ! v.getMasterPage().analysed(); ++i) pump (50);
             check (v.getMasterPage().analysed(), "the mastering page draws the master's loudness over the song and its tone");
             pump (200);
+            // CHANGES is here too: over the targets on a wide window; narrower, a tab beside the chain that a new review opens
+            ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_master" }, { "summary", "The master is loud and clear, close to the reference." },
+                                          { "findings", juce::Array<juce::var> { cdd::obj ({ { "kind", "good" }, { "text", "Nothing sounds squashed." } }),
+                                                                                 cdd::obj ({ { "kind", "suggestion" }, { "track", "Bass" }, { "text", "1 dB less in the choruses would open them up." } }) } } }));
+            pump (100);
+            v.getSide().refreshChanges();
+            check (v.getMasterPage().changesOnShow() && v.getMasterPage().chainOnShow(), "mastering page: the chain, the changes and the targets side by side");
             snapshot (v, shots.getChildFile ("mastering.png"));
+            {
+                const auto was = v.getBounds();
+                v.setSize (1280, 800);
+                v.getMasterPage().showChanges (false);
+                const bool chainFirst = v.getMasterPage().chainOnShow() && ! v.getMasterPage().changesOnShow();
+                ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_master" }, { "summary", "A second look: nothing more to change." } }));
+                pump (100);
+                v.getSide().refreshChanges();
+                check (chainFirst && v.getMasterPage().changesOnShow() && ! v.getMasterPage().chainOnShow(), "mastering page, narrower: CHAIN or CHANGES, and a new review opens CHANGES");
+                snapshot (v, shots.getChildFile ("mastering_narrow.png"));
+                v.setBounds (was);
+            }
         }
 
         // the stage bar
@@ -3381,11 +3400,79 @@ int main (int argc, char** argv)
         w.addButton ("CANCEL", 0);
         w.setVisible (true);
         snapshot (w, shots.getChildFile ("before_mix.png"));
-        check (panel.vocals() == 3 && ! panel.pitch() && panel.vocalsBox.getText().contains ("+3.0 dB"),
-               "Before MIX: vocals as last set (Forward, +3.0 dB on the list), pitch correction off unless turned on");
-        panel.pitchOn.setToggleState (true, juce::sendNotification);   // as a click does (radio group: OFF goes off)
-        check (panel.pitch(), "Before MIX: ON turns pitch correction on");
+        check (panel.vocals() == 3 && panel.pitch() && panel.vocalsBox.getText().contains ("+3.0 dB"),
+               "Before MIX: vocals as last set (Forward, +3.0 dB on the list), pitch correction on unless turned off");
+        panel.pitchOff.setToggleState (true, juce::sendNotification);   // as a click does (radio group: ON goes off)
+        snapshot (w, shots.getChildFile ("before_mix_off.png"));
+        check (! panel.pitch(), "Before MIX: OFF turns pitch correction off");
         w.removeChildComponent (&panel);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
+    if (part ("sendreview"))
+    {   // SEND TO CASTLE DANGER: Claude's review with the mix's numbers, and no names in it
+        neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
+        {
+        auto enginePtr = cdd::makeEngine ("DawTestsSendReview");
+        cdd::Session s (*enginePtr);
+        auto fd = dir.getChildFile ("sendreview"); fd.createDirectory();
+        const double sr = 44100.0;
+        auto tone = [&] (const juce::String& name, double hz)
+        {
+            juce::AudioBuffer<float> b (2, (int) (3 * sr));
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (c, i, (float) (0.2 * std::sin (2 * juce::MathConstants<double>::pi * hz * i / sr)));
+            auto f = fd.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        s.addStems ({ tone ("Bass Zebulon take 9.wav", 80), tone ("Lead Vox Marigold.wav", 440) });
+        s.addReference (tone ("Nightjar Brigade - Copper Lanterns.wav", 220));
+        s.saveAs (fd.getChildFile ("Velvet Anvil.cdsession"));
+        cdd::DawView v (*enginePtr, s);
+        v.setSize (1400, 820);
+        cdd::DawControl ai (s);
+        juce::String bassName;
+        const auto ses = ai.run ("session", {});
+        for (auto& t : *ses["tracks"].getArray()) if (t["role"].toString() == "Bass") bassName = t["name"].toString();
+        ai.run ("add-effect", cdd::obj ({ { "track", bassName }, { "type", "eq" }, { "settings", cdd::obj ({ { "low_db", -2.5 } }) } }));
+        ai.run ("review", cdd::obj ({ { "stage", "after_mix" } }));
+        ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_mix" }, { "summary", "Velvet Anvil sits close to Copper Lanterns by Nightjar Brigade." },
+                                      { "findings", juce::Array<juce::var> { cdd::obj ({ { "kind", "issue" }, { "track", bassName }, { "text", "the " + bassName + " is 3 dB too loud" } }) } } }));
+        const auto data = cdd::SendReview::dataFor (s, ai, "Balanced");
+        const auto text = cdd::SendReview::asText (data);
+        const auto json = cdd::SendReview::message (data, "  Too much bass for me  ");
+        std::printf ("%s\n", text.toRawUTF8());
+        bool named = false;
+        for (auto* n : { "Zebulon", "Marigold", "Nightjar", "Copper", "Lanterns", "Velvet", "Anvil", "take 9", ".wav" }) named = named || json.containsIgnoreCase (n);
+        named = named || json.contains (fd.getFullPathName()) || json.containsIgnoreCase (juce::SystemStats::getLogonName() + "/");
+        check (! named, "send: no track, song, reference or file name goes");
+        check (text.contains ("Issue: Bass: the Bass is 3 dB too loud") && text.contains ("the song sits close to the reference"), "send: Claude's words, with types in place of names");
+        check (text.contains ("low db -2.5") && data["measured"]["against_reference"].isObject() && text.contains ("MEASURED"), "send: the effects' settings and the measurements go");
+        const auto back = juce::JSON::parse (json);
+        check (back["comment"] == "Too much bass for me" && back["text"] == text && back["product"] == "crucible" && json.getNumBytesAsUTF8() < 96 * 1024,
+               "send: the user's comment goes with it, and the message is what was on the screen");
+        // every number in the data can be read on the screen
+        int unseen = 0;
+        for (auto& t : *data["tracks"].getArray()) for (auto& e : *t["effects"].getArray())
+            for (auto& nv : e["settings"].getDynamicObject()->getProperties())
+                if (! text.contains (nv.name.toString().replace ("_", " ") + " " + cdd::SendReview::number (nv.value))) ++unseen;
+        check (unseen == 0, "send: every setting that goes is on the screen first");
+        cdd::SendReview::Panel panel (data);
+        juce::AlertWindow w ("Send Claude's review to Castle Danger?", "It goes privately to Castle Danger Music Company, to help make Crucible better.", juce::MessageBoxIconType::NoIcon);
+        w.addCustomComponent (&panel);
+        w.addButton ("SEND", 1); w.addButton ("CANCEL", 0);
+        w.setVisible (true);
+        snapshot (w, shots.getChildFile ("send_review.png"));
+        w.removeChildComponent (&panel);
+        v.getSide().show (true); v.getSide().refreshChanges();
+        snapshot (v, shots.getChildFile ("review_card.png"));
+        const auto err = cdd::SendReview::send (json, "http://127.0.0.1:9/nothing-here");
+        check (err.isNotEmpty(), "send: when it can't be sent, it says so (" + err + ")");
+        if (juce::SystemStats::getEnvironmentVariable ("CDD_SEND_LIVE", {}).isNotEmpty())   // the real thing, once, to the site
+            check (cdd::SendReview::send (cdd::SendReview::message (data, "TEST from Crucible's own checks: please ignore")).isEmpty(), "send: the site takes it");
+        }
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
     if (part ("sectionlevels"))
@@ -3607,6 +3694,35 @@ int main (int argc, char** argv)
         check (st2["stage"] == "mastered" && juce::File (st2["master_file"].toString()).existsAsFile() && refinedSaid,
                "Lazy Mode: START REFINE after your turn runs REFINE and then MASTER, no stop (" + st2["stage"].toString() + ")");
         check (std::abs (cdd::Session::volumeDb (bvTrack) - mine) < 0.05, "and your fader move is kept (" + juce::String (cdd::Session::volumeDb (bvTrack) - mine, 2) + " dB)");
+        // START REFINE again with nothing changed: REFINE is skipped, the mix stays exactly as it is, straight to MASTER
+        {
+            auto mixNow = [&]
+            {
+                juce::String m;
+                auto ss = ai.run ("session", {});
+                for (auto& t : *ss["tracks"].getArray())
+                    m << t["volume_db"].toString() << " " << t["pan"].toString() << " " << juce::JSON::toString (t["chain"], true) << "\n";
+                return m;
+            };
+            const auto before = mixNow();
+            check (! am.mixTouched(), "Lazy Mode: after REFINE and MASTER, nothing counts as changed");
+            auto st3 = am.runNow ("refine");
+            bool skipped = false, copy = false;
+            for (auto& l : am.report()) { skipped = skipped || l.contains ("REFINE was skipped"); copy = copy || l.contains ("A copy of the mix"); }
+            check (st3["stage"] == "mastered" && skipped && copy && juce::File (st3["master_file"].toString()).existsAsFile() && mixNow() == before,
+                   "Lazy Mode: START REFINE with no changes skips REFINE, leaves the mix as it was and masters");
+            // what counts as a change, and what doesn't
+            auto touched = [&] (std::function<void()> on, std::function<void()> off)
+            { on(); const bool t = am.mixTouched(); off(); return t && ! am.mixTouched(); };
+            const auto pan0 = cdd::Session::pan (bvTrack);
+            check (touched ([&] { cdd::Session::setPan (bvTrack, pan0 + 0.2); }, [&] { cdd::Session::setPan (bvTrack, pan0); }), "a pan move counts, and moved back it doesn't");
+            check (touched ([&] { am.setVocalPlacement (3); }, [&] { am.setVocalPlacement (2); }), "another vocal placement counts");
+            check (touched ([&] { cdd::Session::setVolumeDb (bvTrack, mine + 1.0); }, [&] { cdd::Session::setVolumeDb (bvTrack, mine); }), "a second move of a fader you'd already moved counts");
+            const auto name0 = bvTrack.getName();
+            bvTrack.setName ("Renamed"); cdd::Session::setSolo (bvTrack, true);
+            check (! am.mixTouched(), "a new name or a solo doesn't");
+            bvTrack.setName (name0); cdd::Session::setSolo (bvTrack, false);
+        }
         // where the vocals sit: Balanced (+1 dB) unless set; after a mix a new placement moves every vocal now, one undo step
         check (am.vocalPlacement() == 2 && std::abs (am.vocalShift()) < 1e-9 && std::abs (cdd::AutoMix::balanceTarget ("Lead Vocal") - 1.0) < 1e-9,
                "vocals: Balanced by default, the lead vocal +1 dB over the band");
@@ -3924,7 +4040,15 @@ int main (int argc, char** argv)
                "synths: parts that aren't wide, or stay in the middle, aren't narrowed");
     }
     if (part ("scrollkeep"))
-    {   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
+    {
+        {   // outputs only: no input is ever open (it lit the Mac's orange microphone dot)
+            auto e = cdd::makeEngine ("DawTestsOutputsOnly");
+            pump (500);
+            auto& adm = e->getDeviceManager().deviceManager;
+            auto* d = adm.getCurrentAudioDevice();
+            check (adm.getAudioDeviceSetup().inputDeviceName.isEmpty() && (d == nullptr || d->getActiveInputChannels().isZero()),
+                   juce::String ("audio: Crucible opens no input (") + (d != nullptr ? d->getName() : juce::String ("no device here")) + ")");
+        }   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
         auto enginePtr = cdd::makeEngine ("DawTestsScroll");
         auto& engine = *enginePtr;
         pump (1500);   // let the audio devices finish starting first (on a slow Mac runner their rebuild landed mid-check, run 85)
@@ -4117,10 +4241,10 @@ int main (int argc, char** argv)
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         juce::ignoreUnused (cdd::PitchEffect::check (byName ("Lead Vox")));
         std::printf ("    checking the lead's pitch took %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - t0);
-        // not asked for (the user said no, or Claude didn't pass pitch=true): no Pitch anywhere
-        am.command ("mix", cdd::obj ({ { "wait", true } }));
-        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: without pitch correction asked for, MIX adds no Pitch, even to flat notes");
-        am.command ("mix", cdd::obj ({ { "wait", true }, { "pitch", true } }));
+        // turned off before MIX: no Pitch anywhere
+        am.command ("mix", cdd::obj ({ { "wait", true }, { "pitch", false } }));
+        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: with pitch correction off, MIX adds no Pitch, even to flat notes");
+        am.command ("mix", cdd::obj ({ { "wait", true } }));   // on unless it's turned off
         auto* lp = cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch");
         auto* bp = cdd::Session::firstOfKind (byName ("Backing Vox"), "pitch");
         check (lp != nullptr, "pitchmix: the lead vocal with flat notes gets Pitch");
