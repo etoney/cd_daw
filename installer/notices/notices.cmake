@@ -31,6 +31,9 @@ They include code from other open-source projects, credited below with their lic
 Signalsmith Stretch, choc, crill and the libraries bundled with JUCE (among them zlib, libpng, Ogg Vorbis, FLAC,
 HarfBuzz, SheenBidi and the VST3 SDK).
 
+Crucible's Overlord is installed with uv (Astral Software Inc., MIT or Apache 2.0), which sets up its Python and
+libraries. https://github.com/astral-sh/uv
+
 Thank you to everyone who made them.
 ]=])
 
@@ -40,6 +43,8 @@ Thank you to everyone who made them.
     _cd_notice_append("${out}" "SoundTouch (in Tracktion Engine)" "${_here}/soundtouch.txt")
     _cd_notice_append("${out}" "libsamplerate (in Tracktion Engine)" "${_here}/libsamplerate.txt")
     _cd_notice_append("${out}" "Airwindows (in Tracktion Engine)" "${_here}/airwindows.txt")
+
+    _cd_notice_append("${out}" "uv (in Crucible's Overlord)" "${_here}/uv.txt")
 
     # every licence file the two projects ship with their bundled code, except parts Crucible doesn't build
     # (plug-in formats it doesn't make, the web view, Android's audio, ASIO and LV2 hosting)
