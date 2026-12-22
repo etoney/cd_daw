@@ -136,10 +136,11 @@ jobs:
           # nothing it runs on may go through a folder link: some PCs refuse to follow one (error 448)
           $links = Get-ChildItem $od -Recurse -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
           if ($links) { Write-Host "::error::Overlord's folder has folder links: $($links.FullName -join '; ')"; exit 1 }
-          # and the setup must get through when uv can't make its link: here a folder with a file in it is in the way
+          # and the setup must get through when uv can't make its link: here a read-only file is in the way
           Remove-Item $od -Recurse -Force
-          New-Item -ItemType Directory -Force "$od\python\cpython-3.12-windows-x86_64-none\in-the-way" | Out-Null
-          Set-Content "$od\python\cpython-3.12-windows-x86_64-none\in-the-way\x.txt" 'x'
+          New-Item -ItemType Directory -Force "$od\python" | Out-Null
+          Set-Content "$od\python\cpython-3.12-windows-x86_64-none" 'x'
+          (Get-Item "$od\python\cpython-3.12-windows-x86_64-none").IsReadOnly = $true
           powershell -NoProfile -ExecutionPolicy Bypass -File "$app\Overlord\bin\overlord.ps1" -Setup
           $sc = $LASTEXITCODE; Get-Content "$od\setup.log" | Write-Host
           if ($sc -ne 0) { Write-Host "::error::Overlord's setup doesn't get through when uv's folder link can't be made"; exit 1 }

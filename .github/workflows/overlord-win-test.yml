@@ -11,10 +11,10 @@ jobs:
           $app = "$env:ProgramFiles\Castle Danger Music Company\CDMC Crucible"; New-Item -ItemType Directory -Force $app | Out-Null
           Copy-Item build/ov "$app\Overlord" -Recurse
           $od = "$env:LOCALAPPDATA\Castle Danger\Crucible Overlord"; $ps = "$app\Overlord\bin\overlord.ps1"
-          foreach ($case in 'plain','blocked') {
+          foreach ($case in 'blocked','plain') {
             Write-Host "=== $case"
             if (Test-Path $od) { Remove-Item $od -Recurse -Force }
-            if ($case -eq 'blocked') { New-Item -ItemType Directory -Force "$od\python\cpython-3.12-windows-x86_64-none\in-the-way" | Out-Null; Set-Content "$od\python\cpython-3.12-windows-x86_64-none\in-the-way\x.txt" 'x' }
+            if ($case -eq 'blocked') { New-Item -ItemType Directory -Force "$od\python" | Out-Null; Set-Content "$od\python\cpython-3.12-windows-x86_64-none" 'x'; (Get-Item "$od\python\cpython-3.12-windows-x86_64-none").IsReadOnly = $true }
             powershell -NoProfile -ExecutionPolicy Bypass -File $ps -Setup; $c = $LASTEXITCODE
             Get-Content "$od\setup.log" | Write-Host
             if ($c -ne 0) { exit 1 }
