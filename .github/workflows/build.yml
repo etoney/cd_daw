@@ -38,7 +38,6 @@ jobs:
         shell: bash
         env:
           CDD_SHARD: ${{ matrix.shard }}/3
-          CDD_SEND_LIVE: ${{ github.ref == 'refs/heads/send-suggestions' && 'yes' || '' }}   # one real send to the site, on this branch only
         run: |
           t=$(find build -type f \( -name DawTests -o -name DawTests.exe \) -perm -u+x | head -1)
           [ -n "$t" ] || t=$(find build -type f -name DawTests.exe | head -1)

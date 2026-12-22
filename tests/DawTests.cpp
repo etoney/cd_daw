@@ -4241,10 +4241,10 @@ int main (int argc, char** argv)
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         juce::ignoreUnused (cdd::PitchEffect::check (byName ("Lead Vox")));
         std::printf ("    checking the lead's pitch took %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - t0);
-        // not asked for (the user said no, or Claude didn't pass pitch=true): no Pitch anywhere
-        am.command ("mix", cdd::obj ({ { "wait", true } }));
-        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: without pitch correction asked for, MIX adds no Pitch, even to flat notes");
-        am.command ("mix", cdd::obj ({ { "wait", true }, { "pitch", true } }));
+        // turned off before MIX: no Pitch anywhere
+        am.command ("mix", cdd::obj ({ { "wait", true }, { "pitch", false } }));
+        check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: with pitch correction off, MIX adds no Pitch, even to flat notes");
+        am.command ("mix", cdd::obj ({ { "wait", true } }));   // on unless it's turned off
         auto* lp = cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch");
         auto* bp = cdd::Session::firstOfKind (byName ("Backing Vox"), "pitch");
         check (lp != nullptr, "pitchmix: the lead vocal with flat notes gets Pitch");

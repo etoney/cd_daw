@@ -1292,7 +1292,7 @@ private:
         applyAll (steps); steps.clear();
         if (added > 0) summary.add ("Built starting chains (" + juce::String (added) + " effects) for what's on each track.");
 
-        // pitch: only if the user asked for it when starting MIX; then a vocal gets Pitch (Natural, the song's key)
+        // pitch: unless the user turned it off when starting MIX; a vocal gets Pitch (Natural, the song's key)
         // only where held notes are clearly off
         if (withPitch) addPitchWhereNeeded (heard);
 
