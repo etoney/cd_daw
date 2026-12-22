@@ -3924,7 +3924,15 @@ int main (int argc, char** argv)
                "synths: parts that aren't wide, or stay in the middle, aren't narrowed");
     }
     if (part ("scrollkeep"))
-    {   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
+    {
+        {   // outputs only: no input is ever open (it lit the Mac's orange microphone dot)
+            auto e = cdd::makeEngine ("DawTestsOutputsOnly");
+            pump (500);
+            auto& adm = e->getDeviceManager().deviceManager;
+            auto* d = adm.getCurrentAudioDevice();
+            check (adm.getAudioDeviceSetup().inputDeviceName.isEmpty() && (d == nullptr || d->getActiveInputChannels().isZero()),
+                   juce::String ("audio: Crucible opens no input (") + (d != nullptr ? d->getName() : juce::String ("no device here")) + ")");
+        }   // adding an effect (to a whole track, or to part of one) leaves the track list where it was scrolled
         auto enginePtr = cdd::makeEngine ("DawTestsScroll");
         auto& engine = *enginePtr;
         pump (1500);   // let the audio devices finish starting first (on a slow Mac runner their rebuild landed mid-check, run 85)

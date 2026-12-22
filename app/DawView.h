@@ -3608,7 +3608,7 @@ private:
     }
     void showAudioSettings()
     {
-        auto* sel = new juce::AudioDeviceSelectorComponent (engine.getDeviceManager().deviceManager, 0, 2, 0, 2, false, false, true, false);
+        auto* sel = new juce::AudioDeviceSelectorComponent (engine.getDeviceManager().deviceManager, 0, 0, 0, 2, false, false, true, false);
         sel->setSize (520, 420);
         juce::DialogWindow::LaunchOptions o;
         o.content.setOwned (sel);

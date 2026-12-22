@@ -33,6 +33,8 @@ inline const char* kManifestUrl = "https://castledangermusic.com/wp-content/uplo
 inline const char* kSiteRoot    = "https://castledangermusic.com/";
 constexpr double kCheckEveryHours = 24.0, kRetryAfterFailHours = 1.0;
 constexpr int kTimeoutMs = 5000;
+// How old the cached answer may be before the site is asked again. A day, unless the app sets it (before Checker::get()).
+inline double& checkEveryHours() { static double h = kCheckEveryHours; return h; }
 
 // ~/Library/Application Support/Castle Danger (macOS), %APPDATA%\Castle Danger (Windows)
 inline juce::File cacheFolder()
@@ -128,8 +130,8 @@ private:
         auto m = cached.getProperty ("manifest", {});
         const auto fetchedAt = (juce::int64) (double) cached.getProperty ("fetchedAt", 0.0);
         const auto triedAt   = (juce::int64) (double) cached.getProperty ("triedAt", 0.0);
-        const bool fresh = m.isObject() && now - fetchedAt < (juce::int64) (kCheckEveryHours * 3600000.0);
-        const bool backoff = now - triedAt < (juce::int64) (kRetryAfterFailHours * 3600000.0);
+        const bool fresh = m.isObject() && now - fetchedAt < (juce::int64) (checkEveryHours() * 3600000.0);
+        const bool backoff = triedAt > fetchedAt && now - triedAt < (juce::int64) (kRetryAfterFailHours * 3600000.0);
 
         if (! fresh && ! backoff)
         {
