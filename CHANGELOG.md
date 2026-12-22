@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 0.1.0 build 91 - 2026-12-21
 - Fixed a crash when the mastering page opened (in Lazy Mode, for one) after another project or a mix version had been opened in the same sitting.
 - A cleaner Before MIX screen: pitch correction OFF or ON, and where the vocals sit with each setting's dB in the list.
 - FX tracks are a clear orange, so they no longer look like the backing vocals.
