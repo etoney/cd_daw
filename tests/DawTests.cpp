@@ -115,6 +115,8 @@ static void keepProjectsListAway()
    #endif
 }
 
+#include "GuideShots.h"
+
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);
@@ -144,6 +146,8 @@ int main (int argc, char** argv)
     });
     cdd::traceOn() = std::getenv ("CDD_TRACE") != nullptr;   // where it is, step by step (finding a hang)
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc >= 5 && juce::String (argv[1]) == "--guide-make") return guide::make (juce::File (argv[2]), juce::File (argv[3]), juce::File (argv[4]));
+    if (argc >= 4 && juce::String (argv[1]) == "--guide-shoot") return guide::shoot (juce::File (argv[2]), juce::File (argv[3]));
     if (argc > 1 && juce::String (argv[1]) == "--serve")
         return serve (argc > 2 ? juce::String (argv[2]).getDoubleValue() : 300.0);
     auto shots = argc > 1 ? juce::File (juce::String (argv[1])) : juce::File();
@@ -3260,12 +3264,63 @@ int main (int argc, char** argv)
             ai.run ("mix", {});
             const bool lazyDone = wait ("mastered");
             const auto said = am.report().joinIntoString (" | ");
-            check (lazyDone && asked == 2 && heard.contains ("then runs REFINE") && said.contains ("Kept as you left them") && am.masterFileNow().existsAsFile(),
-                   "mix review: Lazy Mode reviews after MIX, then refines around the fix and masters (" + juce::String (asked.load()) + "; " + said.substring (0, 300) + ")");
+            check (lazyDone && asked == 2 && heard.contains ("then runs MASTER") && said.contains ("Nothing else in the mix was touched") && am.masterFileNow().existsAsFile(),
+                   "mix review: Lazy Mode reviews after MIX, then masters with the fix, nothing refitted (" + juce::String (asked.load()) + "; " + said.substring (0, 300) + ")");
+            {   // the user changes something after a review: REFINE keeps that, and fits the review's fix again with the rest
+                am.setLazyMode (false);
+                ai.run ("mix", {}); wait ("mixed");
+                te::AudioTrack* gtrT = nullptr; for (auto* t : s.tracks()) if (t->getName() == "Rhythm Gtr") gtrT = t;
+                const double mine = cdd::Session::volumeDb (*gtrT) + 2.0;
+                gtrT->getVolumePlugin()->setVolumeDb ((float) mine);
+                ai.run ("refine", {}); wait ("mixed");
+                const auto rep = am.report().joinIntoString (" | ");
+                const auto kept = rep.fromFirstOccurrenceOf ("Kept as you left them", false, false).upToFirstOccurrenceOf ("|", false, false);
+                check (std::abs (cdd::Session::volumeDb (*gtrT) - mine) < 0.05 && kept.contains ("Rhythm Gtr") && ! kept.contains ("Bass"),
+                       "mix review: after your own change REFINE keeps yours and starts over with the rest, Claude's fixes too (" + kept + ")");
+                am.setLazyMode (true);
+                asked = 2;
+            }
             away = true;
             ai.run ("mix", {});
             check (wait ("mastered") && asked == 3 && am.report().joinIntoString (" ").contains ("REFINE was skipped"),
                    "mix review: with no answer from Claude, Lazy Mode goes on to MASTER without it");
+            // the review rounds after MASTER: a change that takes the master further from the reference isn't kept
+            away = false;
+            for (auto* fx : s.masterChain()) juce::ignoreUnused (fx);
+            {
+                am.setLazyMode (false);
+                const auto first = am.masterFileNow();
+                asked = 0;
+                cdd::ClaudeApi::answerInstead = [&] (const juce::String&, const juce::String& user) -> juce::String
+                {
+                    { const juce::ScopedLock sl (lock); heard = user; }
+                    ++asked;
+                    return "{\"summary\": \"Try this.\", \"findings\": [{\"kind\": \"issue\", \"text\": \"Not enough top.\", \"track\": \"Rhythm Gtr\"}], "
+                           "\"changes\": [{\"command\": \"add-effect\", \"track\": \"Rhythm Gtr\", \"type\": \"eq\", \"settings\": {\"high_db\": 12, \"high_hz\": 4000, \"mid1_db\": -12, \"mid1_hz\": 330}, \"reason\": \"more top\"},"
+                           "{\"command\": \"adjust-master\", \"width_db\": 1.5, \"clippers\": 0.5, \"reason\": \"wider\"}]}";
+                };
+                v.reviewTheMaster();
+                for (int i = 0; i < 3000 && (v.inReviewRounds() || v.claudeIsAnswering() || am.isRunning()); ++i) pump (100);
+                const auto rv = s.edit().state.getChildWithName ("CDREVIEW")["summary"].toString();
+                check (heard.contains ("master_adjust") && asked == 1 && rv.contains ("went back to") && am.masterFileNow() == first && s.versions().size() >= 2,
+                       "review rounds: a master that came out further from the reference isn't kept (" + rv + "; asked " + juce::String (asked.load()) + ")");
+                check (! s.edit().state.hasProperty ("cdMasterWidth"), "review rounds: the master's adjustments went back with it");
+                ai.run ("adjust-master", cdd::obj ({ { "width_db", 1.5 }, { "clippers", 0.5 }, { "glue", 0.2 } }));
+                am.runNow ("master");
+                double side = 0; int eqs = 0, glues = 0;
+                for (auto* fx : s.masterChain())
+                    if ((bool) fx->state["cdMastering"])
+                    {
+                        const juce::String k (fx->kind());
+                        if (k == "ms-eq") side = fx->stored (fx->indexOf ("side_high_db"));
+                        eqs += k == "eq"; glues += k == "dominatrix";
+                    }
+                check (std::abs (side - 1.5) < 0.05 && eqs <= 1 && glues == 1, "adjust-master: MASTER makes the sides wider and uses the glue asked for; one EQ, one glue ("
+                       + juce::String (side, 1) + ", " + juce::String (eqs) + ", " + juce::String (glues) + ")");
+                ai.run ("undo", {});
+                bool threw = false; try { ai.run ("adjust-master", cdd::obj ({ { "reason", "x" } })); } catch (const std::exception&) { threw = true; }
+                check (threw, "adjust-master: says what it needs");
+            }
         }
         cdd::ClaudeApi::answerInstead = nullptr;
         cdd::ClaudeApi::setKey (keptKey); cdd::ClaudeApi::setMode (true);
@@ -3280,14 +3335,15 @@ int main (int argc, char** argv)
             auto e = cdd::makeEngine ("DawTestsRealSong");
             cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
             ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
-            am.subApart = weigh;
+            am.oneOfEach = weigh;
+            if (const auto adj = juce::SystemStats::getEnvironmentVariable ("CDD_ADJUST", {}); adj.isNotEmpty() && weigh) ai.run ("adjust-master", juce::JSON::parse (adj));
             juce::Array<juce::File> stems;
             for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.wav")) if (f.getFileName() != "Reference.wav") stems.add (f);
             stems.sort();
             s.addStems (stems);
             s.addReference (folder.getChildFile ("Reference.wav"));
             am.runNow ("mix");
-            std::printf ("=== %s\n", weigh ? "MASTER takes the sub apart from the bass" : "before (1.0.4)");
+            std::printf ("=== %s\n", weigh ? "one EQ, one glue" : "before (1.0.5)");
             auto ss = ai.run ("session", {});
             for (auto& t : *ss["tracks"].getArray())
                 for (auto& fx : *t["chain"].getArray())
@@ -3308,6 +3364,7 @@ int main (int argc, char** argv)
             {
                 auto st = am.runNow ("master");
                 const auto mm = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
+                std::printf ("    MASTER FILE %s\n    | %s\n", st["master_file"].toString().toRawUTF8(), am.report().joinIntoString ("\n    | ").toRawUTF8());
                 std::printf ("    MASTERED, left against the reference:");
                 for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], mm.share[k] - rm.share[k]);
                 std::printf ("\n");

@@ -565,7 +565,7 @@ private:
             auto* da = (DeadAirEffect*) fx.get();
             const int nb = da->bins();
             const float bhz = da->binHz();
-            caption ("THE AIR BETWEEN NOTES", da->knowsTheNoise() ? "NOISE " + juce::String (da->noiseFloorDb(), 0) + " dBFS" : juce::String ("LEARNING THE NOISE"), neo::red);
+            caption ("THE AIR BETWEEN NOTES", da->knowsTheNoise() ? "NOISE " + juce::String (juce::roundToInt (da->noiseFloorDb())) + " dBFS" : juce::String ("LEARNING THE NOISE"), neo::red);
             auto area = plot.withTrimmedTop (12);
             auto yOf = [&] (float db) { return area.getY() + juce::jlimit (0.0f, 1.0f, (-30.0f - db) / 90.0f) * area.getHeight(); };
             if (nb > 8 && bhz > 0)

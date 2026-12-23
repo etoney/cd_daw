@@ -2232,8 +2232,11 @@ public:
 
     // for the tests and the snapshot
     SidePanel& getSide() { return side; }
+    CompareOutput& getOutput() { return refPlayer.output(); }
     UpdateLamp& getUpdateLamp() { return updateLamp; }
     DawControl& getControl() { return control; }
+    void reviewTheMaster() { apiReview ("after_master"); }
+    bool inReviewRounds() const { return apiLoop || apiRound > 0; }
     bool claudeIsAnswering() const { return apiBusy || mixReview; }
     TracksArea& getArea() { return area; }
     void testToggleFolders() { toggleFolders(); }
@@ -2608,7 +2611,8 @@ private:
         if (auto* dev = dm.deviceManager.getCurrentAudioDevice())
             fmt << "  /  " << dev->getCurrentBitDepth() << "-bit  /  " << dev->getName();
         const bool saved = ! session.edit().hasChangedSinceSaved() && session.file() != juce::File();
-        fmt << "  /  v" << CD_DAW_VERSION << " build " << CD_DAW_BUILD;
+        fmt << "  /  v" << CD_DAW_VERSION;
+        if (juce::String (CD_DAW_BUILD) != "dev") fmt << " build " << CD_DAW_BUILD;
         return fmt + "\n" + sessionName() + (session.currentVersion().isNotEmpty() ? "  /  " + session.currentVersion().toUpperCase() : juce::String())
              + (saved ? "  -  all changes saved" : "  -  unsaved changes");
     }
@@ -2708,6 +2712,44 @@ private:
         Claude reviews again, until a review finds nothing worth changing or after apiMaxRounds reviews (the last only reports). */
     static constexpr int apiMaxRounds = 3;
     int apiRound = 0;        // the review round in progress (0: none)
+    double bestGap = -1; juce::File bestMaster; juce::String bestVersion;   // the closest master of these rounds
+    /** A round has to bring the master closer to be worth another. One that came out clearly further away isn't kept: the
+        session goes back to the best one (each is a version). From "Im Alright": three masters, none closer than the first. */
+    bool keepGoing (const juce::var& ctx, bool lastRound)
+    {
+        const double gap = AutoMix::masterGap (ctx["against_reference"]);
+        const auto file = autoMix.masterFileNow();
+        if (gap < 0) return true;   // no reference to go by
+        const auto name = file.getFileNameWithoutExtension();
+        if (apiRound <= 1 || gap <= bestGap - 0.1)
+        {
+            bestGap = gap; bestMaster = file; bestVersion = name;
+            if (! lastRound) session.saveVersion (bestVersion, false);
+            return true;
+        }
+        const bool goBack = gap > bestGap + 0.15 && session.versions().contains (bestVersion);
+        const auto words = goBack ? name + " came out further from the reference, so Crucible went back to " + bestVersion + " (" + name + " is kept as a version)."
+                                  : name + " came no closer to the reference than " + bestVersion + ", so the rounds stop here. Both are in Bounces: pick by ear.";
+        auto review = session.edit().state.getChildWithName ("CDREVIEW").createCopy();
+        if (goBack)
+        {
+            session.saveVersion (name, false);
+            if (session.loadVersion (bestVersion)) autoMix.setMasterFile (bestMaster);
+        }
+        auto& state = session.edit().state;
+        if (! review.isValid()) { review = juce::ValueTree ("CDREVIEW"); review.setProperty ("stage", "after_master", nullptr); }
+        const auto said = review["summary"].toString();
+        review.setProperty ("summary", said + (said.isEmpty() ? "" : " ") + words, nullptr);
+        state.removeChild (state.getChildWithName ("CDREVIEW"), nullptr);
+        state.appendChild (review, nullptr);
+        state.removeProperty ("cdReviewRequest", nullptr);
+        apiLoop = false; apiRound = 0;
+        if (session.onChangesChanged) session.onChangesChanged();
+        side.refreshChanges(); stageBar.refresh();
+        if (auto mf = autoMix.masterFileNow(); mf.existsAsFile() && revealFiles) mf.revealToUser();
+        showActivity (words, true);
+        return false;
+    }
     bool apiLoop = false;    // REFINE then MASTER were started by a review round
     void apiReview (const juce::String& stage, bool continuing = false)
     {
@@ -2722,13 +2764,16 @@ private:
             if (afterMaster) o->setProperty ("round", juce::String (apiRound) + " of " + juce::String (apiMaxRounds));
             o->setProperty ("what_happens_next", lastRound
                 ? juce::String ("This is the last review round: report only, make no changes (changes: []).")
-                : afterMaster ? juce::String ("Crucible makes your changes, then runs REFINE (it keeps them and fits the rest around them) and "
+                : afterMaster ? juce::String ("Crucible makes your changes exactly as you give them (nothing is refitted around them), then runs "
                                               "MASTER, and asks you to review the new master. Return changes: [] when the master is as close to "
-                                              "the reference as this song allows, or the remaining differences come from the reference itself.")
-                : stage == "after_mix" ? juce::String (autoMix.lazyMode() ? "Crucible makes your changes now, then runs REFINE (it keeps them and fits the rest around them) and MASTER."
-                                                                               : "Crucible makes your changes now, before the user's turn; the user then makes their own and presses REFINE, which keeps both.")
+                                              "the reference as this song allows, or the remaining differences come from the reference itself. "
+                                              "Another round takes the user several minutes: only ask for one that will be heard, not for tenths of a dB. "
+                                              "Crucible measures the next master and stops when it came no closer.")
+                : stage == "after_mix" ? juce::String (autoMix.lazyMode() ? "Crucible makes your changes now, exactly as you give them (nothing is refitted around them), then runs MASTER."
+                                                                               : "Crucible makes your changes now, before the user's turn, exactly as you give them; if the user then changes something, REFINE keeps that and fits the rest again, your fixes too.")
                                        : juce::String ("Crucible makes your changes now (the setup: track types, mutes, levels); then the user presses MIX."));
         }
+        if (afterMaster && ! keepGoing (ctx, lastRound)) return;
         const juce::String system =
             "You are Claude, reviewing a song inside CDMC Crucible, Castle Danger Music Company's stem mixing and mastering app, "
             "and making the changes yourself. You get the session and measurements as JSON: the tracks with their chains and levels, "
@@ -2762,7 +2807,7 @@ private:
                 {
                     control.run ("refine", {});
                     apiLoop = true;
-                    showActivity ("Claude made " + madeWords + ": refining, then mastering again", true);
+                    showActivity ("Claude made " + madeWords + ": mastering again with them", true);
                     stageBar.refresh();
                     return;
                 }
@@ -2777,7 +2822,7 @@ private:
                                                        : "Claude's review rounds done (" + juce::String (apiRound) + ")", true);
             }
             else if (made > 0)
-                showActivity ("Claude made " + madeWords + juce::String (stage == "after_mix" ? ": REFINE keeps them" : stage == "before_mix" ? ": ready for MIX" : ""), true);
+                showActivity ("Claude made " + madeWords + juce::String (stage == "after_mix" ? ": they stay exactly as made" : stage == "before_mix" ? ": ready for MIX" : ""), true);
             apiRound = 0;
         }, 8000);
     }

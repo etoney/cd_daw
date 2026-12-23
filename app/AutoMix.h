@@ -42,8 +42,17 @@ public:
     static constexpr double fxTopUnderLead = 8.0;    // and its loudest moment at least this far under the lead   // each backing or harmony vocal at least this far under the lead
     static constexpr double backingAllUnder = 3.0;    // and all of them together at least this far under it
 
-    AutoMix (Session& s, DawControl& c) : session (s), control (c) {}
-    ~AutoMix() override { stopTimer(); }
+    AutoMix (Session& s, DawControl& c) : session (s), control (c)
+    {
+        control.untouchedMix = [this] { return stage() != "stems" && ! isRunning() && (! mixTouched() || onlyReviewed()); };
+        control.reviewFixed = [this] { session.edit().state.setProperty ("cdReviewMark", mixMark (control.run ("session", {})), nullptr); };
+        // the review's own fixes aren't the user's changes: what the user changed is noted before them, and they're part of
+        // the mix from then on. So when the user changes something after a review, REFINE keeps that and fits everything
+        // else again, the fixes too (the user's call, 2026-12-23: an earlier review's fixes may not suit the new mix).
+        control.reviewStarts = [this] { if (stage() == "stems" || isRunning()) return; findUserChanges (control.run ("session", {})); saveLocks(); };
+        control.reviewEnds = [this] { if (stage() == "stems" || isRunning()) return; saveSnapshot(); };
+    }
+    ~AutoMix() override { stopTimer(); control.untouchedMix = nullptr; control.reviewFixed = nullptr; control.reviewStarts = nullptr; control.reviewEnds = nullptr; }
 
     std::function<void()> onProgress;   // on the message thread, after each step
 
@@ -293,6 +302,13 @@ public:
         const auto was = session.edit().state[mixMarkId].toString();
         if (! oldCleanups().isEmpty()) return true;
         return was.isEmpty() || was != mixMark (control.run ("session", {}));
+    }
+    /** Nothing but a Claude review's fixes since the mix: REFINE leaves it all alone (the mix goes out as it is, and on to
+        MASTER). Refitting the rest around them would undo what the review was for (the user's call, 2026-12-23). */
+    bool onlyReviewed()
+    {
+        const auto was = session.edit().state["cdReviewMark"].toString();
+        return was.isNotEmpty() && oldCleanups().isEmpty() && was == mixMark (control.run ("session", {}));
     }
     /** Tracks whose Clean-up (still on) was read by an older rule than this version's. */
     static constexpr int cleanRule = 2;
@@ -878,6 +894,33 @@ private:
         summary.add (words + out.getFullPathName());
         session.edit().state.setProperty (mixCopyId, out.getFullPathName(), nullptr);
     }
+    /** REFINE after a Claude review, with nothing changed by the user: the fixes stay exactly as made, nothing is refitted;
+        only the mix's level is set again, and a copy goes to Bounces. */
+    void keepReviewed()
+    {
+        summary.add ("Claude's fixes from the review are kept exactly as made. Nothing else in the mix was touched: only its level was set again for MASTER.");
+        masteringOff();
+        fraction = 0.5;
+        say ("Setting the mix to -6 dBFS (headroom for mastering)");
+        control.run ("headroom", obj ({ { "peak_db", mixPeakDb } }));
+        say ("Saving a copy of the mix");
+        saveMixCopy (" - Reviewed Mix", "A copy of the mix with Claude's fixes: ");
+        session.edit().state.setProperty (stageId, "mixed", nullptr);
+        session.edit().state.removeProperty ("cdReviewMark", nullptr);
+        if (session.edit().state["cdReviewRequest"].toString() == "after_mix") session.edit().state.removeProperty ("cdReviewRequest", nullptr);
+        saveSnapshot();
+        if (stopping) return;
+        session.edit().state.setProperty (mixMarkId, mixMark (control.run ("session", {})), nullptr);
+        try { control.run ("keep", obj ({ { "change", "all" } })); } catch (const std::exception&) {}
+        if (lazyMode())
+        {
+            runKind = "master"; fraction = 0; pass = 0; masterFile = juce::File();
+            tasks.push_back ([this] { masterStart(); });
+            say ("Claude's fixes kept; mastering next");
+            return;
+        }
+        say ("Claude's fixes kept: ready for MASTER");
+    }
     /** Lazy Mode's START REFINE with nothing changed since the last MIX or REFINE: the mix stays exactly as it is. */
     void skipRefine()
     {
@@ -1066,6 +1109,7 @@ private:
         session.setMasterVolumeDb (0.0);
         session.edit().state.setProperty (pushId, 0.0, nullptr);
         session.edit().state.setProperty (clipPushId, 0.0, nullptr);
+        for (auto* p : { "cdMasterWidth", "cdMasterClippers", "cdMasterGlue" }) session.edit().state.removeProperty (p, nullptr);
         summary.add ("The reference changed, so the mix started over from the stems: every effect, level and pan of the last mix came off ("
                      + juce::String (gone) + " effects), your own changes too. The last mix is kept as the version \"" + version + "\".");
     }
@@ -1082,7 +1126,9 @@ private:
         }
         const bool mixedBefore = session.edit().state[snapId].toString().isNotEmpty();
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
+        if (refine && onlyReviewed()) { keepReviewed(); return; }
         if (refine && lazyMode() && ! mixTouched()) { skipRefine(); return; }
+        session.edit().state.removeProperty ("cdReviewMark", nullptr);
         session.edit().state.removeProperty (mixMarkId, nullptr);   // until this one finishes
         if (session.edit().state["cdReviewRequest"].toString() == "after_mix") session.edit().state.removeProperty ("cdReviewRequest", nullptr);   // the mix has moved on
         session.edit().state.removeProperty (mixCopyId, nullptr);
@@ -1493,6 +1539,7 @@ private:
 public:
     /** For the checks: false judges a track by how loud it is where it plays, as before 1.0.4. */
     bool weighBySongPart = true;
+    bool oneOfEach = true;  // (for the tests: off is MASTER with an EQ and a glue in every stage, as before 1.0.6)
     bool subApart = true;   // (for the tests: off is how MASTER treated the low end before 1.0.5)
 private:
     /** How much less (or more) a track gives the whole song than the stretch it was measured on: a boom that plays 8
@@ -2903,6 +2950,10 @@ private:
         refM = measureReference();
         limited = false;
         stageLog.clear();
+        toneRounds = 0;
+        mixGlued = false;
+        for (auto* fx : session.masterChain())
+            if (! (bool) fx->state[masteringId] && fx->isEnabled() && juce::String (fx->kind()) == "dominatrix") mixGlued = true;
         // the mix's level moves into the mastering chain; the master fader goes to 0 dB
         const double mixLevel = session.masterVolumeDb();
         auto* trim = stageFx (0, "trim");
@@ -2962,6 +3013,12 @@ private:
         for (auto* fx : session.masterChain())
             if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) > numStages)
                 control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "by_crucible", true }, { "reason", "Fewer stages this time" } }));
+        if (oneOfEach)   // one EQ (before the stages) and one glue: those an earlier version put in every stage go
+            for (auto* fx : session.masterChain())
+                if (const juce::String kind (fx->kind()); (bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) >= 1
+                      && (kind == "eq" || (kind == "dominatrix" && ((int) fx->state.getProperty (masterStageId, 0) > 1 || glueAmount() <= 0.0))))
+                    control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "by_crucible", true },
+                                                         { "reason", kind == "eq" ? "One mastering EQ, before the stages, does all of the tone" : "One glue is enough: each more flattens the drums a little" } }));
         summary.add ("Mastering in " + juce::String (numStages) + " stages: the mix arrives at " + juce::String (m.lufs, 1) + " LUFS (true peak "
                      + juce::String (m.truePeakDb, 1) + " dBFS) and has " + juce::String (need, 1) + " dB to climb to " + juce::String (masterLufs, 0)
                      + " LUFS; each stage takes a share, none working hard.");
@@ -2977,6 +3034,14 @@ private:
     }
 
 public:
+    /** How far a master is from the reference, in one number (dB): its tone band by band, and a tenth of the width gap. -1: unknown. */
+    static double masterGap (const juce::var& against)
+    {
+        auto* o = against["band_share_db"].getDynamicObject();
+        if (o == nullptr || o->getProperties().isEmpty()) return -1.0;
+        double sum = 0; for (auto& nv : o->getProperties()) sum += std::abs ((double) nv.value);
+        return sum / o->getProperties().size() + 0.1 * std::abs ((double) against["side_to_mid_db"]);
+    }
     /** MASTER's low shelf goes by the sub alone (at 50 Hz) when the sub and the bass pull apart; else by both (100 Hz). */
     static bool lowEndApart (double sub, double bass) { return std::abs (sub - bass) >= 2.5 && std::abs (sub) >= 1.0; }
 private:
@@ -3070,15 +3135,16 @@ private:
         }
         else if (auto* dyn = stageFx (k, "dynamic-eq")) dyn->setOnQuietly (false);
         // 2. a nudge of tone toward the reference
-        if (k > 1) toneEq (k, in, 0.5, 1.5);
+        if (k > 1 && ! oneOfEach) toneEq (k, in, 0.5, 1.5);
         // 2b. width toward the reference (stage 1 only): the sides above 2 kHz up or down, at most 2 dB; under 120 Hz stays mono
         if (k == 1)
         {
             const double diff = refM.sideToMidDb - in.sideToMidDb;   // more than 0: the mix is narrower than the reference
-            if (std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0)
+            const auto asked = session.edit().state["cdMasterWidth"];   // from Claude's review or the user (adjust-master)
+            if (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0)
             {
-                const double db = std::round (juce::jlimit (-2.0, 2.0, 0.5 * diff) * 10.0) / 10.0;
-                auto settings = obj ({ { "side_cut_hz", 120 }, { "side_high_hz", 2000 }, { "side_high_db", db }, { "side_mid_db", 0.0 }, { "side_db", 0.0 },
+                const double db = ! asked.isVoid() ? (double) asked : std::round (juce::jlimit (-2.0, 2.0, 0.5 * diff) * 10.0) / 10.0;
+                auto settings = obj ({ { "side_cut_hz", 120 }, { "side_high_hz", 2000 }, { "side_high_db", db }, { "side_mid_db", asked.isVoid() ? 0.0 : std::round (5.0 * db) / 10.0 }, { "side_db", 0.0 },
                                        { "mid_low_db", 0.0 }, { "mid_mid_db", 0.0 }, { "mid_high_db", 0.0 } });
                 const juce::String why = "The mix is " + juce::String (std::abs (diff), 1) + " dB " + (diff > 0 ? "narrower" : "wider") + " than the reference: "
                                          "a Mid/Side EQ " + (db > 0 ? "lifts" : "lowers") + " the sides above 2 kHz by " + juce::String (std::abs (db), 1)
@@ -3089,9 +3155,10 @@ private:
             }
             else if (auto* ms = stageFx (k, "ms-eq")) ms->setOnQuietly (false);
         }
-        // 3. Dominatrix: gentle glue, a touch of tape early on
+        // 3. Dominatrix: gentle glue, a touch of tape early on. Once: in stage 1, and only when the mix has none of its own
+        if (! oneOfEach || (k == 1 && glueAmount() > 0.0))
         {
-            const double disc = std::round ((0.15 + 0.05 * (k - 1)) * 100.0) / 100.0, sat = k == 1 ? 0.1 : k == 2 ? 0.05 : 0.0;
+            const double disc = oneOfEach ? glueAmount() : std::round ((0.15 + 0.05 * (k - 1)) * 100.0) / 100.0, sat = k == 1 ? 0.1 : k == 2 ? 0.05 : 0.0;
             auto settings = obj ({ { "discipline", disc }, { "saturation", sat }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 }, { "output_db", 0.0 } });
             const juce::String why = "Stage " + juce::String (k) + " glue (Dominatrix) at " + juce::String (juce::roundToInt (disc * 100)) + "% discipline"
                                      + (sat > 0 ? ", " + juce::String (juce::roundToInt (sat * 100)) + "% tape" : juce::String()) + ", working lightly";
@@ -3112,7 +3179,8 @@ private:
         double cum = 0; for (int j = 1; j <= k; ++j) cum += stageShare[j];
         const double target = k == n ? masterLufs : mixLufsAtMaster + (masterLufs - mixLufsAtMaster) * cum;
         const double climb = target - a.lufs;
-        const double drive = std::round (juce::jlimit (0.3, stageClipCap, 0.35 * climb) * 10.0) / 10.0;
+        const auto clippers = session.edit().state["cdMasterClippers"];
+        const double drive = std::round (juce::jlimit (0.3, stageClipCap, 0.35 * climb) * (clippers.isVoid() ? 1.0 : (double) clippers) * 10.0) / 10.0;
         const double ceil = std::round (juce::jlimit (-36.0, 0.0, a.truePeakDb) * 10.0) / 10.0;
         auto clip = obj ({ { "drive_db", drive }, { "ceiling_db", ceil }, { "output_db", -drive }, { "mode", 0 }, { "shape", 1 } });
         const juce::String cwhy = "Stage " + juce::String (k) + "'s clipper shaves " + juce::String (drive, 1) + " dB off the very tops (too short to hear), the rest at the same level";
@@ -3184,8 +3252,53 @@ private:
             tasks.push_back ([this, k] { stageStart (k + 1); });
             return;
         }
+        if (oneOfEach && toneRounds < 2 && toneAgain (m))
+        {   // the one EQ was moved: the last limiter is set again for what comes out now
+            ++toneRounds;
+            stageLog.pop_back();
+            summary.remove (summary.size() - 1);
+            lastGain = gain; lastLufs = m.lufs;
+            tasks.push_back ([this, k, target] { stageLevel (k, target, 1); });
+            return;
+        }
         if (m.lufs < masterLufs - 0.3) limited = true;
         tasks.push_back ([this, m] { masterFinish (m); });
+    }
+    int toneRounds = 0;
+    bool mixGlued = false;   // the mix has its own glue on the master bus: mastering adds none
+    /** The one mastering glue's discipline (0: none): what was asked for (adjust-master), else none on a mix that's glued already. */
+    double glueAmount() const
+    {
+        const auto asked = session.edit().state["cdMasterGlue"];
+        return ! asked.isVoid() ? (double) asked : mixGlued ? 0.0 : 0.15;
+    }
+    /** After the stages: moves the one mastering EQ by what the glue, clippers and limiters did to the tone, in place of an
+        EQ in every stage. False when every band is close enough, or has no room left (3 dB either way). */
+    bool toneAgain (const Measure& m)
+    {
+        auto* eq = stageFx (0, "eq");
+        auto now = [&] (const char* id) { return eq != nullptr && eq->isEnabled() ? eq->stored (eq->indexOf (id)) : 0.0; };
+        auto d = [&] (int b) { return m.share[b] - refM.share[b]; };
+        const bool deep = now ("low_hz") < 75.0 && std::abs (now ("low_db")) > 0.05;   // the shelf already sits under the bass
+        const bool apart = deep || (std::abs (now ("low_db")) < 0.05 && subApart && lowEndApart (d (0), d (1)));
+        auto* set = new juce::DynamicObject();
+        juce::var settings (set);
+        juce::StringArray moved;
+        auto put = [&] (const char* id, double diff, const juce::String& name)
+        {
+            const double was = now (id), to = std::abs (diff) < 0.6 ? was : std::round (juce::jlimit (-3.0, 3.0, was - 0.7 * diff) * 10.0) / 10.0;
+            set->setProperty (id, to);
+            if (std::abs (to - was) >= 0.25) moved.add (name + " " + (diff > 0 ? "+" : "") + juce::String (diff, 1));
+        };
+        put ("low_db", apart ? d (0) : 0.5 * (d (0) + d (1)), apart ? "sub" : "low end");
+        put ("mid1_db", d (2), "low mids"); put ("mid3_db", d (3), "mids"); put ("mid2_db", d (4), "upper mids");
+        put ("mid4_db", d (5), "presence"); put ("high_db", d (6), "air");
+        if (moved.isEmpty()) return false;
+        for (auto& [id, v] : { std::pair<const char*, double> { "low_hz", apart ? 50 : 100 }, { "mid1_hz", 350 }, { "mid1_q", 0.7 }, { "mid3_hz", 1000 }, { "mid3_q", 0.7 },
+                               { "mid2_hz", 2800 }, { "mid2_q", 0.9 }, { "mid4_hz", 5600 }, { "mid4_q", 0.9 }, { "high_hz", 10000 } }) set->setProperty (id, v);
+        const juce::String why = "The mastering EQ again, by what came out after the limiters (" + moved.joinIntoString (", ") + " dB against the reference)";
+        if (eq == nullptr) addToStage (0, "eq", settings, why); else setMastering (eq, settings, why);
+        return true;
     }
 
     void masterFinish (const Measure& m)
@@ -3244,6 +3357,8 @@ public:
     const juce::StringArray& exportedFiles() const { return exported; }
     /** The master MASTER exported this sitting (none yet: an empty file). */
     juce::File masterFileNow() const { return masterFile; }
+    /** The review rounds went back to an earlier master. */
+    void setMasterFile (const juce::File& f) { masterFile = f; }
 
 private:
     ExportOpts exportOpts;

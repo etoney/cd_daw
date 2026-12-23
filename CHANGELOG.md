@@ -6,6 +6,14 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- After Claude's review, its fixes go straight to MASTER exactly as made. REFINE no longer changes the mix around them.
+- Change something yourself after a review and REFINE keeps your change and fits everything else again, Claude's earlier fixes too.
+- Claude's review can now adjust the next master: how wide it is, and how hard its clippers and glue work.
+- The review rounds stop when a new master comes no closer to the reference, and go back to the best one when it's clearly further away.
+- MASTER uses one EQ, adjusted after the limiters, instead of an EQ in every stage, and one glue instead of up to four.
+- The user guide has a new cover, new pictures and the latest text (the one in the download had fallen behind).
+
 ## 1.0.5 build 108 - 2026-12-23
 - MASTER handles the sub and the bass separately when one is over and the other is short. Before, they cancelled out and too much sub could stay in the master.
 
