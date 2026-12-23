@@ -28,9 +28,12 @@ struct ClaudeApi
     static juce::String model() { return Targets::openSettings()->getValue ("claudeModel", models[0]); }
     static void setModel (const juce::String& m) { auto s = Targets::openSettings(); s->setValue ("claudeModel", m); s->saveIfNeeded(); }
 
+    /** For the tests: answers in Claude's place (nothing is sent). */
+    static inline std::function<juce::String (const juce::String&, const juce::String&)> answerInstead;
     /** One question to Claude: the reply's text. Blocking (call it off the message thread); throws with a plain reason. */
     static juce::String ask (const juce::String& system, const juce::String& user, bool webSearch, int maxTokens = 4000)
     {
+        if (answerInstead) return answerInstead (system, user);
         auto body = new juce::DynamicObject();
         juce::var b (body);
         body->setProperty ("model", model());

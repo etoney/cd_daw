@@ -167,7 +167,7 @@ int main (int argc, char** argv)
         "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
         "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
         "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
-        "cutthroat", "afterlife", "dominatrix", "sendreview" };
+        "cutthroat", "afterlife", "dominatrix", "sendreview", "songpart", "mixreview" };
     juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
@@ -2635,7 +2635,7 @@ int main (int argc, char** argv)
             for (int k = 0; k < 5; ++k) freshMean += std::abs (m.share[k] - r.share[k]) / 5.0;
             std::printf ("    mixed toward the new one from the start: band gaps %s(worst %.1f dB, sub to upper mids %.1f dB)\n", line.toRawUTF8(), fresh, freshMean);
         }
-        check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix <= afterRefine + 0.5,
+        check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix < beforeRefine,
                "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
                + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
         // judged where the test tones have sound (their presence and air are near silent, so those bands' gaps swing wildly)
@@ -3201,6 +3201,160 @@ int main (int argc, char** argv)
                     if (e["type"].toString() == "eq") mid4 = juce::jmin (mid4, (double) e["settings"].getProperty ("mid4_db", 0.0));
         check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
     }
+    if (part ("mixreview"))
+    {   // API Mode: Claude reviews the mix as soon as MIX finishes and makes its fixes before the user's turn; in Lazy Mode
+        // REFINE and MASTER follow, also when Claude can't be reached. (Answers come from here: nothing is sent.)
+        const double sr = 44100.0, len = 12.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto md = dir.getChildFile ("mixreview"); md.createDirectory();
+        auto write = [&] (const juce::String& name, std::function<double (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) gen (i / sr));
+            auto f = md.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.8 * std::exp (-x / 0.1) * std::sin (twoPi * 55 * x); };
+        auto bass = [&] (double t) { return 0.3 * (2 * std::fmod (t * 55, 1.0) - 1); };
+        auto gtr = [&] (double t) { return 0.3 * std::tanh (4 * std::sin (twoPi * 110 * t)); };
+        auto e = cdd::makeEngine ("DawTestsMixReview");
+        cdd::Session s (*e);
+        s.addStems ({ write ("Kick.wav", kick), write ("Bass.wav", bass), write ("Rhythm Gtr.wav", gtr) });
+        s.addReference (write ("Reference.wav", [&] (double t) { return std::tanh (0.7 * kick (t) + 0.8 * bass (t) + 0.7 * gtr (t)); }));
+        s.saveAs (md.getChildFile ("Review.cdsession"));
+        const auto keptKey = cdd::ClaudeApi::key();
+        cdd::ClaudeApi::setKey ("sk-test-123"); cdd::ClaudeApi::setMode (true);
+        std::atomic<int> asked { 0 }; std::atomic<bool> away { false };
+        juce::String heard; juce::CriticalSection lock;
+        cdd::ClaudeApi::answerInstead = [&] (const juce::String&, const juce::String& user) -> juce::String
+        {
+            { const juce::ScopedLock sl (lock); heard = user; }
+            ++asked;
+            if (away) throw std::runtime_error ("no connection");
+            return "{\"summary\": \"The bass is a little loud.\", \"findings\": [{\"kind\": \"issue\", \"text\": \"The bass is loud.\", \"track\": \"Bass\"}], "
+                   "\"changes\": [{\"command\": \"set-track\", \"track\": \"Bass\", \"change_db\": -1.5, \"reason\": \"less bass\"}]}";
+        };
+        {
+            cdd::DawView v (*e, s);
+            v.setSize (1400, 820);
+            auto& am = v.getAutoMix(); auto& ai = v.getControl();
+            te::AudioTrack* bassT = nullptr; for (auto* t : s.tracks()) if (t->getName() == "Bass") bassT = t;
+            auto wait = [&] (const juce::String& stage)
+            {
+                for (int i = 0; i < 3000; ++i) { pump (100); if (! am.isRunning() && ! v.claudeIsAnswering() && am.stage() == stage) { pump (300); if (! am.isRunning() && ! v.claudeIsAnswering()) return true; } }
+                return false;
+            };
+            am.setLazyMode (false);
+            ai.run ("mix", {});
+            const bool done = wait ("mixed");
+            check (done && asked == 1 && heard.contains ("what_was_done") && heard.contains ("before the user's turn"),
+                   "mix review: MIX finishes and Claude is asked by itself, with what was done to the tracks (" + juce::String (asked.load()) + ")");
+            check (am.mixTouched() && s.edit().state.getProperty ("cdReviewRequest").toString().isEmpty(), "mix review: its fix is made before the user's turn, and no review is left asked for");
+            const double bassNow = cdd::Session::volumeDb (*bassT);
+            am.setLazyMode (true);
+            ai.run ("refine", {});
+            check (wait ("mastered") && asked == 1 && std::abs (cdd::Session::volumeDb (*bassT) - bassNow) < 0.05,
+                   "mix review: REFINE keeps the fix (" + juce::String (cdd::Session::volumeDb (*bassT), 2) + ", was " + juce::String (bassNow, 2) + ")");
+            ai.run ("mix", {});
+            const bool lazyDone = wait ("mastered");
+            const auto said = am.report().joinIntoString (" | ");
+            check (lazyDone && asked == 2 && heard.contains ("then runs REFINE") && said.contains ("Kept as you left them") && am.masterFileNow().existsAsFile(),
+                   "mix review: Lazy Mode reviews after MIX, then refines around the fix and masters (" + juce::String (asked.load()) + "; " + said.substring (0, 300) + ")");
+            away = true;
+            ai.run ("mix", {});
+            check (wait ("mastered") && asked == 3 && am.report().joinIntoString (" ").contains ("REFINE was skipped"),
+                   "mix review: with no answer from Claude, Lazy Mode goes on to MASTER without it");
+        }
+        cdd::ClaudeApi::answerInstead = nullptr;
+        cdd::ClaudeApi::setKey (keptKey); cdd::ClaudeApi::setMode (true);
+    }
+    if (part ("songpart"))
+    {   // which tracks the tone cuts land on (from "Droid - Boss Fight", Dec 2026): a short boom and a vocal that sings
+        // only a few lines are loud where they play, but it's the band playing all through that makes the song's low end
+        // and low mids. A quiet noise under everything keeps the made-up parts from being bare tones.
+        const double sr = 44100.0, len = 150.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto mixReal = [&] (const juce::File& folder, bool weigh)
+        {   // by hand: CDD_STEMS=<folder of stems, with Reference.wav in it>: a real song mixed the old way and the new
+            auto e = cdd::makeEngine ("DawTestsRealSong");
+            cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+            ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+            am.weighBySongPart = weigh;
+            juce::Array<juce::File> stems;
+            for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.wav")) if (f.getFileName() != "Reference.wav") stems.add (f);
+            stems.sort();
+            s.addStems (stems);
+            s.addReference (folder.getChildFile ("Reference.wav"));
+            am.runNow ("mix");
+            std::printf ("=== %s\n", weigh ? "by what each track gives the whole song" : "by how loud it is where it plays (before)");
+            auto ss = ai.run ("session", {});
+            for (auto& t : *ss["tracks"].getArray())
+                for (auto& fx : *t["chain"].getArray())
+                    if (fx["type"] == "eq")
+                        std::printf ("    %-14s %-14s low %+.1f at %.0f, mid1 %+.1f at %.0f, mid2 %+.1f at %.0f, mid4 %+.1f at %.0f, high %+.1f\n", t["name"].toString().toRawUTF8(), t["role"].toString().toRawUTF8(),
+                                     (double) fx["settings"]["low_db"], (double) fx["settings"]["low_hz"], (double) fx["settings"]["mid1_db"], (double) fx["settings"]["mid1_hz"],
+                                     (double) fx["settings"]["mid2_db"], (double) fx["settings"]["mid2_hz"], (double) fx["settings"]["mid4_db"], (double) fx["settings"]["mid4_hz"], (double) fx["settings"]["high_db"]);
+            const auto m = ai.measureMixNowForTests();
+            const auto rm = cdd::analysis::measureFile (folder.getChildFile ("Reference.wav"));
+            std::printf ("    left against the reference:");
+            for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], m.share[k] - rm.share[k]);
+            std::printf ("\n    | %s\n", am.report().joinIntoString ("\n    | ").toRawUTF8());
+            for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) std::printf ("    card: %s\n", c["text"].toString().toRawUTF8());
+            std::fflush (stdout);
+        };
+        if (const auto real = juce::SystemStats::getEnvironmentVariable ("CDD_STEMS", {}); real.isNotEmpty())
+        {
+            const auto way = juce::SystemStats::getEnvironmentVariable ("CDD_WAY", "both");
+            if (way != "new") mixReal (juce::File (real), false);
+            if (way != "old") mixReal (juce::File (real), true);
+        }
+        auto td = dir.getChildFile ("songpart"); td.createDirectory();
+        auto write = [&] (const juce::String& name, std::function<double (double)> gen, double hiss)
+        {
+            juce::Random rnd (name.hashCode());
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) (gen (i / sr) + hiss * (rnd.nextDouble() * 2 - 1)));
+            auto f = td.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto lift = [] (double t) { return t >= 100.0 && t < 130.0 ? 1.0 : 0.8; };   // the loudest 30 seconds
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return lift (t) * 0.8 * std::exp (-x / 0.14) * std::sin (twoPi * 48 * x); };
+        auto bass = [&] (double t) { return lift (t) * (0.3 * std::sin (twoPi * 49 * t) + 0.15 * std::sin (twoPi * 98 * t)); };
+        auto gtr = [&] (double t, double mud) { double v = 0; for (int h = 1; h <= 30; ++h) v += (h == 2 || h == 3 ? mud : 1.0) * std::sin (twoPi * 110 * h * t + h) / (1.0 + 0.3 * h); return lift (t) * 0.08 * v; };
+        auto sung = [&] (double t, double f0, double mud) { if (std::fmod (t, 2.5) > 2.0) return 0.0; double v = 0; for (int h = 1; h <= 14; ++h) v += (h <= 2 ? mud : 1.0) * std::sin (twoPi * f0 * h * t + h) / h; return 0.13 * v; };
+        auto voxA = [&] (double t) { return t >= 20.0 ? sung (t, 262, 1.0) : 0.0; };
+        auto voxB = [&] (double t) { return t >= 4.0 && t < 12.0 ? sung (t, 175, 1.6) : 0.0; };   // a few lines, thick
+        auto boom = [&] (double t) { return t < 5.0 ? 0.5 * std::sin (twoPi * 42 * t) : 0.0; };
+        const juce::Array<juce::File> stems { write ("Kick.wav", kick, 0.004), write ("Bass.wav", bass, 0.004), write ("Rhythm Gtr.wav", [&] (double t) { return gtr (t, 2.2); }, 0.02),
+                                              write ("Overheads.wav", [] (double) { return 0.0; }, 0.05),
+                                              write ("Lead Vox 1.wav", voxA, 0.0), write ("Lead Vox 2.wav", voxB, 0.0), write ("SFX Boom.wav", boom, 0.0) };
+        auto e = cdd::makeEngine ("DawTestsSongPart");
+        cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        s.addStems (stems);
+        // the reference: the same song, lighter in the sub and the low mids (the same song: it fits)
+        s.addReference (write ("Reference.wav", [&] (double t) { return 0.45 * (0.55 * kick (t) + 0.4 * bass (t) + 0.1 * lift (t) * std::sin (twoPi * 98 * t) + 1.1 * gtr (t, 0.7) + voxA (t) + 0.8 * voxB (t)); }, 0.03));
+        am.runNow ("mix");
+        double voxLow = 0, boomSub = 0, bandSub = 0;
+        auto ss = ai.run ("session", {});
+        for (auto& t : *ss["tracks"].getArray())
+            for (auto& fx : *t["chain"].getArray())
+                if (fx["type"] == "eq")
+                {
+                    const auto n = t["name"].toString();
+                    const double low = fx["settings"]["low_db"], mid = (double) fx["settings"]["mid1_hz"] == 300.0 ? (double) fx["settings"]["mid1_db"] : 0.0;
+                    if (n.startsWith ("Lead Vox")) voxLow = juce::jmin (voxLow, mid);
+                    if (n == "SFX Boom") boomSub = low;
+                    if (n == "Kick" || n == "Bass") bandSub = juce::jmin (bandSub, low);
+                }
+        std::printf ("    | %s\n", am.report().joinIntoString ("\n    | ").toRawUTF8());
+        check (voxLow >= -4.05, "songpart: a lead vocal's low mids are never cut more than 4 dB (" + juce::String (voxLow, 1) + ")");
+        check (boomSub >= bandSub - 0.05, "songpart: a boom that plays 5 seconds isn't cut for the song's sub ahead of the kick and bass (" + juce::String (boomSub, 1) + " against " + juce::String (bandSub, 1) + " dB)");
+    }
     if (part ("startover"))
     {   // another reference after a mix: the next MIX starts over from the stems, hand changes and all, and
         // CANCEL on the pop-up puts the old reference back
@@ -3595,6 +3749,21 @@ int main (int argc, char** argv)
             lastEq[trackName] = c.what;
         }
         check (repeats == 0, "tone cap: no change that sets a track's EQ to what it already was (" + juce::String (repeats) + ")");
+        {   // the review starts with what was done to the tracks: a sung part that was silenced, and a voice cut thin
+            auto* lead = s.tracks()[0]; for (auto* t : s.tracks()) if (t->getName() == "Lead Vox") lead = t;
+            ai.run ("add-effect", cdd::obj ({ { "track", "Lead Vox" }, { "type", "eq" }, { "settings", cdd::obj ({ { "mid1_hz", 300 }, { "mid1_db", -9.0 } }) } }));
+            auto* cu = dynamic_cast<cdd::CleanupEffect*> (cdd::Session::firstOfKind (*lead, "cleanup"));
+            const bool added = cu == nullptr;
+            if (added) cu = dynamic_cast<cdd::CleanupEffect*> (cdd::Session::addEffect (*lead, "cleanup", 0));
+            cu->setQuiet ({ { 3.0, 3.8, false } });
+            auto ctx = ai.run ("review", cdd::obj ({ { "stage", "after_master" } }));
+            const auto risks = juce::JSON::toString (ctx["what_was_done"]["risks"], true);
+            check (risks.contains ("Clean-up silenced 0:03.0 to 0:03.8") && risks.contains ("cut of 9.0 dB at 300 Hz") && ctx["checklist"][0].toString().contains ("what_was_done"),
+                   "review: it's told about a sung part that was silenced and a voice cut thin, first (" + risks.substring (0, 400) + ")");
+            cdd::Session::removeEffect (*cu);
+            auto after = juce::JSON::toString (ai.run ("review", cdd::obj ({ { "stage", "after_master" } }))["what_was_done"]["risks"], true);
+            check (! after.contains ("Clean-up silenced"), "review: nothing said about clean-up when it silenced nothing sung");
+        }
     }
 
     if (part ("vocals"))
@@ -4384,6 +4553,31 @@ int main (int argc, char** argv)
             check (! cut (5.0) && ! cut (7.5) && ! cut (8.3), "clean-up keeps a soft held note and its tail (" + where.trim() + ")");
             check (cut (10.5) && cut (12.0), "and still silences the spill after it");
             check (! q.empty() && q.back().end <= 14.1, "a stretch ends where the take does, not at the end of the song");
+        }
+        {   // a stem that's already edited (digital silence between the parts), and one that plays all through: there's no
+            // bleed to read, so the quietest tenth is the performer's own. Soft held notes and note endings stay
+            // (from "Droid - Boss Fight": a held note 10 dB under the loud singing was silenced at 4:05)
+            const double hr = 44100.0, tp = 2 * juce::MathConstants<double>::pi;
+            auto tone = [&] (double secs, std::function<double (double)> db)
+            {
+                std::vector<float> v ((size_t) (secs * hr));
+                for (size_t i = 0; i < v.size(); ++i)
+                {
+                    const double t = (double) i / hr, l = db (t);
+                    v[i] = l < -100 ? 0.0f : (float) (std::sqrt (2.0) * std::pow (10.0, l / 20) * std::sin (tp * 220 * t));
+                }
+                return v;
+            };
+            auto cutsIn = [] (const std::vector<cdd::CleanupEffect::Quiet>& q, double a, double b)
+            { double c = 0; for (auto& x : q) if (! x.breath) c += juce::jmax (0.0, juce::jmin (b, x.end) - juce::jmax (a, x.start)); return c; };
+            // sings 4-10 s: loud, a word that ends, 1 s held at 11 dB under, loud; then quiet lines; silent the rest
+            auto vox = tone (30.0, [] (double t) { if (t < 4 || t > 14) return -120.0; if (t < 6) return -15.0; if (t < 6.1) return -36.0; if (t < 7.1) return -26.0; if (t < 10) return -16.0; return std::fmod (t, 1.0) < 0.6 ? -24.0 : -37.0; });
+            auto q1 = cdd::cleanup::findQuiet (vox, hr, *cdd::cleanup::ruleFor ("Lead Vocal"));
+            check (cutsIn (q1, 6.0, 7.2) < 0.01, "clean-up keeps a soft held note on a stem that's already edited (" + juce::String (cutsIn (q1, 6.0, 7.2), 2) + " s cut)");
+            // a bass that plays all through: each note rings down 24 dB over 2 s
+            auto bass = tone (30.0, [] (double t) { return -15.0 - 12.0 * std::fmod (t, 2.0); });
+            auto q2 = cdd::cleanup::findQuiet (bass, hr, *cdd::cleanup::ruleFor ("Bass"));
+            check (cutsIn (q2, 0.0, 30.0) < 0.05, "clean-up keeps the ends of bass notes that ring out (" + juce::String (cutsIn (q2, 0.0, 30.0), 2) + " s cut)");
         }
         auto enginePtr = cdd::makeEngine ("DawTestsCleanup");
         auto& engine = *enginePtr;

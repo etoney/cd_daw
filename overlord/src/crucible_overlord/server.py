@@ -25,7 +25,8 @@ INSTRUCTIONS = """\
 CDMC CRUCIBLE (Castle Danger's stem processing tool): when it's open, use the daw_* tools.
 REFERENCE SUGGESTIONS: when daw_session shows suggest_request (the user pressed SUGGEST) or the user asks for
 reference songs, call daw_suggest: match the stems' own genre, whatever it is, and post the songs so they show in Crucible.
-REVIEWING THE MIX: Crucible asks for a review by itself when MASTER finishes, and the user can
+REVIEWING THE MIX: Crucible asks for a review by itself when MIX finishes (before the user's turn; not in Lazy Mode)
+and when MASTER finishes, and the user can
 press REVIEW any time. Whenever daw_stage or daw_session shows a review_request, or the user asks, do the
 review right away without waiting to be asked again: call daw_review: it gives the checklist and the measurements for the stage. Add the judgment
 the numbers can't (the reference may differ for a reason that doesn't apply; what the user said
@@ -382,7 +383,8 @@ def build_server():
 
     @app.tool(description=(
         "CDMC Crucible: review the mix like an engineer. action=context (default) gives, in one answer, a checklist for the "
-        "stage (before_mix: the setup; after_mix: the mix against the reference; after_master: the master), the session, "
+        "stage (before_mix: the setup; after_mix: the mix against the reference; after_master: the master), what_was_done "
+        "(what Crucible's own steps did that could have hurt a track: go through it first), the session, "
         "MIX's report, and the mix (or master) and the reference measured with how they differ (renders the mix: takes a "
         "moment). Judge it, then action=post with a summary and findings [{kind: issue | good | suggestion, text, track}] so "
         "they show in Crucible's CHANGES; propose changes and make only the ones the user agrees to (daw_edit with "

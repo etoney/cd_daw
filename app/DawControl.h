@@ -1463,6 +1463,67 @@ private:
         if (onStage) { try { st = onStage ("mix-status", {})["stage"].toString(); } catch (...) {} }
         return st == "mastered" ? "after_master" : st == "stems" ? "before_mix" : "after_mix";
     }
+    /** What Crucible's own steps did that could have hurt a track, measured, for the review to check first: a review that
+        only compares the finished sound to the reference can't see a sung note that was silenced or a voice cut thin
+        (from "Droid - Boss Fight", Dec 2026: both were there and the review named neither). */
+    juce::var whatWasDone()
+    {
+        juce::Array<juce::var> risks;
+        auto risk = [&] (te::AudioTrack& t, const juce::String& what, const juce::String& putBack, double at = -1)
+        {
+            auto* o = new juce::DynamicObject();
+            juce::var r (o);
+            o->setProperty ("track", t.getName()); o->setProperty ("type", Session::role (t)); o->setProperty ("what", what);
+            if (at >= 0) o->setProperty ("time", round3 (at));
+            o->setProperty ("put_back", putBack);
+            risks.add (r);
+        };
+        auto clock = [] (double s) { return juce::String ((int) s / 60) + ":" + juce::String (std::fmod (s, 60.0), 1).paddedLeft ('0', 4); };
+        const bool solo = session.anySolo();
+        for (auto* t : session.tracks())
+        {
+            if (! Session::heard (*t, solo)) continue;
+            // 1. Clean-up: a stretch it silenced where the stem isn't far under its own loud parts
+            if (auto* cu = dynamic_cast<CleanupEffect*> (Session::firstOfKind (*t, "cleanup")); cu != nullptr && cu->isEnabled())
+            {
+                const double rate = Session::stemRate (*t);
+                auto lv = rate > 0 ? cleanup::levels10ms (Session::stemMono (*t, 0.0, session.length().inSeconds(), rate), rate) : std::vector<float>();
+                std::vector<float> heard; for (auto l : lv) if (l > -90.0f) heard.push_back (l);
+                const float loud = cleanup::percentile (heard, 0.95);
+                for (auto& q : cu->quiet())
+                {
+                    if (q.breath || heard.empty()) continue;
+                    int over = 0, first = -1; float most = -120.0f;
+                    for (int i = juce::jmax (0, (int) (q.start * 100)); i < juce::jmin ((int) lv.size(), (int) (q.end * 100)); ++i)
+                        if (lv[(size_t) i] > loud - 20.0f) { ++over; if (first < 0) first = i; most = juce::jmax (most, lv[(size_t) i]); }
+                    if (over >= 15)   // 0.15 s of it
+                        risk (*t, "Clean-up silenced " + clock (q.start) + " to " + clock (q.end) + ", and there's sound there only "
+                                    + juce::String (juce::roundToInt (loud - most)) + " dB under the track's loud parts: probably part of the performance, not bleed",
+                              "clean-up off on this track (daw_cleanup off), or run it again", first * 0.01);
+                }
+            }
+            // 2. deep EQ moves; a lead vocal's body goes thin sooner
+            for (auto* fx : Session::chain (*t))
+            {
+                if (juce::String (fx->kind()) != "eq" || ! fx->isEnabled()) continue;
+                const auto set = describeEffect (*fx, 1)["settings"];
+                for (auto& [db, hz] : { std::pair { "low_db", "low_hz" }, { "mid1_db", "mid1_hz" }, { "mid2_db", "mid2_hz" }, { "mid3_db", "mid3_hz" }, { "mid4_db", "mid4_hz" }, { "high_db", "high_hz" } })
+                {
+                    const double g = set.getProperty (db, 0.0), f = set.getProperty (hz, 0.0);
+                    const bool body = Session::role (*t) == "Lead Vocal" && f >= 150 && f <= 600;
+                    if (g <= (body ? -4.5 : -6.0) || g >= 5.5)
+                        risk (*t, "EQ " + juce::String (g > 0 ? "boost" : "cut") + " of " + juce::String (std::abs (g), 1) + " dB at " + juce::String (juce::roundToInt (f)) + " Hz"
+                                    + (g > 0 ? ": can sound harsh or forced" : body ? ": can make the voice thin and hollow" : ": can take the body or character out of the track"),
+                              "about half of it (effect " + fx->itemID.toString() + ", " + db + ")");
+                }
+            }
+            // 3. nothing left in the fader
+            if (auto* v = t->getVolumePlugin(); v != nullptr && v->getVolumeDb() >= 5.95f)
+                risk (*t, "its fader is at the top (+6 dB): it may still be too quiet, and can't come up any more", "bring the tracks around it down");
+        }
+        return obj ({ { "how", "Crucible can't hear: these are measured, and some will be right for the song. An empty list means none of these was found, not that nothing went wrong." },
+                      { "risks", risks } });
+    }
     /** The commands a review's changes may use (review post, changes): tracks, their effects and the buses. */
     static juce::StringArray reviewCommands()
     {
@@ -1581,7 +1642,11 @@ private:
                               "The user's section directions and open notes: plan how each will be done.",
                               "Anything the user asked for in the conversation (what's the focus, dry or wet, how loud).",
                               "Fix the setup with daw_edit (each change with its reason), then press MIX (daw_stage mix)." } },
-            { "after_mix", { "The mix against the reference: tone by band, loudness range, peak-to-loudness, width. Name what stands out and why "
+            { "after_mix", { "What was done to get here, before anything else: go through what_was_done (what Crucible's own steps did that could have hurt a "
+                             "track, measured) and the chains in session. Crucible gets things wrong: a sung note silenced as bleed, a voice or guitar "
+                             "thinned by a deep cut, a track pushed to its limit. Each one that isn't clearly right for the song is a finding (issue, with "
+                             "the track and the time), with what puts it back.",
+                             "The mix against the reference: tone by band, loudness range, peak-to-loudness, width. Name what stands out and why "
                              "(the reference may differ for a reason that doesn't apply: a different arrangement, a bass-heavy master).",
                              "Balance: the lead (vocal, or what the user named) on top and clear; anything buried or too loud.",
                              "Tracks pushed too far: big EQ moves, compressors at their limits, clippers shaving a lot.",
@@ -1589,7 +1654,11 @@ private:
                              "Section directions and open notes not done yet.",
                              "Post the findings (review post), propose the changes, make the ones the user agrees to (daw_edit with reasons), "
                              "then REFINE: it keeps them and fits the rest around them." } },
-            { "after_master", { "The master against the reference: loudness, true peak, tone, density (peak-to-loudness).",
+            { "after_master", { "What was done to get here, before anything else: go through what_was_done (what Crucible's own steps did that could have hurt a "
+                             "track, measured) and the chains in session. Crucible gets things wrong: a sung note silenced as bleed, a voice or guitar "
+                             "thinned by a deep cut, a track pushed to its limit. Each one that isn't clearly right for the song is a finding (issue, with "
+                             "the track and the time), with what puts it back.",
+                                "The master against the reference: loudness, true peak, tone, density (peak-to-loudness).",
                                 "Did MASTER stop short of -9 LUFS (the report says)? Then the mix needs more control first: say which tracks.",
                                 "Squashed? A master far denser than the reference sounds flat; harsh highs or a boomy low end show up after limiting.",
                                 "Say whether to REFINE and MASTER again, and what to change first." } } };
@@ -1598,6 +1667,7 @@ private:
         out->setProperty ("stage", stage);
         out->setProperty ("checklist", juce::var (checklist.at (stage)));
         out->setProperty ("session", describe());
+        if (stage != "before_mix") out->setProperty ("what_was_done", whatWasDone());
         if (onStage) { try { out->setProperty ("mix_status", onStage ("mix-status", {})); } catch (...) {} }
         if ((bool) a.getProperty ("with_edit_guide", false))
         {   // API Mode: Claude answers with the changes themselves, so it needs the commands and every effect's settings

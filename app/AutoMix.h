@@ -172,6 +172,8 @@ public:
     double vocalShift() const { return vocalPlacements()[(size_t) vocalPlacement()].db - vocalPlacements()[(size_t) vocalDefault].db; }
 
     /** Lazy Mode: START MIX, or START REFINE after your turn, goes on through MASTER by itself (the session remembers it). */
+    /** API Mode: true when Claude is to review a Lazy MIX before MASTER; the run stops at the mix and the view goes on after. */
+    std::function<bool()> holdForReview;
     bool lazyMode() const { return (bool) session.edit().state.getProperty ("cdLazy", false); }
     /** How MIX lays out the drums left to right: as the audience sees the kit (the default: hi-hat on the right for a
         right-handed drummer) or as the drummer sits (hi-hat on the left). Mix > Drum Perspective; used by the next MIX. */
@@ -289,7 +291,19 @@ public:
     bool mixTouched()
     {
         const auto was = session.edit().state[mixMarkId].toString();
+        if (! oldCleanups().isEmpty()) return true;
         return was.isEmpty() || was != mixMark (control.run ("session", {}));
+    }
+    /** Tracks whose Clean-up (still on) was read by an older rule than this version's. */
+    static constexpr int cleanRule = 2;
+    juce::StringArray oldCleanups() const
+    {
+        juce::StringArray out;
+        if ((int) session.edit().state.getProperty (cleanRuleId, 0) >= cleanRule) return out;
+        for (auto* t : session.tracks())
+            if (auto* cu = dynamic_cast<CleanupEffect*> (Session::firstOfKind (*t, "cleanup")); cu != nullptr && cu->isEnabled() && cleanup::ruleFor (Session::role (*t)) != nullptr)
+                out.add (t->itemID.toString());
+        return out;
     }
     juce::String stage() const { auto s = session.edit().state[stageId].toString(); return s.isEmpty() ? juce::String ("stems") : s; }
     juce::String doing() const { return doingNow; }
@@ -512,7 +526,7 @@ private:
     };
     static inline const juce::Identifier stageId { "cdStage" }, snapId { "cdAutoSnapshot" }, locksId { "cdAutoLocks" },
                                          pushId { "cdDynPush" }, clipPushId { "cdClipPush" }, alignedId { "cdAligned" }, masteringId { "cdMastering" },
-                                         cleanedId { "cdCleaned" }, mixMarkId { "cdMixMark" }, mixCopyId { "cdMixCopy" };
+                                         cleanedId { "cdCleaned" }, cleanRuleId { "cdCleanRule" }, mixMarkId { "cdMixMark" }, mixCopyId { "cdMixCopy" };
 
     Session& session;
     DawControl& control;
@@ -1061,8 +1075,7 @@ private:
         say (refine ? "Looking at your changes" : "Getting the stems ready");
         auto s = control.run ("session", {});
         refM = measureReference();
-        if (! refine)
-        {   // a fresh MIX: bands an earlier run gave up on are looked at again
+        {   // bands an earlier run gave up on are looked at again
             auto rc = session.edit().state.getChildWithName ("CDREFCHECK");
             for (int i = rc.getNumChildren(); --i >= 0;) if (rc.getChild (i).hasType ("STUCK")) rc.removeChild (i, nullptr);
             if (rc.isValid() && rc.getNumChildren() == 0) session.edit().state.removeChild (rc, nullptr);
@@ -1071,6 +1084,7 @@ private:
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
         if (refine && lazyMode() && ! mixTouched()) { skipRefine(); return; }
         session.edit().state.removeProperty (mixMarkId, nullptr);   // until this one finishes
+        if (session.edit().state["cdReviewRequest"].toString() == "after_mix") session.edit().state.removeProperty ("cdReviewRequest", nullptr);   // the mix has moved on
         session.edit().state.removeProperty (mixCopyId, nullptr);
         if (refine)
         {
@@ -1136,8 +1150,17 @@ private:
                 if (n > 0) summary.add ("Cleaned up " + juce::String (n) + " track" + (n == 1 ? "" : "s") + ": " + juce::String (secs, 0)
                                         + " s of bleed and noise silenced between parts (breaths lowered, not cut).");
                 session.edit().state.setProperty (cleanedId, true, nullptr);
+                session.edit().state.setProperty (cleanRuleId, cleanRule, nullptr);
             }
         }
+        if (const auto old = oldCleanups(); ! old.isEmpty())
+        {   // cleaned before 1.0.4, which could silence soft held notes: read again, where Clean-up is still on
+            say ("Checking the clean-up again");
+            juce::Array<juce::var> ids; for (auto& id : old) ids.add (id);
+            control.run ("clean-up", obj ({ { "tracks", ids }, { "reason", "Read again: an earlier version could take a soft held note for bleed and silence it" } }));
+            summary.add ("Checked the clean-up again on " + juce::String (old.size()) + " track" + (old.size() == 1 ? "" : "s") + ": soft held notes an earlier version could have silenced are back.");
+        }
+        session.edit().state.setProperty (cleanRuleId, cleanRule, nullptr);
         s = control.run ("session", {});
         auto heard = heardTracks (s);
 
@@ -1467,6 +1490,31 @@ private:
             }
     }
 
+public:
+    /** For the checks: false judges a track by how loud it is where it plays, as before 1.0.4. */
+    bool weighBySongPart = true;
+private:
+    /** How much less (or more) a track gives the whole song than the stretch it was measured on: a boom that plays 8
+        seconds of 5 minutes hardly moves the song's sub, however loud it is there. In dB, added to its level when the
+        tone pass asks which tracks carry a band. (From "Droid - Boss Fight", Dec 2026: two short lead vocals took 9 dB
+        cuts at 300 Hz and a one-minute effect the sub's, while the gaps hardly moved and the kick wasn't touched.) */
+    static double songPartDb (const std::vector<bool>& act, juce::Range<double> win, double songSeconds)
+    {
+        const int a0 = (int) (win.getStart() / 0.5), a1 = juce::jmax (a0 + 1, (int) (win.getEnd() / 0.5));
+        int inWin = 0, all = 0;
+        for (int b = 0; b < (int) act.size(); ++b) if (act[(size_t) b]) { ++all; if (b >= a0 && b < a1) ++inWin; }
+        if (all == 0 || inWin == 0 || songSeconds <= 0.5) return 0.0;   // can't tell: as measured
+        const double inSong = all / juce::jmax (1.0, songSeconds / 0.5), inStretch = inWin / (double) (a1 - a0);
+        return juce::jlimit (-24.0, 3.0, 10.0 * std::log10 (inSong / inStretch));
+    }
+    /** A track's level in a band as the whole song hears it. */
+    double songLevel (const juce::var& t, double level) const
+    {
+        const auto it = songPart.find (t["id"].toString());
+        return weighBySongPart && it != songPart.end() ? level + it->second : level;
+    }
+    std::map<juce::String, double> songPart;
+
     void passStart (int n)
     {
         pass = n;
@@ -1513,6 +1561,7 @@ private:
                     }
                     if (best > inWin) win = { bestAt * 0.5, (bestAt + span) * 0.5 };
                 }
+                songPart[id] = songPartDb (act, win, mixM.seconds);
             }
             tasks.push_back ([this, id, name, k, total, n, win]
             {
@@ -2139,6 +2188,9 @@ private:
         //    there without one track turned harsh (from "Skin to Skin": 3 kHz at +9 dB on a guitar and the lead vocal,
         //    and every pass after that "boosting" them again to the same 9 dB).
         static constexpr double toneBoostMax = 6.0, toneCutMax = -9.0;
+        // a lead vocal keeps its body: its low mids are cut 4 dB at most (more makes a voice thin)
+        auto cutFloor = [&] (const juce::var& t, int band)
+        { return weighBySongPart && band == 2 && t["role"].toString() == "Lead Vocal" ? -4.0 : toneCutMax; };
         // what a track's tone EQ already has in this band: kept only if the band sits at this frequency
         // (a cut made at 300 Hz isn't carried to 1 kHz); samePlace says whether it does
         auto toneNow = [this] (const juce::var& t, int band, bool* samePlace = nullptr)
@@ -2223,7 +2275,7 @@ private:
                     auto it = trackM.find (t["id"].toString());
                     if (it == trackM.end() || ! it->second.ok || it->second.level[band] < -120 || fxLocked (t["id"].toString(), fxOf (t, "eq"))) continue;
                     if (balanceRole (t) == "Hi-Hat" || balanceRole (t) == "Cymbals") continue;
-                    const double share = std::pow (10.0, (it->second.level[band] - mixM.level[band]) / 10.0);
+                    const double share = std::pow (10.0, (songLevel (t, it->second.level[band]) - mixM.level[band]) / 10.0);
                     if (share < 0.02) continue;
                     const auto dyn = fxOf (t, "dynamic-eq"), res = fxOf (t, "resonance");
                     const double lo = Measure::bandLo[band] / 1.25, hi = Measure::bandHi[band] * 1.25;
@@ -2245,9 +2297,12 @@ private:
                     const auto line = words.substring (0, 1).toUpperCase() + words.substring (1) + ": still " + juce::String (std::abs (d), 1)
                                     + " dB " + (d > 0 ? "over" : "under") + " the reference after " + juce::String ((int) n) + " passes of "
                                     + (d > 0 ? "cuts" : "boosts") + ". Crucible stopped moving it: the reference probably doesn't fit this song.";
+                    // only a gap as big as the ones the reference check flags says anything about the reference; a few
+                    // dB is just as close as this mix gets
+                    const bool misfit = std::abs (d) >= RefFit::bandGapDb;
                     found.add (words + " left " + juce::String (std::abs (d), 1) + " dB " + (d > 0 ? "over" : "under")
-                               + " the reference (not getting closer: the reference may not fit)");
-                    RefFit::noteStuck (session.edit().state, session.activeReference().getFileNameWithoutExtension(), line);
+                               + " the reference (not getting closer" + (misfit ? ": the reference may not fit)" : ")"));
+                    if (misfit) RefFit::noteStuck (session.edit().state, session.activeReference().getFileNameWithoutExtension(), line);
                     if (session.onChangesChanged) session.onChangesChanged();
                 }
                 continue;
@@ -2261,7 +2316,7 @@ private:
                 if (it == trackM.end() || ! it->second.ok || it->second.level[band] < -120) continue;
                 if (fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
                 if (d < 0 && (balanceRole (t) == "Hi-Hat" || balanceRole (t) == "Cymbals")) continue;   // brightness never comes from turning up the hats
-                powers.push_back ({ std::pow (10.0, it->second.level[band] / 10.0), t });
+                powers.push_back ({ std::pow (10.0, songLevel (t, it->second.level[band]) / 10.0), t });
             }
             if (powers.empty()) continue;
             std::sort (powers.begin(), powers.end(), [] (auto& a, auto& b) { return a.first > b.first; });
@@ -2280,7 +2335,7 @@ private:
                 if (move > 0) easeCuts (t, band, move);   // the cuts after the EQ in this band first
                 // a track already at the limit in this direction has no room: the next carrier takes it
                 const double now = toneNow (t, band);
-                if (move > 0 ? now >= toneBoostMax - 0.05 : now <= toneCutMax + 0.05)
+                if (move > 0 ? now >= toneBoostMax - 0.05 : now <= cutFloor (t, band) + 0.05)
                 {
                     ++full;
                     covered += powers[k].first;   // it still carries its share; it just can't move
@@ -2288,6 +2343,10 @@ private:
                         eqMoves[t["id"].toString()][key] = { toneBoostMax - now, band,
                             "A boost stops at +6 dB on one track: " + t["name"].toString() + "'s " + Measure::bandWords[band]
                             + " comes back from " + juce::String (now, 1) + " dB to it, and the next tracks that carry the " + Measure::bandWords[band] + " take the rest" };
+                    if (move < 0 && now < cutFloor (t, band) - 0.05)   // a lead vocal cut further before: back to its limit
+                        eqMoves[t["id"].toString()][key] = { cutFloor (t, band) - now, band,
+                            "A lead vocal keeps its body: " + t["name"].toString() + "'s " + Measure::bandWords[band] + " come back from "
+                            + juce::String (now, 1) + " to " + juce::String (cutFloor (t, band), 1) + " dB, and the other tracks that carry them are cut instead" };
                     continue;
                 }
                 ++picked;
@@ -2324,7 +2383,7 @@ private:
                 {
                     auto it = trackM.find (t["id"].toString());
                     if (it == trackM.end() || ! it->second.ok || fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
-                    const double pw = std::pow (10.0, it->second.thirdLevel[at] / 10.0);
+                    const double pw = std::pow (10.0, songLevel (t, it->second.thirdLevel[at]) / 10.0);
                     total += pw;
                     // never on a lead vocal: where it sits is the user's choice (Vocal Placement), and a cut this
                     // narrow on it pulled a chorus line 3 dB under the verse's in the harmonies check
@@ -2372,7 +2431,7 @@ private:
                 bool samePlace = false;
                 const double current = toneNow (t, std::get<1> (mv), &samePlace);
                 // a boost stops at +6 dB (one already past it, from before, comes back to it), a cut at -9
-                const double target = std::round (juce::jlimit (toneCutMax, toneBoostMax, current + std::get<0> (mv)) * 10.0) / 10.0;
+                const double target = std::round (juce::jlimit (cutFloor (t, std::get<1> (mv)), toneBoostMax, current + std::get<0> (mv)) * 10.0) / 10.0;
                 if (samePlace && std::abs (target - current) < 0.05) continue;   // nothing would change: no step
                 settings->setProperty (key, target);
                 if (auto* pl = placement.getDynamicObject())
@@ -2621,9 +2680,16 @@ private:
             {
                 double worst = 0; juce::String band;
                 juce::StringArray leftAlone;
+                bool misfit = false;
                 for (int k = 0; k < Measure::numBands; ++k)
                 {
-                    if (stuckBands.count (k) > 0) { leftAlone.add (Measure::bandWords[k]); continue; }   // said already, pass by pass
+                    if (stuckBands.count (k) > 0) 
+                    {   // how far off it ended; only a gap the reference check would flag says the reference may not fit
+                        const double off = m.share[k] - refM.share[k];
+                        misfit = misfit || std::abs (off) >= RefFit::bandGapDb;
+                        leftAlone.add (juce::String (Measure::bandWords[k]) + " (" + juce::String (std::abs (off), 1) + " dB " + (off > 0 ? "over" : "under") + ")");
+                        continue;
+                    }
                     if (std::abs (m.share[k] - refM.share[k]) > std::abs (worst)) { worst = m.share[k] - refM.share[k]; band = Measure::bandWords[k]; }
                 }
                 if (leftAlone.isEmpty())
@@ -2632,7 +2698,7 @@ private:
                                  + " dBFS, ready for your changes and then MASTER.");
                 else
                     summary.add ("Done in " + juce::String (pass) + " pass" + (pass == 1 ? "" : "es") + ": left alone because they weren't getting closer: "
-                                 + leftAlone.joinIntoString (", ") + " (the reference may not fit this song: see CHANGES)"
+                                 + leftAlone.joinIntoString (", ") + (misfit ? " (the reference may not fit this song: see CHANGES)" : ", as close to the reference as this mix gets")
                                  + (band.isNotEmpty() ? juce::String ("; the other bands are within ") + juce::String (std::abs (worst), 1) + " dB" : juce::String())
                                  + ". The true peak is " + juce::String (m.truePeakDb, 1) + " dBFS.");
             }
@@ -2654,6 +2720,12 @@ private:
             const auto& vp = vocalPlacements()[(size_t) vocalPlacement()];
             summary.add (juce::String ("Vocals: ") + vp.name + " (" + vp.sound + "). Change it in Mix > Vocal Placement, then REFINE.");
         }
+        if (runKind == "mix" && lazyMode() && ! stopping && holdForReview && holdForReview())
+        {   // API Mode: Claude reviews the mix and makes its fixes first; REFINE and MASTER follow (DawView::mixReviewDone)
+            summary.add ("Lazy Mode: Claude reviews the mix first, then straight on through MASTER.");
+            say ("Mixed: Claude reviews it, then on to MASTER (Lazy Mode)");
+            return;
+        }
         if ((runKind == "mix" || runKind == "refine") && lazyMode() && ! stopping)
         {   // Lazy Mode: no stop for the user; straight on to MASTER (after REFINE: your changes kept, as REFINE keeps them)
             const bool fromRefine = runKind == "refine";
@@ -2664,6 +2736,7 @@ private:
             say (fromRefine ? "Refined; mastering next (Lazy Mode)" : "Mixed; mastering next (Lazy Mode)");
             return;
         }
+        if (runKind == "mix" && ! stopping) session.edit().state.setProperty ("cdReviewRequest", "after_mix", nullptr);   // Claude reviews the mix before the user's turn, unasked
         say (runKind == "refine" ? "Refined around your changes" : "Mixed: your turn");
     }
 

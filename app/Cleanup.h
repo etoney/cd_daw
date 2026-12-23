@@ -8,11 +8,12 @@ namespace cdd::cleanup
 {
 /** The tracks clean-up works on, and how: how far under the track's own loud parts the bleed sits (dB), how long a
     note or a tom rings on (s), and the shortest gap worth silencing (s). Overheads, room, cymbals and hi-hat keep their
-    bleed (it's their job); guitars have Dead Air. */
-struct Rule { double below, hold, minGap; bool breaths, sustain = false; };
+    bleed (it's their job); guitars have Dead Air. sure: whatever is less than this far under the loud parts is always
+    the track's own, however the bleed reads. */
+struct Rule { double below, hold, minGap; bool breaths, sustain; double sure; };
 inline const Rule* ruleFor (const juce::String& role)
 {
-    static const Rule toms { 18.0, 0.30, 0.25, false }, vocal { 30.0, 0.25, 0.50, true, true }, bass { 32.0, 0.20, 0.40, false };
+    static const Rule toms { 18.0, 0.30, 0.25, false, false, 8.0 }, vocal { 30.0, 0.25, 0.50, true, true, 20.0 }, bass { 32.0, 0.20, 0.40, false, true, 25.0 };
     if (role == "Toms") return &toms;
     if (role == "Lead Vocal" || role == "Backing Vocal") return &vocal;
     if (role == "Bass") return &bass;
@@ -49,12 +50,17 @@ inline std::vector<CleanupEffect::Quiet> findQuiet (const std::vector<float>& mo
     std::vector<float> heard;
     for (auto l : lv) if (l > -90.0f) heard.push_back (l);
     if (heard.size() < 100) return out;
-    const float loud = percentile (heard, 0.95), floor = percentile (heard, 0.10);
+    // A stem that's already been edited (silent between the parts) has hardly any bleed left: its quietest tenth is the
+    // singer's own soft notes, not spill. Only the very quietest of it is read as bleed then. (From "Droid - Boss Fight",
+    // Dec 2026: a held note 10 dB under the loud singing was taken for spill and silenced.)
+    const bool edited = (double) heard.size() < 0.9 * (double) lv.size();
+    const float loud = percentile (heard, 0.95), floor = percentile (heard, edited ? 0.02 : 0.10);
     if (loud - floor < 12.0f) return out;   // the track's own sound and its bleed can't be told apart: leave it
-    const float open = juce::jmax (floor + 10.0f, loud - (float) rule.below);
+    // and a take that sings (or plays) all through has no bleed in the clear at all: what's near its loud parts is always kept
+    const float open = juce::jmin (juce::jmax (floor + 10.0f, loud - (float) rule.below), loud - (float) rule.sure);
     // A held note (sustain): read over 50 ms so its wobble doesn't close it, and it stays the track's own down to
     // 3 dB over the bleed, however far under the loud parts that is
-    const float close = rule.sustain ? juce::jmax (floor + 3.0f, open - 12.0f) : open - 6.0f;
+    const float close = rule.sustain ? juce::jmin (juce::jmax (floor + 3.0f, open - 12.0f), open - 3.0f) : open - 6.0f;
     std::vector<float> sm = lv;
     if (rule.sustain)
         for (size_t i = 0; i < lv.size(); ++i)
