@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.5 build 108 - 2026-12-23
 - MASTER handles the sub and the bass separately when one is over and the other is short. Before, they cancelled out and too much sub could stay in the master.
 
 ## 1.0.4 build 106 - 2026-12-22
