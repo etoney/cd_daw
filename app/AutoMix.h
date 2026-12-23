@@ -3273,7 +3273,10 @@ private:
         return ! asked.isVoid() ? (double) asked : mixGlued ? 0.0 : 0.15;
     }
     /** After the stages: moves the one mastering EQ by what the glue, clippers and limiters did to the tone, in place of an
-        EQ in every stage. False when every band is close enough, or has no room left (3 dB either way). */
+        EQ in every stage. False when every band is close enough, or has no room left. */
+    // as far as the EQs in every stage could go together (3 dB before the stages, 1.5 in each after the first): with 3 dB
+    // the low mids of "Droid - Boss Fight" stayed 2.3 dB over, where 1.0.5 had got them to 1.3
+    static constexpr double toneReach = 6.0;
     bool toneAgain (const Measure& m)
     {
         auto* eq = stageFx (0, "eq");
@@ -3286,7 +3289,7 @@ private:
         juce::StringArray moved;
         auto put = [&] (const char* id, double diff, const juce::String& name)
         {
-            const double was = now (id), to = std::abs (diff) < 0.6 ? was : std::round (juce::jlimit (-3.0, 3.0, was - 0.7 * diff) * 10.0) / 10.0;
+            const double was = now (id), to = std::abs (diff) < 0.6 ? was : std::round (juce::jlimit (-toneReach, toneReach, was - 0.7 * diff) * 10.0) / 10.0;
             set->setProperty (id, to);
             if (std::abs (to - was) >= 0.25) moved.add (name + " " + (diff > 0 ? "+" : "") + juce::String (diff, 1));
         };
