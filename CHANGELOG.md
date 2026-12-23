@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.6 build 112 - 2026-12-23
 - After Claude's review, its fixes go straight to MASTER exactly as made. REFINE no longer changes the mix around them.
 - Change something yourself after a review and REFINE keeps your change and fits everything else again, Claude's earlier fixes too.
 - Claude's review can now adjust the next master: how wide it is, and how hard its clippers and glue work.
