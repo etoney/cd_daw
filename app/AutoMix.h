@@ -1493,6 +1493,7 @@ private:
 public:
     /** For the checks: false judges a track by how loud it is where it plays, as before 1.0.4. */
     bool weighBySongPart = true;
+    bool cutsKeepGoing = true;   // (for the tests: off is how cuts worked before 1.0.5)
 private:
     /** How much less (or more) a track gives the whole song than the stretch it was measured on: a boom that plays 8
         seconds of 5 minutes hardly moves the song's sub, however loud it is there. In dB, added to its level when the
@@ -2287,6 +2288,24 @@ private:
                                         && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo;
                     if (toneNow (t, band) < toneBoostMax - 0.05 || carve || resCut) { stillAWay = true; break; }
                 }
+            // the same for a band that's over: while the instruments that carry it have hardly been cut there, there's
+            // still a way ("Droid - Boss Fight", Dec 2026: the low mids were left 3.9 dB over on pass 3 with the bass
+            // and guitars at 0 to -2.5 dB). It stops once those that hold half of it are down 6 dB: past that a cut
+            // takes the body out of a track, and the gap is the song's own.
+            if (cutsKeepGoing && d > 0 && n < 8)
+            {
+                double all = 0, room = 0;
+                for (auto& t : *heard.getArray())
+                {
+                    auto it = trackM.find (t["id"].toString());
+                    if (it == trackM.end() || ! it->second.ok || it->second.level[band] < -120) continue;
+                    const double pw = std::pow (10.0, songLevel (t, it->second.level[band]) / 10.0);
+                    all += pw;
+                    if (fxLocked (t["id"].toString(), fxOf (t, "eq")) || removedByUser (t["id"].toString(), "eq")) continue;
+                    if (toneNow (t, band) > (t["role"].toString() == "Lead Vocal" ? cutFloor (t, band) / 2 : -6.0) + 0.05) room += pw;
+                }
+                if (all > 0 && room >= 0.5 * all) stillAWay = true;
+            }
             if (stuckBands.count (band) > 0
                 || (! stillAWay && n >= 3 && gaps[n - 2] >= 1.5 && gaps[n - 3] >= 1.5 && std::abs (d) >= 3.0
                     && gaps[n - 3] - gaps[n - 1] < juce::jmax (1.0, 0.15 * gaps[n - 3])))   // under 15 % of the gap closed in two passes
@@ -2321,10 +2340,18 @@ private:
             if (powers.empty()) continue;
             std::sort (powers.begin(), powers.end(), [] (auto& a, auto& b) { return a.first > b.first; });
             double total = 0; for (auto& p : powers) total += p.first;
+            // low mids that are over come off the instruments first; a lead vocal gives up its body last (unless the
+            // singing is most of what's there)
+            if (cutsKeepGoing && band == 2 && d > 0)
+            {
+                auto sung = [] (const auto& p) { return p.second["role"].toString() == "Lead Vocal"; };
+                double played = 0; for (auto& p : powers) if (! sung (p)) played += p.first;
+                if (played >= 0.5 * total) std::stable_partition (powers.begin(), powers.end(), [&] (const auto& p) { return ! sung (p); });
+            }
             double covered = 0;
             const double move = juce::jlimit (-6.0, 6.0, -d * 0.7);
             int picked = 0, full = 0;
-            for (size_t k = 0; k < powers.size() && picked < (full > 0 ? 4 : 2); ++k)
+            for (size_t k = 0; k < powers.size() && picked < (full > 0 || (cutsKeepGoing && d > 0) ? 4 : 2); ++k)   // a cut is shared by more tracks, so none is hollowed out
             {
                 auto& t = powers[k].second;
                 const auto key = juce::String (bandEq (band).first);
