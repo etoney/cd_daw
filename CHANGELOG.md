@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.3 build 104 - 2026-12-22
 - Windows: setting up the Overlord (the part Claude uses to work in Crucible) no longer fails during the install with "untrusted mount point".
 
 ## 1.0.2 build 102 - 2026-12-22
