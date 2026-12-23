@@ -199,6 +199,7 @@ def build_server():
         "track \"master\" in add-effect / set-effect / remove-effect / move-effect works on the master's chain; folder "
         "(a folder's name, e.g. \"Drums\", instead of track) works on that folder's own chain: its bus, the folder's tracks summed through it.\n"
         "- set-master {volume_db | change_db}: the master level\n"
+        "- adjust-master {width_db (-4 to 4), clippers (0 to 1.5, 1 = as usual), glue (0 to 0.4)}: how the next MASTER is made; \"auto\" gives one back to Crucible\n"
         "- headroom {peak_db (-6)}: renders the mix and sets the master level so its true peak lands there; the last step of a mix\n"
         "- align {track, to, max_ms (10)}: lines `track` up with `to` (same source, different mics): delay and polarity on a Phase effect\n"
         "compressor: mode (Digital clean; Opto smooth, lets go fast then slowly; FET fast and biting, ratio 20 = all buttons; VCA tight bus style; "

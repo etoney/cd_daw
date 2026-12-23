@@ -35,9 +35,14 @@ public:
                  "effect-types", "add-effect", "set-effect", "remove-effect", "move-effect",
                  "changes", "keep", "reject", "references", "versions",
                  "projects", "new-project", "open-project", "save-as-project", "gain-stage",
-                 "set-master", "headroom", "align", "mix", "refine", "master", "mix-status", "export", "targets", "song",
+                 "set-master", "adjust-master", "headroom", "align", "mix", "refine", "master", "mix-status", "export", "targets", "song",
                  "folders", "set-folder", "sections", "notes", "review", "suggest", "clean-up", "sync" };
     }
+
+    /** Set by AutoMix: is the mix as MIX or REFINE left it (a review's own fixes aside); and: a review just changed it. */
+    std::function<bool()> untouchedMix;
+    std::function<void()> reviewFixed, reviewStarts, reviewEnds;
+    bool reviewing = false;   // Claude asked for the review's measurements, and no stage ran since: its changes are the review's fixes
 
     /** While MIX, REFINE, MASTER or an export is working, the session is theirs: says what's running ("" when free). */
     std::function<juce::String()> busyWith;
@@ -61,7 +66,11 @@ public:
         if (command == "mix" || command == "refine" || command == "master" || command == "mix-status" || command == "export")
             return run (command, args);   // Crucible's own stages: their changes are Crucible's
         Session::ClaudeAtWork claude (session);
-        return run (command, args);
+        const bool fixes = reviewing && (command == "batch" || reviewCommands().contains (command));
+        const bool only = fixes && untouchedMix && untouchedMix();
+        auto r = run (command, args);
+        if (only && reviewFixed) reviewFixed();
+        return r;
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -75,6 +84,7 @@ public:
         if (command == "mix" || command == "refine" || command == "master" || command == "mix-status" || command == "export")
         {
             if (! onStage) throw CommandError ("the mix stages aren't available here");
+            if (command == "mix" || command == "refine" || command == "master") reviewing = false;
             return onStage (command, args);
         }
         if (command == "effect-types") return describeTypes();
@@ -702,6 +712,14 @@ private:
                 return juce::Array<juce::var> { obj ({ { "command", "move-effect" }, { "track", ownerId (fx) }, { "effect", fx.itemID.toString() },
                                                        { "position", Session::chainOf (fx).indexOf (&fx) + 1 } }) };
             }
+            if (command == "adjust-master")
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("command", "adjust-master");
+                for (auto& [arg, prop, lo, hi] : masterAdjusts())
+                    if (a.hasProperty (arg)) o->setProperty (arg, session.edit().state.hasProperty (prop) ? session.edit().state[prop] : juce::var ("auto"));
+                return juce::Array<juce::var> { juce::var (o) };
+            }
             if (command == "set-master")
                 return juce::Array<juce::var> { obj ({ { "command", "set-master" }, { "volume_db", round3 (session.masterVolumeDb()) } }) };
             if (command == "fade-clip")
@@ -895,6 +913,20 @@ private:
             if (! a.hasProperty ("position")) throw CommandError ("move-effect needs position (1 = first in the chain)");
             Session::moveEffect (fx, (int) a["position"] - 1);
             return describeChainOf (Session::chainOf (fx));
+        }
+        if (command == "adjust-master")
+        {   // how the next MASTER is made (it builds its own chain): kept until the reference changes
+            auto& st = session.edit().state;
+            int n = 0;
+            for (auto& [arg, prop, lo, hi] : masterAdjusts())
+                if (a.hasProperty (arg))
+                {
+                    ++n;
+                    if (a[arg].toString() == "auto") st.removeProperty (prop, &session.edit().getUndoManager());
+                    else st.setProperty (prop, juce::jlimit (lo, hi, (double) a[arg]), &session.edit().getUndoManager());
+                }
+            if (n == 0) throw CommandError ("adjust-master needs width_db (-4 to 4), clippers (0 to 1.5) or glue (0 to 0.4); \"auto\" gives it back to Crucible");
+            return masterAdjustNow();
         }
         if (command == "set-master")
         {
@@ -1527,7 +1559,17 @@ private:
     /** The commands a review's changes may use (review post, changes): tracks, their effects and the buses. */
     static juce::StringArray reviewCommands()
     {
-        return { "set-track", "add-effect", "set-effect", "remove-effect", "move-effect", "set-folder" };
+        return { "set-track", "add-effect", "set-effect", "remove-effect", "move-effect", "set-folder", "adjust-master" };
+    }
+    struct MasterAdjust { const char* arg; const char* prop; double lo, hi; };
+    static std::array<MasterAdjust, 3> masterAdjusts()
+    { return { { { "width_db", "cdMasterWidth", -4.0, 4.0 }, { "clippers", "cdMasterClippers", 0.0, 1.5 }, { "glue", "cdMasterGlue", 0.0, 0.4 } } }; }
+    juce::var masterAdjustNow()
+    {
+        auto* o = new juce::DynamicObject();
+        for (auto& [arg, prop, lo, hi] : masterAdjusts())
+            o->setProperty (arg, session.edit().state.hasProperty (prop) ? session.edit().state[prop] : juce::var ("auto"));
+        return juce::var (o);
     }
     /** How a review writes its changes (API Mode). */
     static juce::String reviewEditGuide()
@@ -1543,7 +1585,10 @@ private:
                "folder (a bus's name, e.g. \"Drums\") in place of track works on that bus's own chain.\n"
                "track = its number (1 = top), name or id. effect = its number in the chain (1 = first), its type if there's only one, or its id. "
                "Effect types and their settings (name, min, max, unit) are in effect_types; use only those names and stay in range.\n"
-               "Never change the master bus: MASTER builds it each time. Change the tracks and buses so the next MASTER does better.";
+               "- adjust-master {width_db (-4 to 4), clippers (0 to 1.5), glue (0 to 0.4)}: how the next MASTER is made. width_db lifts the sides "
+               "(that much above 2 kHz, half of it in the mids; the low end stays mono): use it when the master is still more than 2 dB narrower than the reference "
+               "after panning. clippers scales their drive (1 = as now, 0.5 = half, for flattened drums). glue is the mastering glue's discipline.\n"
+               "Never change the master bus's effects: MASTER builds them each time. Change the tracks and buses, or adjust-master, so the next MASTER does better.";
     }
     juce::var reviewCmd (const juce::var& a)
     {
@@ -1590,6 +1635,8 @@ private:
                 if (! ok.isEmpty())
                 {
                     Session::ClaudeAtWork claude (session);
+                    const bool only = untouchedMix && untouchedMix();
+                    if (reviewStarts) reviewStarts();
                     try { run ("batch", obj ({ { "steps", ok }, { "reason", "From Claude's review" } })); made = ok; }
                     catch (const std::exception&)
                     {   // one change Crucible can't make (a track name that isn't there, a setting out of range): the rest, one by one
@@ -1599,6 +1646,8 @@ private:
                             catch (const std::exception& e) { skipped.add (obj ({ { "change", st }, { "why", juce::String (e.what()) } })); }
                         }
                     }
+                    if (reviewEnds) reviewEnds();
+                    if (only && ! made.isEmpty() && reviewFixed) reviewFixed();
                 }
             }
             juce::ValueTree rv ("CDREVIEW");
@@ -1634,6 +1683,7 @@ private:
             return obj ({ { "posted", rv.getNumChildren() }, { "stage", stage }, { "made", made.size() }, { "skipped", skipped } });
         }
         if (action != "context") throw CommandError ("review action is context, request, post or clear");
+        reviewing = stage != "before_mix";
 
         // the context: what Claude judges the mix by
         static const std::map<juce::String, juce::StringArray> checklist {
@@ -1653,12 +1703,14 @@ private:
                              "Pans and width, the low end centred; doubles either side.",
                              "Section directions and open notes not done yet.",
                              "Post the findings (review post), propose the changes, make the ones the user agrees to (daw_edit with reasons), "
-                             "then REFINE: it keeps them and fits the rest around them." } },
+                             "then REFINE: with nothing changed by the user it keeps the fixes exactly as made, touches nothing else, and the mix is ready for MASTER." } },
             { "after_master", { "What was done to get here, before anything else: go through what_was_done (what Crucible's own steps did that could have hurt a "
                              "track, measured) and the chains in session. Crucible gets things wrong: a sung note silenced as bleed, a voice or guitar "
                              "thinned by a deep cut, a track pushed to its limit. Each one that isn't clearly right for the song is a finding (issue, with "
                              "the track and the time), with what puts it back.",
-                                "The master against the reference: loudness, true peak, tone, density (peak-to-loudness).",
+                                "The master against the reference: loudness, true peak, tone, width. A master's peak-to-loudness is set by its target, not by how it was "
+                                "made: at -9 LUFS with peaks at -1 dBFS it can't be over 8 dB, whatever the reference has. Judge density by the loudness range "
+                                "and by how hard the clippers, limiters and glue work.",
                                 "Did MASTER stop short of -9 LUFS (the report says)? Then the mix needs more control first: say which tracks.",
                                 "Squashed? A master far denser than the reference sounds flat; harsh highs or a boomy low end show up after limiting.",
                                 "Say whether to REFINE and MASTER again, and what to change first." } } };
@@ -1668,6 +1720,7 @@ private:
         out->setProperty ("checklist", juce::var (checklist.at (stage)));
         out->setProperty ("session", describe());
         if (stage != "before_mix") out->setProperty ("what_was_done", whatWasDone());
+        if (stage != "before_mix") out->setProperty ("master_adjust", masterAdjustNow());
         if (onStage) { try { out->setProperty ("mix_status", onStage ("mix-status", {})); } catch (...) {} }
         if ((bool) a.getProperty ("with_edit_guide", false))
         {   // API Mode: Claude answers with the changes themselves, so it needs the commands and every effect's settings
