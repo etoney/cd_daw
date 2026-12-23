@@ -1707,7 +1707,8 @@ public:
         setLookAndFeel (&laf);
         view.changed = [this] { repaintAll(); };
         session.onEditChanged = [this] { attach(); };
-        session.onEditAboutToChange = [this] { autoMix.cancel(); detach(); };
+        session.onEditAboutToChange = [this] { ++songSeq; autoMix.cancel(); detach(); };
+        autoMix.holdForReview = [] { return ClaudeApi::on(); };
         addAndMakeVisible (stageBar);
         control.onStage = [this] (const juce::String& c, const juce::var& a) { return autoMix.command (c, a); };
         autoMix.onProgress = [this]
@@ -2232,6 +2233,8 @@ public:
     // for the tests and the snapshot
     SidePanel& getSide() { return side; }
     UpdateLamp& getUpdateLamp() { return updateLamp; }
+    DawControl& getControl() { return control; }
+    bool claudeIsAnswering() const { return apiBusy || mixReview; }
     TracksArea& getArea() { return area; }
     void testToggleFolders() { toggleFolders(); }
     void testToggleBuses() { toggleBuses(); }
@@ -2643,16 +2646,28 @@ private:
         repaint();
         juce::Component::SafePointer<DawView> safe (this);
         const auto user = juce::JSON::toString (context, true);
-        juce::Thread::launch ([safe, user, system, web, post, what, maxTokens]
+        const int song = songSeq;
+        juce::Thread::launch ([safe, user, system, web, post, what, maxTokens, song]
         {
             juce::var answer; juce::String err;
             try { answer = ClaudeApi::jsonIn (ClaudeApi::ask (system, user, web, maxTokens)); if (! answer.isObject()) err = "Claude's answer couldn't be read"; }
             catch (const std::exception& e) { err = e.what(); }
-            juce::MessageManager::callAsync ([safe, answer, err, post, what]
+            juce::MessageManager::callAsync ([safe, answer, err, post, what, song]
             {
                 if (safe == nullptr) return;
                 safe->apiBusy = false;
-                if (err.isNotEmpty())
+                if (song != safe->songSeq)
+                {   // another project was opened meanwhile: the answer was about the last one
+                    safe->apiLoop = safe->mixReview = false; safe->apiRound = 0;
+                    safe->repaint();
+                    return;
+                }
+                if (err.isNotEmpty() && safe->mixReview)
+                {   // the review after MIX is Crucible's own idea: without it the work just goes on
+                    safe->apiRound = 0;
+                    safe->showActivity ("Claude couldn't review the mix (" + err + ")", false);
+                }
+                else if (err.isNotEmpty())
                 {
                     safe->apiLoop = false; safe->apiRound = 0;   // a review round that failed ends the rounds
                     safe->showActivity ("Claude couldn't finish " + what, false);
@@ -2666,9 +2681,28 @@ private:
                     safe->side.show (true);
                     safe->side.refreshChanges();
                 }
+                safe->mixReviewDone();
                 safe->repaint();
             });
         });
+    }
+    int songSeq = 0;         // counts the projects and versions opened
+    /** API Mode: when MIX finishes, Claude reviews the mix and makes its fixes before the user's turn. In Lazy Mode REFINE
+        (which keeps the fixes; skipped when there were none) and MASTER follow, with or without the review. */
+    bool mixReview = false;
+    void reviewTheMix()
+    {
+        mixReview = true;
+        if (apiBusy) { mixReviewDone(); return; }   // still answering something else
+        apiReview ("after_mix");
+    }
+    void mixReviewDone()
+    {
+        if (! mixReview) return;
+        mixReview = false;
+        if (! autoMix.lazyMode() || autoMix.isRunning()) return;   // Lazy Mode turned off meanwhile: the user's turn
+        try { control.run ("refine", {}); stageBar.refresh(); }
+        catch (const std::exception& e) { showActivity (juce::String ("MASTER couldn't start: ") + e.what(), false); }
     }
     /** API Mode's review rounds: after MASTER, Claude reviews and makes its changes; Crucible runs REFINE and MASTER and
         Claude reviews again, until a review finds nothing worth changing or after apiMaxRounds reviews (the last only reports). */
@@ -2682,7 +2716,7 @@ private:
         const bool lastRound = afterMaster && apiRound >= apiMaxRounds;
         juce::var ctx;
         try { ctx = control.run ("review", obj ({ { "action", "context" }, { "stage", stage }, { "with_edit_guide", ! lastRound } })); }
-        catch (const std::exception& e) { apiLoop = false; apiRound = 0; showActivity (e.what(), false); return; }
+        catch (const std::exception& e) { apiLoop = false; apiRound = 0; showActivity (e.what(), false); mixReviewDone(); return; }
         if (auto* o = ctx.getDynamicObject())
         {
             if (afterMaster) o->setProperty ("round", juce::String (apiRound) + " of " + juce::String (apiMaxRounds));
@@ -2691,7 +2725,8 @@ private:
                 : afterMaster ? juce::String ("Crucible makes your changes, then runs REFINE (it keeps them and fits the rest around them) and "
                                               "MASTER, and asks you to review the new master. Return changes: [] when the master is as close to "
                                               "the reference as this song allows, or the remaining differences come from the reference itself.")
-                : stage == "after_mix" ? juce::String ("Crucible makes your changes now; the user then presses REFINE, which keeps them.")
+                : stage == "after_mix" ? juce::String (autoMix.lazyMode() ? "Crucible makes your changes now, then runs REFINE (it keeps them and fits the rest around them) and MASTER."
+                                                                               : "Crucible makes your changes now, before the user's turn; the user then makes their own and presses REFINE, which keeps both.")
                                        : juce::String ("Crucible makes your changes now (the setup: track types, mutes, levels); then the user presses MIX."));
         }
         const juce::String system =
@@ -2701,7 +2736,7 @@ private:
             "write a change (how_to_change) and every effect's settings (effect_types). Follow the checklist. Be specific and practical: "
             "name tracks, dB, frequency bands and sections. Plain words a musician uses. "
             "Changes: only what the review found, each one small and safe (levels by 3 dB or less, an EQ band by 4 dB or less, "
-            "an existing effect adjusted before a new one is added), the most important first, at most 12. Never undo the user's own "
+            "an existing effect adjusted before a new one is added; undoing harm listed in what_was_done may take more), the most important first, at most 12. Never undo the user's own "
             "choices: section directions, notes and the levels and effects they set by hand stay as they are. If nothing is worth "
             "changing, changes is []. "
             "Reply with only a JSON object, nothing else: {\"summary\": \"two or three sentences\", \"findings\": "
@@ -2712,6 +2747,7 @@ private:
                                 + (afterMaster && apiRound > 1 ? " (round " + juce::String (apiRound) + ")" : juce::String());
         apiRun (what, ctx, system, false, [this, stage, afterMaster, lastRound] (juce::var a)
         {
+            if (mixReview && autoMix.isRunning()) { apiRound = 0; showActivity ("The mix moved on before Claude's review: set aside", false); return; }
             auto changes = lastRound ? juce::var (juce::Array<juce::var>()) : a["changes"];
             if (! changes.isArray()) changes = juce::Array<juce::var>();
             auto r = control.run ("review", obj ({ { "action", "post" }, { "stage", stage }, { "summary", a["summary"] },
@@ -3203,6 +3239,18 @@ private:
                 return;
             }
             else if (kind == "master" && autoMix.masterFileNow().existsAsFile()) { apiReview ("after_master", true); return; }
+        }
+        if (kind == "mix" && ! failed)
+        {   // before the user's turn: Claude's review
+            if (ClaudeApi::on()) { reviewTheMix(); return; }
+            if (revealFiles && aiShown)
+            {
+                juce::SystemClipboard::copyTextToClipboard ("In Crucible, review the mix and fix what needs it.");
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Mixed",
+                    "Before your turn, Claude can check the mix and what was done to each track. Paste into Claude (copied for you): "
+                    "\u201cIn Crucible, review the mix and fix what needs it.\u201d\n\nOr carry on: it's your turn.", "OK", this);
+            }
+            return;
         }
         if (! revealFiles || (kind != "master" && kind != "export" && kind != "refine") || failed) return;
         juce::File made = autoMix.exportedFiles().isEmpty() ? autoMix.masterFileNow() : juce::File (autoMix.exportedFiles()[0]);
