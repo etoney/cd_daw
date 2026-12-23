@@ -6,6 +6,9 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- MASTER handles the sub and the bass separately when one is over and the other is short. Before, they cancelled out and too much sub could stay in the master.
+
 ## 1.0.4 build 106 - 2026-12-22
 - In API Mode, Claude now reviews the mix as soon as MIX finishes and makes its fixes before your turn. In Lazy Mode it does it between MIX and MASTER.
 - Claude's reviews check what was done to your tracks first, before comparing with the reference: sung parts Clean-up may have silenced, deep EQ cuts that can thin a voice, and faders that ran out of room.

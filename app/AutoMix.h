@@ -1493,6 +1493,7 @@ private:
 public:
     /** For the checks: false judges a track by how loud it is where it plays, as before 1.0.4. */
     bool weighBySongPart = true;
+    bool subApart = true;   // (for the tests: off is how MASTER treated the low end before 1.0.5)
 private:
     /** How much less (or more) a track gives the whole song than the stretch it was measured on: a boom that plays 8
         seconds of 5 minutes hardly moves the song's sub, however loud it is there. In dB, added to its level when the
@@ -1514,6 +1515,24 @@ private:
         return weighBySongPart && it != songPart.end() ? level + it->second : level;
     }
     std::map<juce::String, double> songPart;
+public:
+    /** For the tests: how much of a band each track holds in the mix (as last listened to), biggest first. */
+    juce::String carriersOf (int band)
+    {
+        std::vector<std::pair<double, juce::String>> all; double total = 0;
+        auto ss = control.run ("session", {});
+        for (auto& t : *ss["tracks"].getArray())
+            if (auto it = trackM.find (t["id"].toString()); it != trackM.end() && it->second.ok)
+            {
+                const double p = std::pow (10.0, songLevel (t, it->second.level[band]) / 10.0);
+                total += p; all.push_back ({ p, t["name"].toString() });
+            }
+        std::sort (all.begin(), all.end(), [] (auto& a, auto& b) { return a.first > b.first; });
+        juce::String out;
+        for (auto& [p, n] : all) if (p > 0.01 * total) out << n << " " << juce::String (juce::roundToInt (100 * p / total)) << "%  ";
+        return out + "| the tracks add up to " + juce::String (10.0 * std::log10 (total + 1e-20) - mixM.level[band], 1) + " dB against the mix";
+    }
+private:
 
     void passStart (int n)
     {
@@ -2957,6 +2976,10 @@ private:
         tasks.push_back ([this] { stageStart (1); });
     }
 
+public:
+    /** MASTER's low shelf goes by the sub alone (at 50 Hz) when the sub and the bass pull apart; else by both (100 Hz). */
+    static bool lowEndApart (double sub, double bass) { return std::abs (sub - bass) >= 2.5 && std::abs (sub) >= 1.0; }
+private:
     /** Broad tone moves toward the reference in stage k's EQ: `part` of the difference, never more than `most` dB. */
     void toneEq (int k, const Measure& m, double part, double most)
     {
@@ -2964,7 +2987,11 @@ private:
         auto move = [&] (double diff) { return std::abs (diff) < 1.0 ? 0.0 : std::round (juce::jlimit (-most, most, -part * diff) * 10.0) / 10.0; };
         // a move for each band (the sub and the bass share the low shelf): the mids had none, and the upper mids and
         // presence were averaged into one, so a mix with one over and the other under was left as it was
-        const double low = move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), mids = move (d (3)), upper = move (d (4)),
+        // The low shelf goes by both, unless they pull apart: averaged, a sub that's over and a bass that's short cancel
+        // out and nothing moves ("Droid - Boss Fight", Dec 2026: mastered with the sub 4 dB over and the bass 1.6 short).
+        // Then it sits under the bass and goes by the sub.
+        const bool apart = subApart && lowEndApart (d (0), d (1));
+        const double low = apart ? move (d (0)) : move (0.5 * (d (0) + d (1))), lowMid = move (d (2)), mids = move (d (3)), upper = move (d (4)),
                      presence = move (d (5)), air = move (d (6));
         auto* eq = stageFx (k, "eq");
         if (low == 0 && lowMid == 0 && mids == 0 && upper == 0 && presence == 0 && air == 0)
@@ -2983,14 +3010,15 @@ private:
         // master's settings: after a few MASTERs (or a new reference) those piled up against the cap
         juce::ignoreUnused (was);
         const double cap = k == 0 ? 3.0 : 1.5;
-        auto settings = obj ({ { "low_db", juce::jlimit (-cap, cap, low) }, { "low_hz", 100 },
+        auto settings = obj ({ { "low_db", juce::jlimit (-cap, cap, low) }, { "low_hz", apart ? 50 : 100 },
                                { "mid1_db", juce::jlimit (-cap, cap, lowMid) }, { "mid1_hz", 350 }, { "mid1_q", 0.7 },
                                { "mid3_db", juce::jlimit (-cap, cap, mids) }, { "mid3_hz", 1000 }, { "mid3_q", 0.7 },
                                { "mid2_db", juce::jlimit (-cap, cap, upper) }, { "mid2_hz", 2800 }, { "mid2_q", 0.9 },
                                { "mid4_db", juce::jlimit (-cap, cap, presence) }, { "mid4_hz", 5600 }, { "mid4_q", 0.9 },
                                { "high_db", juce::jlimit (-cap, cap, air) }, { "high_hz", 10000 } });
         const juce::String why = (k == 0 ? juce::String ("Tone before the stages: ") : "Stage " + juce::String (k) + " nudges the tone: ")
-                                 + "broad moves toward the reference (low end " + juce::String (0.5 * (d (0) + d (1)), 1) + " dB, low mids " + juce::String (d (2), 1)
+                                 + "broad moves toward the reference ("
+                                 + (apart ? "sub " + juce::String (d (0), 1) + " dB, bass " + juce::String (d (1), 1) : "low end " + juce::String (0.5 * (d (0) + d (1)), 1)) + " dB, low mids " + juce::String (d (2), 1)
                                  + ", mids " + juce::String (d (3), 1) + ", upper mids " + juce::String (d (4), 1)
                                  + ", presence " + juce::String (d (5), 1) + ", air " + juce::String (d (6), 1) + " dB against it)";
         if (eq == nullptr) eq = addToStage (k, "eq", settings, why);

@@ -3280,14 +3280,14 @@ int main (int argc, char** argv)
             auto e = cdd::makeEngine ("DawTestsRealSong");
             cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
             ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
-            am.weighBySongPart = weigh;
+            am.subApart = weigh;
             juce::Array<juce::File> stems;
             for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.wav")) if (f.getFileName() != "Reference.wav") stems.add (f);
             stems.sort();
             s.addStems (stems);
             s.addReference (folder.getChildFile ("Reference.wav"));
             am.runNow ("mix");
-            std::printf ("=== %s\n", weigh ? "by what each track gives the whole song" : "by how loud it is where it plays (before)");
+            std::printf ("=== %s\n", weigh ? "MASTER takes the sub apart from the bass" : "before (1.0.4)");
             auto ss = ai.run ("session", {});
             for (auto& t : *ss["tracks"].getArray())
                 for (auto& fx : *t["chain"].getArray())
@@ -3299,7 +3299,19 @@ int main (int argc, char** argv)
             const auto rm = cdd::analysis::measureFile (folder.getChildFile ("Reference.wav"));
             std::printf ("    left against the reference:");
             for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], m.share[k] - rm.share[k]);
-            std::printf ("\n    | %s\n", am.report().joinIntoString ("\n    | ").toRawUTF8());
+            std::printf ("\n");
+            for (int k : { 0, 1, 2 }) std::printf ("    who holds the %s: %s\n", cdd::Measure::bandWords[k], am.carriersOf (k).toRawUTF8());
+            std::printf ("    thirds over the reference:");
+            for (int i = 6; i < 20; ++i) std::printf (" %.0f:%+.1f", cdd::Measure::thirdHz (i), m.thirdShare[i] - rm.thirdShare[i]);
+            std::printf ("\n    | %s\n", am.report().joinIntoString ("\n    | ").toRawUTF8()); std::fflush (stdout);
+            if (juce::SystemStats::getEnvironmentVariable ("CDD_MASTER", {}).isNotEmpty())
+            {
+                auto st = am.runNow ("master");
+                const auto mm = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
+                std::printf ("    MASTERED, left against the reference:");
+                for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], mm.share[k] - rm.share[k]);
+                std::printf ("\n");
+            }
             for (auto c : s.edit().state.getChildWithName ("CDREFCHECK")) std::printf ("    card: %s\n", c["text"].toString().toRawUTF8());
             std::fflush (stdout);
         };
@@ -3352,6 +3364,8 @@ int main (int argc, char** argv)
                     if (n == "Kick" || n == "Bass") bandSub = juce::jmin (bandSub, low);
                 }
         std::printf ("    | %s\n", am.report().joinIntoString ("\n    | ").toRawUTF8());
+        check (cdd::AutoMix::lowEndApart (3.6, -1.4) && cdd::AutoMix::lowEndApart (-2.5, 1.0) && ! cdd::AutoMix::lowEndApart (2.0, 1.5) && ! cdd::AutoMix::lowEndApart (0.5, -2.5),
+               "songpart: MASTER treats a sub that's over and a bass that's short apart (averaged, they cancelled out)");
         check (voxLow >= -4.05, "songpart: a lead vocal's low mids are never cut more than 4 dB (" + juce::String (voxLow, 1) + ")");
         check (boomSub >= bandSub - 0.05, "songpart: a boom that plays 5 seconds isn't cut for the song's sub ahead of the kick and bass (" + juce::String (boomSub, 1) + " against " + juce::String (bandSub, 1) + " dB)");
     }
