@@ -3296,15 +3296,22 @@ int main (int argc, char** argv)
                     { const juce::ScopedLock sl (lock); heard = user; }
                     ++asked;
                     return "{\"summary\": \"Try this.\", \"findings\": [{\"kind\": \"issue\", \"text\": \"Not enough top.\", \"track\": \"Rhythm Gtr\"}], "
-                           "\"changes\": [{\"command\": \"add-effect\", \"track\": \"Rhythm Gtr\", \"type\": \"eq\", \"settings\": {\"high_db\": 12, \"high_hz\": 4000, \"mid1_db\": -12, \"mid1_hz\": 330}, \"reason\": \"more top\"},"
+                           "\"changes\": [{\"command\": \"set-track\", \"track\": \"Rhythm Gtr\", \"mute\": true, \"reason\": \"a mistake\"},"
                            "{\"command\": \"adjust-master\", \"width_db\": 1.5, \"clippers\": 0.5, \"reason\": \"wider\"}]}";
                 };
                 v.reviewTheMaster();
                 for (int i = 0; i < 3000 && (v.inReviewRounds() || v.claudeIsAnswering() || am.isRunning()); ++i) pump (100);
                 const auto rv = s.edit().state.getChildWithName ("CDREVIEW")["summary"].toString();
                 check (heard.contains ("master_adjust") && asked == 1 && rv.contains ("went back to") && am.masterFileNow() == first && s.versions().size() >= 2,
-                       "review rounds: a master that came out further from the reference isn't kept (" + rv + "; asked " + juce::String (asked.load()) + ")");
-                check (! s.edit().state.hasProperty ("cdMasterWidth"), "review rounds: the master's adjustments went back with it");
+                       "review rounds: a master that came out further from the reference isn't kept (" + rv + "; gaps " + v.roundGapsText() + "; asked " + juce::String (asked.load()) + ")");
+                bool muted = false; for (auto* t : s.tracks()) muted = muted || t->isMuted (false);
+                check (! s.edit().state.hasProperty ("cdMasterWidth") && ! muted, "review rounds: its changes and the master's adjustments went back with it");
+                {   // changes that keep bringing it closer go on, to the last round; the numbers say which is which
+                    const auto near = cdd::obj ({ { "band_share_db", cdd::obj ({ { "sub", 0.5 }, { "bass", -0.5 } }) }, { "side_to_mid_db", -2.0 } });
+                    const auto far = cdd::obj ({ { "band_share_db", cdd::obj ({ { "sub", 2.0 }, { "bass", -1.0 } }) }, { "side_to_mid_db", -4.0 } });
+                    check (std::abs (cdd::AutoMix::masterGap (near) - 0.7) < 0.01 && std::abs (cdd::AutoMix::masterGap (far) - 1.9) < 0.01 && cdd::AutoMix::masterGap ({}) < 0,
+                           "review rounds: how far a master is from the reference: its tone, and a tenth of the width");
+                }
                 ai.run ("adjust-master", cdd::obj ({ { "width_db", 1.5 }, { "clippers", 0.5 }, { "glue", 0.2 } }));
                 am.runNow ("master");
                 double side = 0; int eqs = 0, glues = 0;

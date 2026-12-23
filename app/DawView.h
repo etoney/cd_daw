@@ -2235,6 +2235,7 @@ public:
     CompareOutput& getOutput() { return refPlayer.output(); }
     UpdateLamp& getUpdateLamp() { return updateLamp; }
     DawControl& getControl() { return control; }
+    juce::String roundGapsText() const { juce::StringArray t; for (auto g : roundGaps) t.add (juce::String (g, 2)); return t.joinIntoString (", "); }
     void reviewTheMaster() { apiReview ("after_master"); }
     bool inReviewRounds() const { return apiLoop || apiRound > 0; }
     bool claudeIsAnswering() const { return apiBusy || mixReview; }
@@ -2712,12 +2713,14 @@ private:
         Claude reviews again, until a review finds nothing worth changing or after apiMaxRounds reviews (the last only reports). */
     static constexpr int apiMaxRounds = 3;
     int apiRound = 0;        // the review round in progress (0: none)
+    juce::Array<double> roundGaps;   // each master's distance from the reference, newest last (for the tests)
     double bestGap = -1; juce::File bestMaster; juce::String bestVersion;   // the closest master of these rounds
     /** A round has to bring the master closer to be worth another. One that came out clearly further away isn't kept: the
         session goes back to the best one (each is a version). From "Im Alright": three masters, none closer than the first. */
     bool keepGoing (const juce::var& ctx, bool lastRound)
     {
         const double gap = AutoMix::masterGap (ctx["against_reference"]);
+        roundGaps.add (gap);
         const auto file = autoMix.masterFileNow();
         if (gap < 0) return true;   // no reference to go by
         const auto name = file.getFileNameWithoutExtension();
