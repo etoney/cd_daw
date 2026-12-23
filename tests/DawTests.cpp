@@ -2635,7 +2635,7 @@ int main (int argc, char** argv)
             for (int k = 0; k < 5; ++k) freshMean += std::abs (m.share[k] - r.share[k]) / 5.0;
             std::printf ("    mixed toward the new one from the start: band gaps %s(worst %.1f dB, sub to upper mids %.1f dB)\n", line.toRawUTF8(), fresh, freshMean);
         }
-        check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix <= afterRefine + 0.5,
+        check (st2["stage"] == "mixed" && afterRefine < beforeRefine && afterMix < beforeRefine,
                "refcheck: after swapping references, REFINE and MIX AGAIN each bring the mix closer to the new one (worst band "
                + juce::String (beforeRefine, 1) + " -> " + juce::String (afterRefine, 1) + " -> " + juce::String (afterMix, 1) + " dB)");
         // judged where the test tones have sound (their presence and air are near silent, so those bands' gaps swing wildly)

@@ -1084,6 +1084,7 @@ private:
         if (refine && ! mixedBefore) refine = false, runKind = "mix";
         if (refine && lazyMode() && ! mixTouched()) { skipRefine(); return; }
         session.edit().state.removeProperty (mixMarkId, nullptr);   // until this one finishes
+        if (session.edit().state["cdReviewRequest"].toString() == "after_mix") session.edit().state.removeProperty ("cdReviewRequest", nullptr);   // the mix has moved on
         session.edit().state.removeProperty (mixCopyId, nullptr);
         if (refine)
         {
