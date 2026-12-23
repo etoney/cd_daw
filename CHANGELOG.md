@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## 1.0.4 (not released)
+## Next release
 - In API Mode, Claude now reviews the mix as soon as MIX finishes and makes its fixes before your turn. In Lazy Mode it does it between MIX and MASTER.
 - Claude's reviews check what was done to your tracks first, before comparing with the reference: sung parts Clean-up may have silenced, deep EQ cuts that can thin a voice, and faders that ran out of room.
 - Clean-up no longer silences soft held notes or the ends of bass notes. On stems already edited with silence between the parts, it could mistake quiet singing for bleed.
@@ -14,7 +14,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - A lead vocal keeps its body: MIX cuts its low mids by 4 dB at most (it was 9).
 - "May not suit this song" only shows when the reference really is far from your song. A gap of a few dB after a mix is just reported.
 
-## Next release
+## 1.0.3 build 104 - 2026-12-22
 - Windows: setting up the Overlord (the part Claude uses to work in Crucible) no longer fails during the install with "untrusted mount point".
 
 ## 1.0.2 build 102 - 2026-12-22
