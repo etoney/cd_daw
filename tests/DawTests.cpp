@@ -2056,8 +2056,16 @@ int main (int argc, char** argv)
             const auto second = toneEq0();
             am.runNow ("master");
             const auto third = toneEq0();
-            check (first == second && second == third, "MASTER again and again: the tone EQ before the stages stays the same ("
-                   + (first.isEmpty() ? juce::String ("no EQ") : first) + " | " + (third.isEmpty() ? juce::String ("no EQ") : third) + ")");
+            // (set from what comes out of the last limiter, so a rounding step or two is fine; piling up isn't)
+            auto close = [] (const juce::String& a, const juce::String& b)
+            {
+                auto x = juce::StringArray::fromTokens (a, false), y = juce::StringArray::fromTokens (b, false);
+                if (x.size() != y.size()) return false;
+                for (int i = 0; i < x.size(); ++i) if (std::abs (x[i].getDoubleValue() - y[i].getDoubleValue()) > 0.21) return false;
+                return true;
+            };
+            check (close (first, second) && close (first, third), "MASTER again and again: the tone EQ before the stages stays the same, not piled up ("
+                   + first + " | " + second + " | " + third + ")");
         }
         if (shots != juce::File())   // the mastering page
         {
@@ -3296,7 +3304,8 @@ int main (int argc, char** argv)
                     { const juce::ScopedLock sl (lock); heard = user; }
                     ++asked;
                     return "{\"summary\": \"Try this.\", \"findings\": [{\"kind\": \"issue\", \"text\": \"Not enough top.\", \"track\": \"Rhythm Gtr\"}], "
-                           "\"changes\": [{\"command\": \"set-track\", \"track\": \"Rhythm Gtr\", \"mute\": true, \"reason\": \"a mistake\"},"
+                           "\"changes\": [{\"command\": \"set-track\", \"track\": \"Kick\", \"mute\": true, \"reason\": \"a mistake\"},"   // no low end left: more than MASTER's EQ can make up for
+                           "{\"command\": \"set-track\", \"track\": \"Bass\", \"mute\": true, \"reason\": \"a mistake\"},"
                            "{\"command\": \"adjust-master\", \"width_db\": 1.5, \"clippers\": 0.5, \"reason\": \"wider\"}]}";
                 };
                 v.reviewTheMaster();
