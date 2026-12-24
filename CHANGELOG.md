@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.9 build 119 - 2026-12-24
 - Review rounds judge a master's punch as well as its tone and width, so one that matches the reference but came out flatter counts as further from it. Claude's review sees the punch of the master and of the reference.
 - When the mix is short of low end, MIX eases the bass's kick ducking as well before it boosts.
 - Exported stems have the bass ducking under the kick and the instruments dipping for the lead vocal, as in the mix. Before, they came out without them and didn't quite add up to it.
