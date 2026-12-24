@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.8 build 116 - 2026-12-24
 - Mastering again could add an effect after a stage's limiter instead of before it, so that stage came out quieter than planned. It goes in the right place now, and sessions already mastered are put in order at the next MASTER.
 - The level trims on the master have their own names: Mix Level (only there when the master fader isn't enough) and Master Input.
 
