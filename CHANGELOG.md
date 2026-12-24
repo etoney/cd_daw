@@ -10,6 +10,8 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - MIX spreads the guitars, keys and backing vocals further to the sides when the reference is wider than your mix. The lead vocal, bass, kick and snare stay in the middle, and anything you panned stays put.
 - Backing vocals delivered as separate left and right files are recognised and go to opposite sides. Before, they could stay in the middle.
 - MASTER widens the guitars and voices as well as the highs when the mix is still narrower than the reference.
+- When the mix is short of bite or presence, MIX first eases the effects that were taking it out, on every instrument that carries it, and boosts less.
+- The peak clipper on overheads, percussion and effects works after the EQ. Before, it spent itself on low rumble the EQ then removed, and the peaks came back.
 
 ## 1.0.6 build 112 - 2026-12-23
 - After Claude's review, its fixes go straight to MASTER exactly as made. REFINE no longer changes the mix around them.

@@ -171,7 +171,7 @@ int main (int argc, char** argv)
         "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
         "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
         "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
-        "cutthroat", "afterlife", "dominatrix", "sendreview", "songpart", "mixreview", "wide" };
+        "cutthroat", "afterlife", "dominatrix", "sendreview", "songpart", "mixreview", "wide", "tidychains" };
     juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
@@ -3213,6 +3213,65 @@ int main (int argc, char** argv)
                     if (e["type"].toString() == "eq") mid4 = juce::jmin (mid4, (double) e["settings"].getProperty ("mid4_db", 0.0));
         check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
     }
+    if (part ("tidychains"))
+    {   // effects that don't undo each other ("Im Alright", Dec 2026): short of a band, the cuts are eased on every track that
+        // carries it, not only the boosted one; and a clipper on percussion works on what's left after the EQ's low cut
+        auto enginePtr = cdd::makeEngine ("DawTestsTidyChains");
+        cdd::Session s (*enginePtr); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto td = dir.getChildFile ("tidychains"); td.createDirectory();
+        const double sr = 44100.0, len = 12.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const juce::String& name, std::function<double (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) gen (i / sr));
+            auto f = td.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        juce::Random rnd (11);
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.9 * std::exp (-x / 0.12) * std::sin (twoPi * 50 * x); };
+        auto bass = [&] (double t) { return 0.35 * std::sin (twoPi * 55 * t); };
+        auto gtr = [&] (double t, double f0) { double v = 0; for (int h = 1; h <= 36; ++h) v += std::sin (twoPi * f0 * h * t + h) / (1.0 + 0.15 * h); return 0.05 * v; };
+        auto vox = [&] (double t) { double v = 0; for (int h = 1; h <= 12; ++h) v += std::sin (twoPi * 220 * h * t) / h; return 0.15 * v; };
+        auto perc = [&] (double t) { const double x = std::fmod (t + 0.125, 0.25); return 0.35 * std::sin (twoPi * 25 * t) + 0.5 * std::exp (-x / 0.006) * (rnd.nextDouble() * 2 - 1); };   // rumble under short clicks
+        s.addStems ({ write ("Kick.wav", kick), write ("Bass.wav", bass), write ("Acoustic Gtr 1.wav", [&] (double t) { return gtr (t, 110); }),
+                      write ("Acoustic Gtr 2.wav", [&] (double t) { return 0.8 * gtr (t, 147); }), write ("Percussion.wav", perc), write ("Lead Vox.wav", vox) });
+        s.addReference (write ("Bright.wav", [&] (double t)
+        {
+            double up = 0; for (int h = 19; h <= 36; ++h) up += std::sin (twoPi * 110 * h * t + h) / (1.0 + 0.15 * h);
+            return 0.5 * (kick (t) + bass (t) + gtr (t, 110) + gtr (t, 147) + vox (t)) + 0.25 * up;
+        }));
+        auto look = [&] (double& most, int& eqAt, int& clipAt)
+        {
+            most = 0; eqAt = clipAt = 0;
+            const auto ss = ai.run ("session", {});
+            for (auto& t : *ss["tracks"].getArray())
+                for (auto& e : *t["chain"].getArray())
+                {
+                    const auto k = e["type"].toString();
+                    if (t["role"].toString().contains ("Guitar") && k == "resonance") most = juce::jmax (most, (double) e["settings"]["depth_db"]);
+                    if (t["name"].toString() == "Percussion" && k == "eq") eqAt = (int) e["number"];
+                    if (t["name"].toString() == "Percussion" && k == "clipper") clipAt = (int) e["number"];
+                }
+        };
+        am.runNow ("mix");
+        for (auto& l : am.report()) if (l.contains ("Pass")) std::printf ("    | %s\n", l.toRawUTF8());
+        double most = 0; int eqAt = 0, clipAt = 0; look (most, eqAt, clipAt);
+        check (most > 0 && most < 3.95, "tidy chains: short of the upper mids, the Resonance Suppressor is eased on both guitars (the deepest left: " + juce::String (most, 1) + " dB, was 4)");
+        check (eqAt > 0 && clipAt > eqAt, "tidy chains: the percussion's clipper comes after its EQ (" + juce::String (clipAt) + " after " + juce::String (eqAt) + ")");
+        {   // it still shaves the peaks once the rumble is gone
+            te::AudioTrack* tr = nullptr; for (auto* t : s.tracks()) if (t->getName() == "Percussion") tr = t;
+            auto f = td.getChildFile ("perc.wav");
+            s.renderTrack (*tr, f, 32, {}, false); const auto on = cdd::analysis::measureFile (f);
+            if (auto* c = dynamic_cast<cdd::CDEffect*> (cdd::Session::firstOfKind (*tr, "clipper"))) c->setOn (false);
+            s.renderTrack (*tr, f, 32, {}, false); const auto off = cdd::analysis::measureFile (f);
+            check (off.truePeakDb - on.truePeakDb > 1.0, "tidy chains: that clipper takes the peaks down (" + juce::String (off.truePeakDb - on.truePeakDb, 1) + " dB)");
+        }
+    }
     if (part ("mixreview"))
     {   // API Mode: Claude reviews the mix as soon as MIX finishes and makes its fixes before the user's turn; in Lazy Mode
         // REFINE and MASTER follow, also when Claude can't be reached. (Answers come from here: nothing is sent.)
@@ -3351,7 +3410,7 @@ int main (int argc, char** argv)
             auto e = cdd::makeEngine ("DawTestsRealSong");
             cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
             ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
-            am.widen = weigh;
+            am.tidyChains = weigh;
             if (const auto adj = juce::SystemStats::getEnvironmentVariable ("CDD_ADJUST", {}); adj.isNotEmpty() && weigh) ai.run ("adjust-master", juce::JSON::parse (adj));
             juce::Array<juce::File> stems;
             for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.wav")) if (f.getFileName() != "Reference.wav") stems.add (f);
@@ -3359,7 +3418,7 @@ int main (int argc, char** argv)
             s.addStems (stems);
             s.addReference (folder.getChildFile ("Reference.wav"));
             am.runNow ("mix");
-            std::printf ("=== %s\n", weigh ? "wider where the reference is" : "before (1.0.6)");
+            std::printf ("=== %s\n", weigh ? "cuts eased first, clippers after the EQ" : "before");
             auto ss = ai.run ("session", {});
             for (auto& t : *ss["tracks"].getArray())
                 for (auto& fx : *t["chain"].getArray())
@@ -3367,6 +3426,35 @@ int main (int argc, char** argv)
                         std::printf ("    %-14s %-14s low %+.1f at %.0f, mid1 %+.1f at %.0f, mid2 %+.1f at %.0f, mid4 %+.1f at %.0f, high %+.1f\n", t["name"].toString().toRawUTF8(), t["role"].toString().toRawUTF8(),
                                      (double) fx["settings"]["low_db"], (double) fx["settings"]["low_hz"], (double) fx["settings"]["mid1_db"], (double) fx["settings"]["mid1_hz"],
                                      (double) fx["settings"]["mid2_db"], (double) fx["settings"]["mid2_hz"], (double) fx["settings"]["mid4_db"], (double) fx["settings"]["mid4_hz"], (double) fx["settings"]["high_db"]);
+            if (const auto to = juce::SystemStats::getEnvironmentVariable ("CDD_CHAINS", {}); to.isNotEmpty())
+            {   // what each effect does to its track, one switched on after the other
+                juce::File d (to); d.createDirectory();
+                d.getChildFile ("session.json").replaceWithText (juce::JSON::toString (ai.run ("session", {})));
+                try { d.getChildFile ("changes.json").replaceWithText (juce::JSON::toString (ai.run ("changes", {}))); } catch (const std::exception& ex) { std::printf ("changes: %s\n", ex.what()); }
+                juce::String csv ("track,n,type,name,lufs,active,plr,lra,sub,bass,low_mids,mids,upper_mids,presence,air\n");
+                const auto list = ai.run ("session", {});
+                for (auto& t : *list["tracks"].getArray())
+                {
+                    te::AudioTrack* tr = nullptr; for (auto* x : s.tracks()) if (x->getName() == t["name"].toString()) tr = x;
+                    if (tr == nullptr) continue;
+                    juce::StringArray ids; for (auto& fx : *t["chain"].getArray()) if ((bool) fx["on"]) ids.add (fx["id"].toString() + "|" + fx["type"].toString());
+                    auto turn = [&] (const juce::String& id, bool on) { ai.run ("set-effect", cdd::obj ({ { "track", t["id"] }, { "effect", id.upToFirstOccurrenceOf ("|", false, false) }, { "on", on } })); };
+                    for (auto& i : ids) turn (i, false);
+                    for (int n = 0; n <= ids.size(); ++n)
+                    {
+                        if (n > 0) turn (ids[n - 1], true);
+                        auto f = d.getChildFile ("r.wav"); f.deleteFile();
+                        if (! s.renderTrack (*tr, f, 32, {}, false)) { std::printf ("no render %s\n", t["name"].toString().toRawUTF8()); break; }
+                        const auto q = cdd::analysis::measureFile (f);
+                        csv << t["name"].toString() << "," << n << "," << (n == 0 ? juce::String ("dry") : ids[n - 1].fromFirstOccurrenceOf ("|", false, false)) << "," << t["role"].toString() << ","
+                            << q.lufs << "," << q.activeLufs << "," << q.plr << "," << q.lra;
+                        for (double v : q.level) csv << "," << v;
+                        csv << "\n";
+                    }
+                }
+                d.getChildFile ("chains.csv").replaceWithText (csv);
+                std::fflush (stdout);
+            }
             const auto m = ai.measureMixNowForTests();
             const auto rm = cdd::analysis::measureFile (folder.getChildFile ("Reference.wav"));
             std::printf ("    left against the reference:");
