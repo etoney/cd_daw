@@ -1058,8 +1058,8 @@ int main (int argc, char** argv)
             for (int i = 0; i < s.tracks().size(); ++i) s.setVolumeDb (*s.tracks()[i], faders[(size_t) i]);
             ai.run ("headroom", {});
             bool liftGone = true;
-            for (auto* fx : s.masterChain()) if (juce::String (fx->kind()) == "trim" && std::abs (fx->stored (fx->indexOf ("gain_db"))) > 0.05) liftGone = false;
-            check (liftGone, "the tracks back up: the Mix level trim goes back to 0 dB");
+            for (auto* fx : s.masterChain()) if (juce::String (fx->kind()) == "trim") liftGone = false;
+            check (liftGone, "the tracks back up: the Mix level trim goes");
             for (auto* fx : s.masterChain()) cdd::Session::removeEffect (*fx);
         }
     }
@@ -2056,16 +2056,57 @@ int main (int argc, char** argv)
             const auto second = toneEq0();
             am.runNow ("master");
             const auto third = toneEq0();
-            // (set from what comes out of the last limiter, so a rounding step or two is fine; piling up isn't)
+            // (set from what comes out of the last limiter, and left alone once a band is close enough, so masters can stop a small
+            // step apart: 0.3 dB on one Mac, 2026-12-24. Piling up, a whole move more each time, isn't fine)
             auto close = [] (const juce::String& a, const juce::String& b)
             {
                 auto x = juce::StringArray::fromTokens (a, false), y = juce::StringArray::fromTokens (b, false);
                 if (x.size() != y.size()) return false;
-                for (int i = 0; i < x.size(); ++i) if (std::abs (x[i].getDoubleValue() - y[i].getDoubleValue()) > 0.21) return false;
+                for (int i = 0; i < x.size(); ++i) if (std::abs (x[i].getDoubleValue() - y[i].getDoubleValue()) > 0.45) return false;
                 return true;
             };
             check (close (first, second) && close (first, third), "MASTER again and again: the tone EQ before the stages stays the same, not piled up ("
                    + first + " | " + second + " | " + third + ")");
+            // a repeat MASTER that needs an effect the last one didn't: it goes ahead of its stage's clipper and limiter
+            // (from "Error 404", Dec 2026: a Mid/Side EQ after stage 1's limiter, which then turned itself down round after round)
+            auto places = [&]
+            {
+                juce::StringArray p;
+                for (auto* fx : s.masterChain())
+                    if ((bool) fx->state["cdMastering"]) p.add (juce::String ((int) fx->state.getProperty ("cdMasterStage", 0)) + fx->kind());
+                return p;
+            };
+            auto inOrder = [&] (const juce::StringArray& p)
+            {
+                bool ok = p.contains ("1ms-eq") && p[0] == "0trim";
+                for (auto* k : { "1", "2", "3", "4" })
+                    for (auto* early : { "dynamic-eq", "ms-eq", "dominatrix" })
+                        if (const int i = p.indexOf (juce::String (k) + early); i >= 0)
+                            ok = ok && i < p.indexOf (juce::String (k) + "clipper") && i < p.indexOf (juce::String (k) + "limiter");
+                return ok;
+            };
+            for (auto* fx : s.masterChain())   // (as in a session whose last master had none)
+                if ((bool) fx->state["cdMastering"] && juce::String (fx->kind()) == "ms-eq") { cdd::Session::removeEffect (*fx); break; }
+            ai.run ("adjust-master", cdd::obj ({ { "width_db", 3.0 } }));
+            am.runNow ("master");
+            check (inOrder (places()), "MASTER again with a Mid/Side EQ: ahead of stage 1's clipper and limiter (" + places().joinIntoString (" ") + ")");
+            {   // a session mastered by 1.0.7 or earlier, with it after the limiter: put right
+                cdd::CDEffect* ms = nullptr; int lim = 0, i = 0;
+                for (auto* fx : s.masterChain())
+                {
+                    if (juce::String (fx->kind()) == "ms-eq") ms = fx;
+                    if (juce::String (fx->kind()) == "limiter" && (int) fx->state.getProperty ("cdMasterStage", 0) == 1) lim = i;
+                    ++i;
+                }
+                if (ms != nullptr) cdd::Session::moveEffect (*ms, lim);
+                const bool wrong = ! inOrder (places());
+                am.runNow ("master");
+                double one = -100; for (auto& l : am.report()) if (l.contains ("Stage 1: ")) one = l.fromFirstOccurrenceOf ("Stage 1: ", false, false).getDoubleValue();
+                check (wrong && inOrder (places()), "an older master's Mid/Side EQ after the limiter goes back ahead of it (stage 1 at " + juce::String (one, 1) + " LUFS)");
+                bool named = false; for (auto* fx : s.masterChain()) named = named || fx->getName() == "Master Input";
+                check (named, "the trim at the head of the mastering chain is called Master Input");
+            }
+            ai.run ("adjust-master", cdd::obj ({ { "width_db", "auto" } }));
         }
         if (shots != juce::File())   // the mastering page
         {

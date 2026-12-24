@@ -2972,14 +2972,46 @@ private:
         return nullptr;
     }
     /** Adds an effect to stage k, at the end of that stage (before the next stage and the meters). */
+    /** The order inside a mastering stage: what shapes the sound first, then the clipper, the limiter last. */
+    static int placeInStage (const juce::String& kind)
+    {
+        static const juce::StringArray order { "trim", "dynamic-eq", "eq", "ms-eq", "dominatrix", "clipper", "limiter" };
+        const int i = order.indexOf (kind);
+        return i < 0 ? 4 : i;
+    }
+    int stagePlace (CDEffect& fx) const { return 10 * (int) fx.state.getProperty (masterStageId, 0) + placeInStage (fx.kind()); }
+    /** Puts the mastering effects back in order in a session whose last master (1.0.7 or earlier) added one after its stage's limiter. */
+    void orderStages()
+    {
+        for (int guard = 0; guard < 100; ++guard)
+        {
+            CDEffect* before = nullptr; CDEffect* late = nullptr;
+            for (auto* fx : session.masterChain())
+            {
+                if (! (bool) fx->state[masteringId]) continue;
+                if (before != nullptr && stagePlace (*fx) < stagePlace (*before)) { late = fx; break; }
+                before = fx;
+            }
+            if (late == nullptr) return;
+            int to = 0;
+            for (auto* fx : session.masterChain())
+            {
+                if ((bool) fx->state[masteringId] && stagePlace (*fx) > stagePlace (*late)) break;
+                ++to;
+            }
+            control.run ("move-effect", obj ({ { "track", "master" }, { "effect", late->itemID.toString() }, { "position", to + 1 },
+                                               { "reason", "Ahead of its stage's clipper and limiter, so the limiter holds the peaks it leaves" } }));
+        }
+    }
     CDEffect* addToStage (int k, const juce::String& kind, const juce::var& settings, const juce::String& why)
     {
-        // after the last mastering effect of stage k or earlier
+        // after the last mastering effect of an earlier stage, or of this one that belongs ahead of it (a repeat MASTER can
+        // need an effect the last one didn't: after the stage's limiter it would lift the peaks the limiter just held)
         int at = 0, i = 0;
         for (auto* fx : session.masterChain())
         {
             ++i;
-            if ((bool) fx->state[masteringId] && (int) fx->state.getProperty (masterStageId, 0) <= k) at = i;
+            if ((bool) fx->state[masteringId] && stagePlace (*fx) <= 10 * k + placeInStage (kind)) at = i;
         }
         if (at == 0) at = session.masterChain().size();   // after the mix's own effects
         auto* fx = addMastering (kind, settings, why, at + 1);
@@ -3122,6 +3154,7 @@ private:
                 control.run ("remove-effect", obj ({ { "track", "master" }, { "effect", fx->itemID.toString() }, { "by_crucible", true },
                                                      { "reason", "The single-stage mastering chain makes way for mastering in stages" } }));
         if (! trim->state.hasProperty (masterStageId)) trim->state.setProperty (masterStageId, 0, nullptr);
+        orderStages();
         trim->setOnQuietly (true);
         stagesFrom (1, false);   // listen to the mix as it arrives
         if (auto* eq = stageFx (0, "eq")) eq->setOnQuietly (false);

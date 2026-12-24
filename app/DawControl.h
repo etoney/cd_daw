@@ -403,7 +403,10 @@ public:
         if (liftNow > 0.05) reason << " (the master level stops at +6 dB: a Mix level trim adds the other " + juce::String (liftNow, 1) + " dB)";
         if (std::abs (now - was) >= 0.05)
             recorded ("set-master", obj ({ { "volume_db", now }, { "reason", reason } }), {});
-        if (std::abs (liftNow - liftWas) >= 0.05)
+        if (lift != nullptr && liftNow < 0.05)   // the fader does it alone: an idle trim in the chain only puzzles
+            recorded ("remove-effect", obj ({ { "track", "master" }, { "effect", lift->itemID.toString() }, { "by_crucible", true },
+                                              { "reason", "Mix level: the master fader reaches the level by itself, so the extra trim isn't needed" } }), {});
+        else if (std::abs (liftNow - liftWas) >= 0.05)
         {
             const juce::String why = "Mix level: the tracks sum " + juce::String (liftNow, 1) + " dB under where the mix should end, more than the master "
                                      "fader can add (+6 dB), so this trim at the end of the mix's chain brings it up to " + juce::String (expected, 1)

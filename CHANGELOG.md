@@ -7,6 +7,10 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## Next release
+- Mastering again could add an effect after a stage's limiter instead of before it, so that stage came out quieter than planned. It goes in the right place now, and sessions already mastered are put in order at the next MASTER.
+- The level trims on the master have their own names: Mix Level (only there when the master fader isn't enough) and Master Input.
+
+## 1.0.7
 - MIX spreads the guitars, keys and backing vocals further to the sides when the reference is wider than your mix. The lead vocal, bass, kick and snare stay in the middle, and anything you panned stays put.
 - Backing vocals delivered as separate left and right files are recognised and go to opposite sides. Before, they could stay in the middle.
 - MASTER widens the guitars and voices as well as the highs when the mix is still narrower than the reference.
