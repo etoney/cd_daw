@@ -2156,7 +2156,16 @@ class TrimEffect : public CDEffect
 {
 public:
     explicit TrimEffect (te::PluginCreationInfo i) : CDEffect (i, { { "gain_db", "Trim", -24, 24, 0, "dB" } }, 1.0f) {}
-    CDD_EFFECT (TrimEffect, "cdTrim", "Input Trim", "trim")
+    static const char* getPluginName() { return "Input Trim"; }
+    static inline const char* xmlTypeName = "cdTrim";
+    // (the master bus can hold up to three trims with different jobs: each says which)
+    juce::String getName() const override
+    {
+        return (bool) state["cdMixLevel"] ? "Mix Level" : (bool) state["cdMastering"] ? "Master Input" : state.hasProperty ("cdSectionLevel") ? "Section Level" : "Input Trim";
+    }
+    juce::String getPluginType() override { return xmlTypeName; }
+    juce::String getSelectableDescription() override { return getName(); }
+    const char* kind() const override { return "trim"; }
 private:
     float g = 1.0f;
     void prepare (const juce::dsp::ProcessSpec&) override { g = juce::Decibels::decibelsToGain (p ("gain_db")); }
