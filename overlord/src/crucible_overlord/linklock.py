@@ -27,6 +27,17 @@ def key_file() -> Path:
     return base / "Castle Danger" / "Crucible" / "link.key"
 
 
+def key_files() -> list[Path]:
+    """Where to look, in order. On Windows also under the home folder, in case APPDATA points somewhere else for the
+    program that started Overlord."""
+    out = [key_file()]
+    if os.name == "nt":
+        alt = Path.home() / "AppData" / "Roaming" / "Castle Danger" / "Crucible" / "link.key"
+        if alt not in out:
+            out.append(alt)
+    return out
+
+
 def wants_signed(version: str) -> bool:
     """Whether this Crucible checks signatures. An unreadable version counts as new."""
     try:
@@ -43,10 +54,14 @@ def sign(key: str, body: str) -> str:
 def signed(request: str, command: str, args: dict, key: str | None = None) -> dict:
     """The message to send for one command."""
     if key is None:
-        path = key_file()
-        try:
-            key = path.read_text(encoding="ascii").strip()
-        except OSError as exc:
-            raise RuntimeError(f"Crucible's link key couldn't be read ({path}: {exc.strerror}). Open Crucible, then try again.") from exc
+        why = ""
+        for path in key_files():
+            try:
+                key = path.read_text(encoding="ascii").strip()
+                break
+            except OSError as exc:
+                why = why or f"{path}: {exc.strerror}"
+        if key is None:
+            raise RuntimeError(f"Crucible's link key couldn't be read ({why}). Open Crucible, then try again.")
     body = json.dumps({"request": request, "time": int(time.time() * 1000), "command": command, "args": args}, separators=(",", ":"))
     return {"type": "daw-command", "request": request, "body": body, "sig": sign(key, body)}

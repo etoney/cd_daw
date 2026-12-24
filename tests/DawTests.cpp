@@ -3391,6 +3391,8 @@ int main (int argc, char** argv)
             am.runNow ("mix");
             const double eased = duckDepth();
             bool said = false; for (auto& c : s.changes) said = said || c.reason.contains ("kick ducking eased");
+            const auto st = ai.runFromOutside ("mix-status", cdd::obj ({ { "brief", true } }));   // (Overlord adds the word to every command)
+            check (! (bool) st["running"] && st["stage"].toString().isNotEmpty(), "short answers: the stages take the word too (" + st["stage"].toString() + ")");
             check (plain > 4.95 && eased >= 3.0 && eased < 4.95 && said, "tidy chains: short of low end, the bass's kick ducking is eased (" + juce::String (plain, 1) + " to " + juce::String (eased, 1) + " dB)");
         }
     }
