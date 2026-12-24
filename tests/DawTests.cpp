@@ -171,7 +171,7 @@ int main (int argc, char** argv)
         "basics", "fixes", "apimode", "stages", "parts", "refcheck", "compressor", "fades", "tonereach",
         "startover", "swapedit", "stream", "drumview", "beforemix", "sectionlevels", "tonecap", "vocals", "pitch",
         "pitchreal", "synths", "scrollkeep", "chorus", "pitchmix", "harmonies", "cleanup", "tempokey", "limiter",
-        "cutthroat", "afterlife", "dominatrix", "sendreview", "songpart", "mixreview" };
+        "cutthroat", "afterlife", "dominatrix", "sendreview", "songpart", "mixreview", "wide", "tidychains" };
     juce::StringArray partsMet, partsRun, partsUnlisted;
     auto part = [&] (const char* name)
     {
@@ -3213,6 +3213,65 @@ int main (int argc, char** argv)
                     if (e["type"].toString() == "eq") mid4 = juce::jmin (mid4, (double) e["settings"].getProperty ("mid4_db", 0.0));
         check (humpCut && mid4 < -0.5, "tone reach: a hump inside a band (the guitars' 550-770 Hz) is found and cut on the guitars (" + juce::String (mid4, 1) + " dB)");
     }
+    if (part ("tidychains"))
+    {   // effects that don't undo each other ("Im Alright", Dec 2026): short of a band, the cuts are eased on every track that
+        // carries it, not only the boosted one; and a clipper on percussion works on what's left after the EQ's low cut
+        auto enginePtr = cdd::makeEngine ("DawTestsTidyChains");
+        cdd::Session s (*enginePtr); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+        ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+        auto td = dir.getChildFile ("tidychains"); td.createDirectory();
+        const double sr = 44100.0, len = 12.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const juce::String& name, std::function<double (double)> gen)
+        {
+            juce::AudioBuffer<float> b (1, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, (float) gen (i / sr));
+            auto f = td.getChildFile (name); f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        juce::Random rnd (11);
+        auto kick = [&] (double t) { const double x = std::fmod (t, 0.5); return 0.9 * std::exp (-x / 0.12) * std::sin (twoPi * 50 * x); };
+        auto bass = [&] (double t) { return 0.35 * std::sin (twoPi * 55 * t); };
+        auto gtr = [&] (double t, double f0) { double v = 0; for (int h = 1; h <= 36; ++h) v += std::sin (twoPi * f0 * h * t + h) / (1.0 + 0.15 * h); return 0.05 * v; };
+        auto vox = [&] (double t) { double v = 0; for (int h = 1; h <= 12; ++h) v += std::sin (twoPi * 220 * h * t) / h; return 0.15 * v; };
+        auto perc = [&] (double t) { const double x = std::fmod (t + 0.125, 0.25); return 0.35 * std::sin (twoPi * 25 * t) + 0.5 * std::exp (-x / 0.006) * (rnd.nextDouble() * 2 - 1); };   // rumble under short clicks
+        s.addStems ({ write ("Kick.wav", kick), write ("Bass.wav", bass), write ("Acoustic Gtr 1.wav", [&] (double t) { return gtr (t, 110); }),
+                      write ("Acoustic Gtr 2.wav", [&] (double t) { return 0.8 * gtr (t, 147); }), write ("Percussion.wav", perc), write ("Lead Vox.wav", vox) });
+        s.addReference (write ("Bright.wav", [&] (double t)
+        {
+            double up = 0; for (int h = 19; h <= 36; ++h) up += std::sin (twoPi * 110 * h * t + h) / (1.0 + 0.15 * h);
+            return 0.5 * (kick (t) + bass (t) + gtr (t, 110) + gtr (t, 147) + vox (t)) + 0.25 * up;
+        }));
+        auto look = [&] (double& most, int& eqAt, int& clipAt)
+        {
+            most = 0; eqAt = clipAt = 0;
+            const auto ss = ai.run ("session", {});
+            for (auto& t : *ss["tracks"].getArray())
+                for (auto& e : *t["chain"].getArray())
+                {
+                    const auto k = e["type"].toString();
+                    if (t["role"].toString().contains ("Guitar") && k == "resonance") most = juce::jmax (most, (double) e["settings"]["depth_db"]);
+                    if (t["name"].toString() == "Percussion" && k == "eq") eqAt = (int) e["number"];
+                    if (t["name"].toString() == "Percussion" && k == "clipper") clipAt = (int) e["number"];
+                }
+        };
+        am.runNow ("mix");
+        for (auto& l : am.report()) if (l.contains ("Pass")) std::printf ("    | %s\n", l.toRawUTF8());
+        double most = 0; int eqAt = 0, clipAt = 0; look (most, eqAt, clipAt);
+        check (most > 0 && most < 3.95, "tidy chains: short of the upper mids, the Resonance Suppressor is eased on both guitars (the deepest left: " + juce::String (most, 1) + " dB, was 4)");
+        check (eqAt > 0 && clipAt > eqAt, "tidy chains: the percussion's clipper comes after its EQ (" + juce::String (clipAt) + " after " + juce::String (eqAt) + ")");
+        {   // it still shaves the peaks once the rumble is gone
+            te::AudioTrack* tr = nullptr; for (auto* t : s.tracks()) if (t->getName() == "Percussion") tr = t;
+            auto f = td.getChildFile ("perc.wav");
+            s.renderTrack (*tr, f, 32, {}, false); const auto on = cdd::analysis::measureFile (f);
+            if (auto* c = dynamic_cast<cdd::CDEffect*> (cdd::Session::firstOfKind (*tr, "clipper"))) c->setOn (false);
+            s.renderTrack (*tr, f, 32, {}, false); const auto off = cdd::analysis::measureFile (f);
+            check (off.truePeakDb - on.truePeakDb > 1.0, "tidy chains: that clipper takes the peaks down (" + juce::String (off.truePeakDb - on.truePeakDb, 1) + " dB)");
+        }
+    }
     if (part ("mixreview"))
     {   // API Mode: Claude reviews the mix as soon as MIX finishes and makes its fixes before the user's turn; in Lazy Mode
         // REFINE and MASTER follow, also when Claude can't be reached. (Answers come from here: nothing is sent.)
@@ -3328,7 +3387,7 @@ int main (int argc, char** argv)
                     if ((bool) fx->state["cdMastering"])
                     {
                         const juce::String k (fx->kind());
-                        if (k == "ms-eq") side = fx->stored (fx->indexOf ("side_high_db"));
+                        if (k == "ms-eq") side = fx->stored (fx->indexOf ("side_mid_db"));
                         eqs += k == "eq"; glues += k == "dominatrix";
                     }
                 check (std::abs (side - 1.5) < 0.05 && eqs <= 1 && glues == 1, "adjust-master: MASTER makes the sides wider and uses the glue asked for; one EQ, one glue ("
@@ -3351,7 +3410,7 @@ int main (int argc, char** argv)
             auto e = cdd::makeEngine ("DawTestsRealSong");
             cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
             ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
-            am.oneOfEach = weigh;
+            am.tidyChains = weigh;
             if (const auto adj = juce::SystemStats::getEnvironmentVariable ("CDD_ADJUST", {}); adj.isNotEmpty() && weigh) ai.run ("adjust-master", juce::JSON::parse (adj));
             juce::Array<juce::File> stems;
             for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.wav")) if (f.getFileName() != "Reference.wav") stems.add (f);
@@ -3359,7 +3418,7 @@ int main (int argc, char** argv)
             s.addStems (stems);
             s.addReference (folder.getChildFile ("Reference.wav"));
             am.runNow ("mix");
-            std::printf ("=== %s\n", weigh ? "one EQ, one glue" : "before (1.0.5)");
+            std::printf ("=== %s\n", weigh ? "cuts eased first, clippers after the EQ" : "before");
             auto ss = ai.run ("session", {});
             for (auto& t : *ss["tracks"].getArray())
                 for (auto& fx : *t["chain"].getArray())
@@ -3367,12 +3426,45 @@ int main (int argc, char** argv)
                         std::printf ("    %-14s %-14s low %+.1f at %.0f, mid1 %+.1f at %.0f, mid2 %+.1f at %.0f, mid4 %+.1f at %.0f, high %+.1f\n", t["name"].toString().toRawUTF8(), t["role"].toString().toRawUTF8(),
                                      (double) fx["settings"]["low_db"], (double) fx["settings"]["low_hz"], (double) fx["settings"]["mid1_db"], (double) fx["settings"]["mid1_hz"],
                                      (double) fx["settings"]["mid2_db"], (double) fx["settings"]["mid2_hz"], (double) fx["settings"]["mid4_db"], (double) fx["settings"]["mid4_hz"], (double) fx["settings"]["high_db"]);
+            if (const auto to = juce::SystemStats::getEnvironmentVariable ("CDD_CHAINS", {}); to.isNotEmpty())
+            {   // what each effect does to its track, one switched on after the other
+                juce::File d (to); d.createDirectory();
+                d.getChildFile ("session.json").replaceWithText (juce::JSON::toString (ai.run ("session", {})));
+                try { d.getChildFile ("changes.json").replaceWithText (juce::JSON::toString (ai.run ("changes", {}))); } catch (const std::exception& ex) { std::printf ("changes: %s\n", ex.what()); }
+                juce::String csv ("track,n,type,name,lufs,active,plr,lra,sub,bass,low_mids,mids,upper_mids,presence,air\n");
+                const auto list = ai.run ("session", {});
+                for (auto& t : *list["tracks"].getArray())
+                {
+                    te::AudioTrack* tr = nullptr; for (auto* x : s.tracks()) if (x->getName() == t["name"].toString()) tr = x;
+                    if (tr == nullptr) continue;
+                    juce::StringArray ids; for (auto& fx : *t["chain"].getArray()) if ((bool) fx["on"]) ids.add (fx["id"].toString() + "|" + fx["type"].toString());
+                    auto turn = [&] (const juce::String& id, bool on) { ai.run ("set-effect", cdd::obj ({ { "track", t["id"] }, { "effect", id.upToFirstOccurrenceOf ("|", false, false) }, { "on", on } })); };
+                    for (auto& i : ids) turn (i, false);
+                    for (int n = 0; n <= ids.size(); ++n)
+                    {
+                        if (n > 0) turn (ids[n - 1], true);
+                        auto f = d.getChildFile ("r.wav"); f.deleteFile();
+                        if (! s.renderTrack (*tr, f, 32, {}, false)) { std::printf ("no render %s\n", t["name"].toString().toRawUTF8()); break; }
+                        const auto q = cdd::analysis::measureFile (f);
+                        csv << t["name"].toString() << "," << n << "," << (n == 0 ? juce::String ("dry") : ids[n - 1].fromFirstOccurrenceOf ("|", false, false)) << "," << t["role"].toString() << ","
+                            << q.lufs << "," << q.activeLufs << "," << q.plr << "," << q.lra;
+                        for (double v : q.level) csv << "," << v;
+                        csv << "\n";
+                    }
+                }
+                d.getChildFile ("chains.csv").replaceWithText (csv);
+                std::fflush (stdout);
+            }
             const auto m = ai.measureMixNowForTests();
             const auto rm = cdd::analysis::measureFile (folder.getChildFile ("Reference.wav"));
             std::printf ("    left against the reference:");
             for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], m.share[k] - rm.share[k]);
             std::printf ("\n");
             for (int k : { 0, 1, 2 }) std::printf ("    who holds the %s: %s\n", cdd::Measure::bandWords[k], am.carriersOf (k).toRawUTF8());
+            std::printf ("    width: body %.1f (reference %.1f), top %.1f (%.1f), all %.1f (%.1f)\n    pans:", m.bodyWidthDb, rm.bodyWidthDb, m.topWidthDb, rm.topWidthDb, m.sideToMidDb, rm.sideToMidDb);
+            const auto panSess = ai.run ("session", {});
+            for (auto& tr : *panSess["tracks"].getArray()) if (std::abs ((double) tr["pan"]) > 0.01) std::printf (" %s %+.2f", tr["name"].toString().toRawUTF8(), (double) tr["pan"]);
+            std::printf ("\n");
             std::printf ("    thirds over the reference:");
             for (int i = 6; i < 20; ++i) std::printf (" %.0f:%+.1f", cdd::Measure::thirdHz (i), m.thirdShare[i] - rm.thirdShare[i]);
             std::printf ("\n    | %s\n", am.report().joinIntoString ("\n    | ").toRawUTF8()); std::fflush (stdout);
@@ -3381,6 +3473,7 @@ int main (int argc, char** argv)
                 auto st = am.runNow ("master");
                 const auto mm = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
                 std::printf ("    MASTER FILE %s\n    | %s\n", st["master_file"].toString().toRawUTF8(), am.report().joinIntoString ("\n    | ").toRawUTF8());
+                std::printf ("    MASTER width: body %.1f (reference %.1f), top %.1f (%.1f), all %.1f (%.1f)\n", mm.bodyWidthDb, rm.bodyWidthDb, mm.topWidthDb, rm.topWidthDb, mm.sideToMidDb, rm.sideToMidDb);
                 std::printf ("    MASTERED, left against the reference:");
                 for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], mm.share[k] - rm.share[k]);
                 std::printf ("\n");
@@ -4524,6 +4617,65 @@ int main (int argc, char** argv)
             am.runNow ("refine");
             check (cdd::Session::firstOfKind (byName ("Lead Vox"), "pitch") == nullptr, "pitchmix: once you remove it, REFINE leaves it out");
         }
+    }
+    if (part ("wide"))
+    {   // a reference with wide guitars and voices: MIX spreads what it had put to the sides further, not the centre
+        auto enginePtr = cdd::makeEngine ("DawTestsWide");
+        auto wd = dir.getChildFile ("wide"); wd.createDirectory();
+        const double sr = 44100.0, len = 40.0, twoPi = 2 * juce::MathConstants<double>::pi;
+        auto write = [&] (const juce::String& name, int chans, std::function<float (int, double)> gen)
+        {
+            juce::AudioBuffer<float> b (chans, (int) (len * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i) for (int c = 0; c < chans; ++c) b.setSample (c, i, gen (c, i / sr));
+            auto f = wd.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (chans).withBitsPerSample (24));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto tone = [=] (double hz, double t) { return std::sin (twoPi * hz * t) + 0.5 * std::sin (twoPi * 2 * hz * t + 0.4) + 0.3 * std::sin (twoPi * 3 * hz * t + 1.1); };
+        auto drum = [=] (double t) { const double x = std::fmod (t, 0.5); return 0.6 * std::exp (-x / 0.08) * std::sin (twoPi * 55 * x); };
+        auto low = [=] (double t) { return 0.2 * (2 * std::fmod (t * 55, 1.0) - 1); };
+        auto sung = [=] (double t) { return std::fmod (t, 2.5) < 2.0 ? 1.0 : 0.0; };
+        auto strum1 = [=] (double t) { return std::exp (-std::fmod (t, 0.75) / 0.3); };
+        auto strum2 = [=] (double t) { return std::exp (-std::fmod (t + 0.4, 1.25) / 0.3); };
+        auto kick = write ("Kick.wav", 1, [&] (int, double t) { return (float) drum (t); });
+        auto bass = write ("Bass.wav", 1, [&] (int, double t) { return (float) low (t); });
+        auto lead = write ("Lead Vox.wav", 1, [&] (int, double t) { return (float) (0.2 * sung (t) * tone (330, t)); });
+        // two acoustic guitars that play different parts
+        auto ac1 = write ("Acoustic Gtr 1.wav", 1, [&] (int, double t) { return (float) (0.2 * strum1 (t) * tone (220, t)); });
+        auto ac2 = write ("Acoustic Gtr 2.wav", 1, [&] (int, double t) { return (float) (0.2 * strum2 (t) * tone (277, t)); });
+        // the backing vocals as the left and right files of one stereo recording: the first line in the middle (the same in both), then a group
+        auto group = [&] (int side, double t) { return 0.15 * sung (t) * (std::fmod (t, 10.0) < 2.5 ? tone (392, t) : tone (392, t) + 1.2 * tone (side < 0 ? 494 : 587, t)); };
+        auto bv1 = write ("Backing Vox 1.wav", 1, [&] (int, double t) { return (float) group (-1, t); });
+        auto bv2 = write ("Backing Vox 2.wav", 1, [&] (int, double t) { return (float) group (1, t); });
+        auto refOf = [&] (const juce::String& name, bool wide) { return write (name, 2, [&, wide] (int c, double t)
+        {
+            const double l = 0.25 * strum1 (t) * tone (220, t) + 0.25 * tone (494, t) * sung (t), r = 0.25 * strum2 (t) * tone (277, t) + 0.25 * tone (587, t) * sung (t);
+            return (float) std::tanh (0.7 * (drum (t) + low (t) + 0.2 * sung (t) * tone (330, t) + (! wide ? 0.6 * (l + r) : c == 0 ? l : r)));
+        }); };
+        auto wideRef = refOf ("Wide reference.wav", true), monoRef = refOf ("Narrow reference.wav", false);
+        std::map<juce::String, double> pans[2];
+        for (int way = 0; way < 2; ++way)
+        {
+            cdd::Session s (*enginePtr);
+            cdd::DawControl ai (s);
+            cdd::AutoMix am (s, ai);
+            ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
+            s.addStems ({ kick, bass, lead, ac1, ac2, bv1, bv2 });
+            s.addReference (way == 0 ? wideRef : monoRef);
+            am.runNow ("mix");
+            const auto sess = ai.run ("session", {});
+            for (auto& t : *sess["tracks"].getArray()) { pans[way][t["name"].toString()] = (double) t["pan"]; std::printf ("    %s: %s %+.2f\n", way == 0 ? "wide" : "mono", t["name"].toString().toRawUTF8(), (double) t["pan"]); }
+        }
+        auto& w = pans[0]; auto& m = pans[1];
+        check (w["Backing Vox 1"] * w["Backing Vox 2"] < 0 && m["Backing Vox 1"] * m["Backing Vox 2"] < 0, "wide: the two files of a stereo backing vocal go to opposite sides");
+        check (std::abs (w["Acoustic Gtr 1"]) > std::abs (m["Acoustic Gtr 1"]) + 0.1 && std::abs (w["Acoustic Gtr 1"]) <= 0.71 && w["Acoustic Gtr 1"] * w["Acoustic Gtr 2"] < 0,
+               "wide: a wider reference spreads the guitars further, single parts to 70% at most (" + juce::String (w["Acoustic Gtr 1"], 2) + ", with a mono reference " + juce::String (m["Acoustic Gtr 1"], 2) + ")");
+        check (std::abs (w["Backing Vox 1"]) <= 0.81, "wide: a backing pair to 80% at most");
+        check (std::abs (w["Lead Vox"]) < 0.01 && std::abs (w["Kick"]) < 0.01 && std::abs (w["Bass"]) < 0.01, "wide: the lead vocal, kick and bass stay in the middle");
     }
     if (part ("harmonies"))
     {   // every vocal called "lead": the verse line and the chorus line each sit where a lead does; the harmony under them

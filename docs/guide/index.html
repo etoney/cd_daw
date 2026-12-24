@@ -132,7 +132,7 @@
 
 <main>
 <section class="cover" aria-label="Cover">
-  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.6</span></div>
+  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.7</span></div>
   <div class="cover-mid">
     <img class="cover-c" src="img/c.png" alt="The Crucible C">
     <h1 class="cover-title">CRUCIBLE</h1>
@@ -287,6 +287,8 @@
     <li><b>The vocals like the kit:</b> the lead on top; its doubles about 7 dB under it; each backing or harmony vocal at least 6 dB under the lead, and all of them together at least 3 dB under.</li>
     <li><b>Lead lines and harmonies by ear, not by name:</b> a verse vocal and a chorus vocal each sit where a lead does. A vocal typed "Lead" that mostly sings under another lead line is heard as a harmony and tucked under like a backing vocal, its doubles with it.</li>
     <li><b>Doubles panned apart</b> (two takes of the same part), the low end centred, drums as the audience sees the kit (hi-hat and high toms on the right; Mix › Drum Perspective switches to the drummer's seat). Stereo drum stems (overheads, rooms, all the toms in one) keep their own spread; if they were mixed from the other side, MIX trades their left and right (a Stereo Width with Swap L/R).</li>
+    <li><b>Effects that work together:</b> when the mix is short of a range (bite, presence), MIX first eases the effects taking it out, on every instrument that carries it, and only then boosts. The peak clipper on overheads, percussion, effects and synths sits after the EQ.</li>
+    <li><b>As wide as the reference:</b> when the mix is narrower than the reference where the guitars and voices are, MIX moves the guitars, keys and backing vocals further to their sides: doubled guitars up to hard left and right, a backing vocal pair up to 80%, single parts up to 70%. The lead vocal, bass, kick and snare stay in the middle, and a track you panned stays where you put it. Backing vocals that came as the left and right files of one recording go to opposite sides.</li>
     <li><b>Synths and keys spread:</b> two takes of the same part go to opposite sides (about 65%); separate parts alternate left and right, about 30% and a little wider each pair. The one that plays most and loudest stays in the middle (it may be the lead line), and so does a synth that's mostly low end. A part that's already stereo-wide (a pad) is narrowed first with a Stereo Width effect, about half its width with the low end mono, so several wide parts sit side by side instead of piling up as one wash. Anything you've panned yourself is left alone.</li>
   </ul>
   <h3>Clean-up and sync</h3>
@@ -410,7 +412,7 @@
     <li><b>Targets</b>: Loud rock (−9 LUFS, −1 dBTP), Spotify, YouTube, Apple Music, Amazon Music, Tidal, Deezer, CD, and your own (+ CUSTOM). Tick the ones to export; one is MAIN, the one MASTER aims at.</li>
   </ul>
   <h3>Mastering in stages</h3>
-  <p>MASTER climbs from the mix's loudness to the target in 2 to 4 stages, each a small chain: a dynamic EQ holding what jumped out at the stage before (in stage 1, a Mid/Side EQ too when the mix is more than 2 dB wider or narrower than the reference: the sides above 2 kHz up or down by at most 2 dB, the low end kept mono), Cutthroat and a limiter. One EQ before the stages sets the tone toward the reference and is adjusted again after the last limiter. Dominatrix glues once: in stage 1, and only when the mix has no glue of its own. No limiter takes more than 3 dB (the last one 4), no clipper more than 2, so nothing works hard. If the mix can't get to the target cleanly, MASTER stops short and the report says which tracks need more control first.</p>
+  <p>MASTER climbs from the mix's loudness to the target in 2 to 4 stages, each a small chain: a dynamic EQ holding what jumped out at the stage before (in stage 1, a Mid/Side EQ too when the mix is wider or narrower than the reference: the sides up by at most 3 dB where the guitars and voices are and 2 dB above 2 kHz, the low end kept mono), Cutthroat and a limiter. One EQ before the stages sets the tone toward the reference and is adjusted again after the last limiter. Dominatrix glues once: in stage 1, and only when the mix has no glue of its own. No limiter takes more than 3 dB (the last one 4), no clipper more than 2, so nothing works hard. If the mix can't get to the target cleanly, MASTER stops short and the report says which tracks need more control first.</p>
   <div class="tip"><b>BIG SESSIONS.</b> MASTER renders the mix once, then works on that, so a 40-track song masters as quickly as a small one. The master you get is still a full render of every stem.</div>
 </section>
 

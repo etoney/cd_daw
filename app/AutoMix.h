@@ -597,6 +597,70 @@ private:
             }
         return peak;
     }
+    /** How much the track's EQ changes its loudest peak (dB): a low cut takes rumble's peaks out, a boost adds. For a
+        clipper after the EQ, whose ceiling goes by the peaks that reach it. Read once per EQ setting, then remembered. */
+    double eqPeakChangeDb (const juce::var& t)
+    {
+        const auto eq = fxOf (t, "eq");
+        if (! eq.isObject() || ! (bool) eq.getProperty ("on", true)) return 0.0;
+        static const char* ids[19] { "character", "highpass_hz", "low_hz", "low_db", "mid1_hz", "mid1_db", "mid1_q", "mid2_hz", "mid2_db", "mid2_q",
+                                     "mid3_hz", "mid3_db", "mid3_q", "mid4_hz", "mid4_db", "mid4_q", "high_hz", "high_db", "lowpass_hz" };
+        float v[19];
+        juce::String key;
+        for (int i = 0; i < 19; ++i)
+        {
+            const auto x = eq["settings"].getProperty (ids[i], {});
+            if (i == 0) v[i] = (float) juce::jmax (0, x.isString() ? juce::StringArray::fromTokens (eqd::characterChoices(), "|", "").indexOf (x.toString()) : (int) x);
+            else if (x.isVoid()) return 0.0;
+            else v[i] = (float) (double) x;
+            key << juce::String (v[i], 3) << " ";
+        }
+        double before = 0, after = 0;
+        if (auto* clips = t.getProperty ("clips", {}).getArray())
+            for (auto& c : *clips)
+            {
+                const auto path = c["file"].toString();
+                auto it = eqPeaks.find (path + key);
+                if (it == eqPeaks.end())
+                {
+                    std::pair<double, double> pk { 0.0, 0.0 };
+                    juce::AudioFormatManager fm; fm.registerBasicFormats();
+                    if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (juce::File (path)) })
+                    {
+                        const int block = 65536, chans = juce::jlimit (1, 2, (int) rd->numChannels);
+                        juce::AudioBuffer<float> buf (chans, block);
+                        std::vector<std::array<double, 5>> co;
+                        auto flat = [&] (int b) { return (b == 0 && v[1] <= 20.5f) || (b == 1 && std::abs (v[3]) < 0.05f) || (b >= 2 && b <= 5 && std::abs (v[5 + (b - 2) * 3]) < 0.05f)
+                                                         || (b == 6 && std::abs (v[17]) < 0.05f) || (b == 7 && v[18] >= 19999.0f); };
+                        for (int b = 0; b < 8; ++b) if (! flat (b)) co.push_back (EqEffect::bandNumbers (b, v, rd->sampleRate));
+                        std::vector<std::array<double, 2>> z (co.size() * (size_t) chans, { 0.0, 0.0 });
+                        for (juce::int64 at = 0; at < rd->lengthInSamples; at += block)
+                        {
+                            const int n = (int) juce::jmin ((juce::int64) block, rd->lengthInSamples - at);
+                            rd->read (&buf, 0, n, at, true, true);
+                            for (int ch = 0; ch < chans; ++ch)
+                                for (int i = 0; i < n; ++i)
+                                {
+                                    double x = buf.getSample (ch, i);
+                                    pk.first = juce::jmax (pk.first, std::abs (x));
+                                    for (size_t b = 0; b < co.size(); ++b)
+                                    {
+                                        auto& q = z[b * (size_t) chans + (size_t) ch]; const auto& k = co[b];
+                                        const double y = k[0] * x + q[0];
+                                        q[0] = k[1] * x - k[3] * y + q[1]; q[1] = k[2] * x - k[4] * y;
+                                        x = y;
+                                    }
+                                    pk.second = juce::jmax (pk.second, std::abs (x));
+                                }
+                        }
+                    }
+                    it = eqPeaks.emplace (path + key, pk).first;
+                }
+                before = juce::jmax (before, it->second.first); after = juce::jmax (after, it->second.second);
+            }
+        return before > 1.0e-6 && after > 1.0e-6 ? 20.0 * std::log10 (after / before) : 0.0;
+    }
+    std::map<juce::String, std::pair<double, double>> eqPeaks;
     /** What the band is and how much of the song it plays (for reference suggestions): how many parts of each kind,
         and the share of the song where drums, bass and electric guitars all play, where the drums play, and where only
         quieter parts (no drums) play. A song with a full band most of the way needs references like that, not a ballad
@@ -699,6 +763,10 @@ private:
         auto tr = fxOf (t, "transient");
         if (tr.isObject() && (bool) tr.getProperty ("on", true)) pk += juce::jmax (0.0, (double) tr["settings"]["attack_db"]);
         return pk;
+    }
+    static bool sustainedRole (const juce::String& role)
+    {
+        return role.contains ("Vocal") || role.contains ("Guitar") || role == "Bass" || juce::StringArray { "Keys", "Piano", "Strings" }.contains (role);
     }
     /** How dense the mix should arrive at mastering (peak-to-loudness, dB): as dense as the reference, or as the master's
         own target (-1 dBTP at -9 LUFS: 8 dB) if that's denser, plus what the master's clipper and limiter cleanly add. */
@@ -1539,6 +1607,8 @@ private:
 public:
     /** For the checks: false judges a track by how loud it is where it plays, as before 1.0.4. */
     bool weighBySongPart = true;
+    bool tidyChains = true; // (for the tests: off is easing cuts only on the tracks being boosted, and clippers ahead of the EQ, as before 1.0.7)
+    bool widen = true;      // (for the tests: off is panning and widening as before 1.0.7)
     bool oneOfEach = true;  // (for the tests: off is MASTER with an EQ and a glue in every stage, as before 1.0.6)
     bool subApart = true;   // (for the tests: off is how MASTER treated the low end before 1.0.5)
 private:
@@ -1780,9 +1850,32 @@ private:
             if (i >= (size_t) w) run -= juce::jmin (a.db[i - (size_t) w], b.db[i - (size_t) w]);
             if (i + 1 >= (size_t) w && run > best) { best = run; at = i + 1 - (size_t) w; }
         }
-        const int L = (int) (0.005 * a.rate);
-        const double from = juce::jmax (0.0, at * envHop - 0.005);
-        auto x = Session::stemMono (ta, from, 2.0 + 0.01, a.rate), y = Session::stemMono (tb, from, 2.0 + 0.01, a.rate);
+        return waveCorrAt (ta, tb, a.rate, at * envHop);
+    }
+    /** Whether two tracks are the two sides of a stereo recording: the same in places (one voice in the middle), different
+        in others. Two mics on one singer, or a copy, are alike all through. Listens to up to 16 stretches where both play. */
+    bool twoSidesOfOne (te::AudioTrack& ta, te::AudioTrack& tb, const Env& a, const Env& b) const
+    {
+        if (a.rate <= 0 || std::abs (a.rate - b.rate) > 1.0) return false;
+        const size_t n = juce::jmin (a.db.size(), b.db.size()), w = (size_t) (2.0 / envHop);
+        std::vector<size_t> on;
+        for (size_t i = 0; i + w <= n; i += w)
+        {
+            double q = 0; for (size_t k = 0; k < w; ++k) q += juce::jmin (a.db[i + k], b.db[i + k]);
+            if (q / (double) w > -50.0) on.push_back (i);
+        }
+        if (on.size() < 4) return false;
+        const size_t step = juce::jmax ((size_t) 1, on.size() / 16);
+        std::vector<double> c;
+        for (size_t i = 0; i < on.size(); i += step) c.push_back (waveCorrAt (ta, tb, a.rate, on[i] * envHop));
+        std::sort (c.begin(), c.end());
+        return c[c.size() / 4] < 0.85;
+    }
+    double waveCorrAt (te::AudioTrack& ta, te::AudioTrack& tb, double rate, double at) const
+    {
+        const int L = (int) (0.005 * rate);
+        const double from = juce::jmax (0.0, at - 0.005);
+        auto x = Session::stemMono (ta, from, 2.0 + 0.01, rate), y = Session::stemMono (tb, from, 2.0 + 0.01, rate);
         const int len = (int) juce::jmin (x.size(), y.size()) - 2 * L;
         if (len <= 0) return 0;
         double ex = 0, ey = 0;
@@ -1801,6 +1894,7 @@ private:
     void planPans (const juce::var& heard, juce::Array<juce::var>& steps, juce::StringArray& found)
     {
         int panned = 0;
+        panStart.clear();
         auto pan = [&] (const juce::var& t, double v, const juce::String& why)
         {
             ++panned;
@@ -1944,6 +2038,7 @@ private:
         {
             auto& ts = family[f];
             if (ts.size() < 2) continue;
+            auto loudOf = [&] (const juce::var& t) { auto tm = trackM.find (t["id"].toString()); return tm != trackM.end() && tm->second.ok ? tm->second.lufs : -100.0; };
             std::vector<Env> env;
             for (auto& t : ts) env.push_back (trackById (t["id"].toString()) ? envelopeOf (*trackById (t["id"].toString())) : Env {});
             // same source (two mics on one amp, a DI and its amp): they move as one
@@ -1958,7 +2053,11 @@ private:
                     if (ec < 0.5) continue;
                     auto* ta = trackById (ts[i]["id"].toString()); auto* tb = trackById (ts[j]["id"].toString());
                     const double wc = ta && tb ? waveCorr (*ta, *tb, env[(size_t) i], env[(size_t) j]) : 0;
-                    if (wc > 0.7) group[(size_t) j] = group[(size_t) i];   // one source
+                    // two backing vocal tracks alike in places and not in others, as loud as each other, are the two sides of a stereo
+                    // recording of the group ("Im Alright"), not two mics on one singer: they go apart
+                    const bool twoSides = widen && f == 2 && wc > 0.7 && std::abs (loudOf (ts[i]) - loudOf (ts[j])) < 3.0
+                                          && twoSidesOfOne (*ta, *tb, env[(size_t) i], env[(size_t) j]);
+                    if (wc > 0.7 && ! twoSides) group[(size_t) j] = group[(size_t) i];   // one source
                     else pairs.push_back ({ i, j, ec });
                 }
             std::sort (pairs.begin(), pairs.end(), [] (const P& x, const P& y) { return x.ec > y.ec; });
@@ -2042,6 +2141,35 @@ private:
         if (narrowed > 0) found.add ("narrowed " + juce::String (narrowed) + " wide synth" + (narrowed == 1 ? "" : "s") + " so they sit side by side");
         if (panned > 0) found.add ("panned " + juce::String (panned) + " track" + (panned == 1 ? "" : "s")
                                    + (doubles > 0 ? " (" + juce::String (doubles) + " double" + (doubles == 1 ? "" : "s") + " found)" : juce::String()));
+    }
+
+    /** After the first pass: a mix whose body (200 Hz to 2 kHz) is narrower than the reference's has what MIX already put to
+        the sides moved further out. (From "Im Alright", Dec 2026: 5 dB narrower than the reference there and as wide as it
+        above 3 kHz: an acoustic pair at 60% and a backing pair at 30 to 50%.) Doubled guitars go as far as hard left and
+        right, a backing pair to 80%, single parts to 70%. The centre stays the centre: lead vocals, drums, bass, and whatever the user panned. */
+    std::map<juce::String, double> panStart;   // where MIX first put each track it moved further out
+    void planWidth (const juce::var& heard, juce::Array<juce::var>& steps, juce::StringArray& found)
+    {
+        if (refM.bodyWidthDb < -30.0) return;   // a mono reference (or none measured)
+        const double gap = refM.bodyWidthDb - mixM.bodyWidthDb;
+        if (gap < 1.5 || mixM.topWidthDb > refM.topWidthDb + 1.0) return;   // (the top already wider: more would only spread the cymbals and strings)
+        int moved = 0;
+        for (auto& t : *heard.getArray())
+        {
+            const auto role = t["role"].toString();
+            const double p = t["pan"], a = std::abs (p);
+            if (a < 0.1 || panLocked (t["id"].toString())) continue;
+            if (! role.contains ("Guitar") && ! juce::StringArray { "Backing Vocal", "Synth", "Keys", "Piano", "Strings" }.contains (role)) continue;
+            const double first = panStart.emplace (t["id"].toString(), a).first->second;
+            const double most = first < 0.45 ? 0.7 : role == "Backing Vocal" ? 0.8 : 1.0;   // (a pair's halves start at 50% or more, a single part's under it)
+            const double to = std::round (juce::jmin (juce::jmax (a, most), a + juce::jmin (0.3, 0.06 * gap)) * 100.0) / 100.0;
+            if (to - a < 0.02) continue;
+            ++moved;
+            steps.add (obj ({ { "command", "set-track" }, { "track", t["id"] }, { "pan", p < 0 ? -to : to },
+                              { "reason", t["name"].toString() + ": further to its side (" + juce::String (juce::roundToInt (100 * a)) + "% to " + juce::String (juce::roundToInt (100 * to))
+                                          + "%): between 200 Hz and 2 kHz the mix is " + juce::String (gap, 1) + " dB narrower than the reference" } }));
+        }
+        if (moved > 0) found.add ("spread " + juce::String (moved) + " track" + (moved == 1 ? "" : "s") + " wider (the mix's body was " + juce::String (gap, 1) + " dB narrower than the reference)");
     }
 
     /** The lead vocal lines and the harmonies, by listening rather than by name: of the vocals called "lead" (not
@@ -2281,7 +2409,7 @@ private:
         // those cuts in it are eased first on the tracks that carry it (Dec 2026, "Error 404": the guitars' +6 dB at
         // 3 kHz met a 4 dB carve at 2.5 kHz that ran nearly all the time, and the upper mids stayed 3 to 6 dB short).
         std::map<juce::String, std::map<juce::String, std::pair<juce::var, juce::String>>> eases;   // track -> effect id -> (settings, why)
-        auto easeCuts = [&] (const juce::var& t, int band, double room)   // how much it could ease (dB); adds the steps
+        auto easeCuts = [&] (const juce::var& t, int band, double room, bool boosted = true)   // how much it could ease (dB); adds the steps
         {
             const double lo = Measure::bandLo[band] / 1.25, hi = Measure::bandHi[band] * 1.25;
             const auto id = t["id"].toString(), name = t["name"].toString();
@@ -2297,7 +2425,7 @@ private:
                 const double to = std::round (juce::jmax (floor, now - juce::jmin (step, room)) * 10.0) / 10.0;
                 slot.first.getDynamicObject()->setProperty (key, to);
                 slot.second = name + "'s " + what + " eased from " + juce::String (now, 1) + " to " + juce::String (to, 1) + " dB: it was cutting the "
-                              + words + " the tone pass is boosting (the mix is short of them against the reference)";
+                              + words + (boosted ? " the tone pass is boosting (the mix is short of them against the reference)" : ", which the mix is short of against the reference");
                 eased = juce::jmax (eased, now - to);
             };
             const auto dyn = fxOf (t, "dynamic-eq");
@@ -2305,13 +2433,13 @@ private:
             {
                 const double hz = (double) dyn["settings"].getProperty (juce::String ("band") + b + "_hz", 0.0);
                 if (dyn.isObject() && hz >= lo && hz <= hi)
-                    ease (dyn, (juce::String ("band") + b + "_db").toRawUTF8(), 1.0, 2.0, "vocal carve");
+                    ease (dyn, (juce::String ("band") + b + "_db").toRawUTF8(), boosted ? 1.0 : 2.0, 2.0, "vocal carve");   // (one that isn't boosted keeps more room for the vocal)
             }
             const auto res = fxOf (t, "resonance");
             if (res.isObject() && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo)
                 ease (res, "depth_db", 2.0, 1.0, "Resonance Suppressor");
             const auto de = fxOf (t, "de-esser");
-            if (de.isObject() && (double) de["settings"].getProperty ("freq_hz", 5500.0) < hi && band >= 5)
+            if (boosted && de.isObject() && (double) de["settings"].getProperty ("freq_hz", 5500.0) < hi && band >= 5)
                 ease (de, "amount_db", 3.0, 1.5, "De-esser");
             return eased;
         };
@@ -2388,7 +2516,18 @@ private:
             std::sort (powers.begin(), powers.end(), [] (auto& a, auto& b) { return a.first > b.first; });
             double total = 0; for (auto& p : powers) total += p.first;
             double covered = 0;
-            const double move = juce::jlimit (-6.0, 6.0, -d * 0.7);
+            double move = juce::jlimit (-6.0, 6.0, -d * 0.7);
+            if (move > 0 && tidyChains)
+            {   // short of a band: first let through what the instruments' own cuts take out of it, on every track that
+                // carries it, not only the one about to be boosted ("Im Alright", Dec 2026: the electric guitar boosted 3 dB
+                // at 3 kHz while both acoustics' Resonance Suppressors took 2.5 dB out there). The boost shrinks by about
+                // what that gives back; the next pass measures what's left.
+                double back = 0;
+                for (auto& [pw, t] : powers)
+                    if (pw >= 0.05 * total && ! t["role"].toString().contains ("Vocal")) back += 0.5 * easeCuts (t, band, move, false) * pw / total;
+                move = juce::jmax (0.0, move - back);
+                if (move < 0.3) continue;
+            }
             int picked = 0, full = 0;
             for (size_t k = 0; k < powers.size() && picked < (full > 0 ? 4 : 2); ++k)
             {
@@ -2521,7 +2660,7 @@ private:
                     steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", fxId }, { "settings", sw.first }, { "reason", sw.second } }));
                     ++easedCount;
                 }
-        if (easedCount > 0) found.add ("eased " + juce::String (easedCount) + " cut" + (easedCount == 1 ? "" : "s") + " after the EQs that were working against a boost");
+        if (easedCount > 0) found.add ("eased " + juce::String (easedCount) + " cut" + (easedCount == 1 ? "" : "s") + " after the EQs in bands the mix is short of");
         if (worst.isNotEmpty()) found.add ("tone: " + worst + " " + (worstD > 0 ? "+" : "") + juce::String (worstD, 1) + " dB vs the reference");
 
         // 3. dynamics, in two parts. The compressors (on the tracks, and the mix glue on the master) even out how much
@@ -2574,12 +2713,19 @@ private:
                 // that much off, whatever level the stem came in at. Drums always; any other spiky track (booms, hits,
                 // synth stabs) once it's far more peaky than the reference allows. Not the vocals.
                 auto clip = fxOf (t, "clipper");
-                const double peakIn = peakAfterTrimDb (t);
+                // on a track whose clipper isn't the end of its starting chain (overheads, percussion, effects, synths), it
+                // goes right after the EQ: ahead of it, it spent itself on low rumble the EQ then cut, and the peaks came
+                // back ("Im Alright", Dec 2026: 6 dB shaved off the overheads, 5 of it back after the EQ)
+                const auto eqNow = fxOf (t, "eq");
+                const bool afterEq = tidyChains && eqNow.isObject() && ! juce::StringArray { "Kick", "Snare", "Toms" }.contains (balanceRole (t));
+                const double peakIn = peakAfterTrimDb (t) + (afterEq && (clip.isObject() || ! sustainedRole (role)) ? eqPeakChangeDb (t) : 0.0);
+                if (afterEq && clip.isObject() && ! fxLocked (id, clip) && ! fxLocked (id, eqNow) && (int) clip["number"] < (int) eqNow["number"])
+                    steps.add (obj ({ { "command", "move-effect" }, { "track", id }, { "effect", clip["id"] }, { "position", eqNow["number"] },
+                                      { "reason", t["name"].toString() + "'s clipper goes after its EQ, so it shaves the peaks that are left once the EQ has cut the rumble" } }));
                 double shave = 0;
                 juce::String what;
                 // sustained parts (guitars, bass, keys, vocals) are never clipped: on a dense sound it's heard as distortion
-                const bool sustained = role.contains ("Vocal") || role.contains ("Guitar") || role == "Bass"
-                                       || juce::StringArray { "Keys", "Piano", "Strings" }.contains (role);
+                const bool sustained = sustainedRole (role);
                 auto tm = trackM.find (id);
                 if (clip.isObject() && (bool) clip.getProperty ("on", true))
                 {
@@ -2605,10 +2751,10 @@ private:
                 {
                     shave = juce::jlimit (1.0, 6.0, 0.5 * (tm->second.plr - (planPlr() + 4.0)) + 0.5 * juce::jmax (0.0, clipPush - 3.0));
                     if (peakIn > -60.0)
-                        steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "clipper" }, { "position", fxOf (t, "trim").isObject() ? (int) fxOf (t, "trim")["number"] + 1 : 1 },
+                        steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "clipper" }, { "position", afterEq ? (int) eqNow["number"] + 1 : fxOf (t, "trim").isObject() ? (int) fxOf (t, "trim")["number"] + 1 : 1 },
                                           { "settings", obj ({ { "drive_db", 0.0 }, { "ceiling_db", std::round ((peakIn - shave) * 10.0) / 10.0 }, { "shape", 1 } }) },
                                           { "reason", t["name"].toString() + " peaks " + juce::String (tm->second.plr, 1) + " dB over its loudness (the reference's mix: about "
-                                                      + juce::String (planPlr(), 0) + "); a clipper right after its trim shaves " + juce::String (shave, 1)
+                                                      + juce::String (planPlr(), 0) + "); a clipper right after its " + (afterEq ? "EQ" : "trim") + " shaves " + juce::String (shave, 1)
                                                       + " dB off those spikes, so they don't set the mix's peaks" } }));
                 }
                 else if (clip.isObject() && ! fxLocked (id, clip) && (shave > 0 || ! what.isEmpty()) && peakIn > -60.0)
@@ -2619,7 +2765,7 @@ private:
                         steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", clip["id"] },
                                           { "settings", obj ({ { "drive_db", 0.0 }, { "ceiling_db", ceil } }) },
                                           { "reason", t["name"].toString() + "'s clipper: its ceiling " + said + " its loudest hit ("
-                                                      + juce::String (peakIn, 1) + " dBFS after its trim), shaving the very tops (too short to hear), so " + what } }));
+                                                      + juce::String (peakIn, 1) + " dBFS after its " + (afterEq ? "EQ" : "trim") + "), shaving the very tops (too short to hear), so " + what } }));
                 }
                 // sustained parts: a look-ahead limiter right after the trim turns the loudest moments down smoothly
                 // (no clipping, so a dense guitar or a held vocal stays clean), so they don't set the mix's peaks
@@ -2719,6 +2865,7 @@ private:
 
         // 4. pans, on the first pass: the drums from the drummer's seat, pairs by name, doubles found by listening
         if (n == 1) planPans (heard, steps, found);
+        else if (widen) planWidth (heard, steps, found);
 
         const double score = toneErr + dynErr + balanceErr;
         summary.add ("Pass " + juce::String (n) + ": " + (found.isEmpty() ? juce::String ("close to the reference") : found.joinIntoString (", ")) + ".");
@@ -3141,7 +3288,27 @@ private:
         {
             const double diff = refM.sideToMidDb - in.sideToMidDb;   // more than 0: the mix is narrower than the reference
             const auto asked = session.edit().state["cdMasterWidth"];   // from Claude's review or the user (adjust-master)
-            if (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0)
+            // the body and the top each by their own gap: a mix can be as wide as the reference in the cymbals and 5 dB
+            // narrower where the guitars and voices are, and lifting only the top does nothing for that
+            const bool known = refM.sideToMidDb > -30.0 && in.sideToMidDb > -30.0;
+            const double bodyGap = known ? refM.bodyWidthDb - in.bodyWidthDb : 0.0, topGap = known ? refM.topWidthDb - in.topWidthDb : 0.0;
+            auto part = [] (double g, double most) { return std::abs (g) < 1.5 ? 0.0 : std::round (juce::jlimit (-2.0, most, 0.6 * g) * 10.0) / 10.0; };
+            if (widen && (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : part (bodyGap, 3.0) != 0.0 || part (topGap, 2.0) != 0.0))
+            {
+                const double body = ! asked.isVoid() ? (double) asked : part (bodyGap, 3.0),
+                             top = ! asked.isVoid() ? std::round (5.0 * (double) asked) / 10.0 : part (topGap, 2.0);
+                auto settings = obj ({ { "side_cut_hz", 120 }, { "side_mid_hz", 600 }, { "side_mid_db", body }, { "side_high_hz", 2000 }, { "side_high_db", top }, { "side_db", 0.0 },
+                                       { "mid_low_db", 0.0 }, { "mid_mid_db", 0.0 }, { "mid_high_db", 0.0 } });
+                auto way = [] (double db) { return juce::String (db > 0 ? "+" : "") + juce::String (db, 1) + " dB"; };
+                const juce::String why = ! asked.isVoid() ? "Width as asked for: a Mid/Side EQ takes the sides " + way (body) + " around 600 Hz and " + way (top) + " above 2 kHz (the low end stays mono)"
+                    : "Width toward the reference: the body (200 Hz to 2 kHz) is " + juce::String (std::abs (bodyGap), 1) + " dB " + (bodyGap > 0 ? "narrower" : "wider") + " and the top "
+                      + juce::String (std::abs (topGap), 1) + " dB " + (topGap > 0 ? "narrower" : "wider") + ", so a Mid/Side EQ takes the sides " + way (body) + " around 600 Hz and " + way (top)
+                      + " above 2 kHz (the low end stays mono)";
+                if (auto* ms = stageFx (k, "ms-eq")) setMastering (ms, settings, why);
+                else addToStage (k, "ms-eq", settings, why);
+                res.controlled = res.controlled.isEmpty() ? juce::String ("width") : res.controlled + ", width";
+            }
+            else if (! widen && (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0))
             {
                 const double db = ! asked.isVoid() ? (double) asked : std::round (juce::jlimit (-2.0, 2.0, 0.5 * diff) * 10.0) / 10.0;
                 auto settings = obj ({ { "side_cut_hz", 120 }, { "side_high_hz", 2000 }, { "side_high_db", db }, { "side_mid_db", asked.isVoid() ? 0.0 : std::round (5.0 * db) / 10.0 }, { "side_db", 0.0 },
