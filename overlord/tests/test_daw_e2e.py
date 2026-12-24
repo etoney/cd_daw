@@ -114,6 +114,33 @@ def test_claude_builds_and_mixes_a_session(daw, tmp_path):
     r = daw.daw_command("undo")
     assert r["session"]["tracks"][0]["chain"] == []
 
+    # the lock: a command that isn't signed is answered with why, and not run
+    daw.send({"type": "daw-command", "request": "plain", "command": "new", "args": {}}, to=daw.daw_peer().id)
+    end = time.time() + 5
+    while "plain" not in daw.daw_replies and time.time() < end:
+        time.sleep(0.05)
+    assert not daw.daw_replies["plain"]["ok"] and "signed" in daw.daw_replies["plain"]["error"]
+    assert len(daw.daw_command("session")["tracks"]) == 2
+    # the short answers (what Overlord's tools ask for): an edit gives back only what it changed...
+    r = daw.daw_command("set-track", track="Snare", volume_db=-4, brief=True)
+    assert [t["name"] for t in r["session"]["tracks"]] == ["Snare"]
+    daw.daw_command("undo", brief=True)
+    # ...and asking shortly changes nothing about what's done: a change is still taken back in full, settings that
+    # were at their default included (the short view leaves those out)
+    r = daw.daw_command("add-effect", track="Kick", type="eq", brief=True)
+    assert "settings" not in r["session"]["tracks"][0]["chain"][0]
+    daw.daw_command("set-effect", track="Kick", effect="eq", settings={"low_db": 4, "mid1_db": -3}, reason="try", brief=True)
+    last = daw.daw_command("changes", brief=True)["changes"][-1]
+    assert "low_db 4" in last["what"] and "brief" not in last["what"]
+    r = daw.daw_command("reject", change=str(last["id"]), brief=True)
+    assert r["rejected"] == 1 and "changes" not in r
+    eq = daw.daw_command("session")["tracks"][0]["chain"][0]
+    assert eq["settings"]["low_db"] == 0 and eq["settings"]["mid1_db"] == 0 and eq["on"] is True
+    brief = daw.daw_command("session", brief=True)
+    assert "note" in brief and "file" not in brief["tracks"][0]["clips"][0] and "heard" not in brief["tracks"][0]
+    assert isinstance(daw.daw_command("effect-types", brief=True)["types"][0]["settings"], dict)
+    daw.daw_command("remove-effect", track="Kick", effect="eq", brief=True)
+
     # step 2: a reference, Claude fills the chains toward it, the user keeps one change and rejects another
     from crucible_overlord import chainmatch
     ref = tmp_path / "Reference.wav"

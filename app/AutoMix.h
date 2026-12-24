@@ -849,6 +849,7 @@ private:
         readTarget();
         RenderControl::stop = false; stopping = false;
         runKind = what; error = {}; summary.clear(); fraction = 0; pass = 0; failures = 0; prevScore = 1.0e9; masterFile = juce::File();
+        if (what != "export") { session.stageBefore = session.changes.isEmpty() ? 0 : session.changes.getLast().id; session.stageName = what; }
         toneGap.clear(); stuckBands.clear();
         tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible_automix");
         tmp.createDirectory();
@@ -1420,6 +1421,10 @@ private:
                     steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", dyn["id"] }, { "settings", reset },
                                       { "reason", t["name"].toString() + "'s vocal carve goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
             }
+            if (const auto duck = fxOf (t, "ducker"); runKind == "mix" && role == "Bass" && duck.isObject() && ! fxLocked (id, duck)
+                                                       && (double) duck["settings"].getProperty ("depth_db", 5.0) < 4.95)
+                steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", duck["id"] }, { "settings", obj ({ { "depth_db", 5 } }) },
+                                  { "reason", t["name"].toString() + "'s kick ducking goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
             if (kick.isObject() && role == "Bass" && fxOf (t, "ducker").isVoid() && ! removedByUser (id, "ducker"))
                 steps.add (obj ({ { "command", "add-effect" }, { "track", id }, { "type", "ducker" }, { "key", kick["id"] },
                                   { "settings", obj ({ { "depth_db", 5 }, { "crossover_hz", 150 }, { "threshold_db", -30 }, { "attack_ms", 1 }, { "release_ms", 90 } }) },
@@ -1722,7 +1727,7 @@ private:
                         ++listensSaved;
                         return;
                     }
-                    if (session.renderTrack (*t, f, 32, win, false))
+                    if (session.renderTrack (*t, f, 32, win, false, false))
                     {
                         const auto m = analysis::measureFile (f);
                         trackHeard[id] = { key, m, fader };
@@ -2438,6 +2443,10 @@ private:
             const auto res = fxOf (t, "resonance");
             if (res.isObject() && (double) res["settings"].getProperty ("low_hz", 200.0) < hi && (double) res["settings"].getProperty ("high_hz", 12000.0) > lo)
                 ease (res, "depth_db", 2.0, 1.0, "Resonance Suppressor");
+            // the kick ducking on the bass takes the low end out at every kick: short of sub or bass, it eases as well
+            const auto duck = fxOf (t, "ducker");
+            if (tidyChains && duck.isObject() && band <= 1 && (double) duck["settings"].getProperty ("crossover_hz", 150.0) > Measure::bandLo[band])
+                ease (duck, "depth_db", 3.0, 1.0, "kick ducking");
             const auto de = fxOf (t, "de-esser");
             if (boosted && de.isObject() && (double) de["settings"].getProperty ("freq_hz", 5500.0) < hi && band >= 5)
                 ease (de, "amount_db", 3.0, 1.5, "De-esser");
@@ -3214,13 +3223,17 @@ private:
     }
 
 public:
-    /** How far a master is from the reference, in one number (dB): its tone band by band, and a tenth of the width gap. -1: unknown. */
+    /** How far a master is from the reference, in one number (dB): its tone band by band, a tenth of the width gap, and its
+        punch: 0.3 of what it's flatter than the reference by, 0.1 of what it's spikier by (the first half dB either way is
+        free). Tone and width alone couldn't tell a master from the same one squashed. -1: unknown. */
     static double masterGap (const juce::var& against)
     {
         auto* o = against["band_share_db"].getDynamicObject();
         if (o == nullptr || o->getProperties().isEmpty()) return -1.0;
         double sum = 0; for (auto& nv : o->getProperties()) sum += std::abs ((double) nv.value);
-        return sum / o->getProperties().size() + 0.1 * std::abs ((double) against["side_to_mid_db"]);
+        const double punch = against.hasProperty ("punch_db") ? (double) against["punch_db"] : 0.0;
+        return sum / o->getProperties().size() + 0.1 * std::abs ((double) against["side_to_mid_db"])
+               + (punch < 0 ? 0.3 : 0.1) * juce::jmax (0.0, std::abs (punch) - 0.5);
     }
     /** MASTER's low shelf goes by the sub alone (at 50 Hz) when the sub and the bass pull apart; else by both (100 Hz). */
     static bool lowEndApart (double sub, double bass) { return std::abs (sub - bass) >= 2.5 && std::abs (sub) >= 1.0; }

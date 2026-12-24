@@ -143,9 +143,13 @@ def build_server():
         return analysis.compare(Path(mix_path).expanduser(), Path(reference_path).expanduser())
 
     # ------------------------------------------------------- CDMC Crucible
-    def _daw(command: str, timeout: float = 30.0, **args) -> dict:
+    def _daw(command: str, timeout: float = 30.0, brief: bool = True, **args) -> dict:
+        """One command to Crucible. brief: the short answers (the session without what goes without saying, and only
+        what changed after an edit); a big session in full is over 70,000 characters."""
         if cd is None:
             raise RuntimeError("Castle Danger Link is off")
+        if brief:
+            args["brief"] = True
         return cd.daw_command(command, timeout=timeout, **{k: v for k, v in args.items() if v is not None})
 
     def _wait_done(status: dict, limit_s: float = 3600.0, every_s: float = 3.0) -> dict:
@@ -162,10 +166,19 @@ def build_server():
                           "with their chain of effects (number, type, on, mix, settings) and their clips (id, name, file, start, end, "
                           "length in seconds), the playhead, whether it's playing, the session file and length; the song (tempo, key, "
                           "time signature, loop), its sections with the user's directions, the user's notes on the timeline, "
-                          "and the folders (by instrument, each with its level).")
+                          "and the folders (by instrument, each with its level). detail=brief (default) leaves out what goes "
+                          "without saying (its note says what); detail=full shows every setting. track: just these tracks "
+                          "(names, numbers or ids), to look closely at a few without the rest.")
     @_blocking
-    def daw_session() -> dict:
-        return _daw("session")
+    def daw_session(detail: Literal["brief", "full"] = "brief", track: list[str | int] | str | int | None = None) -> dict:
+        s = _daw("session", brief=detail == "brief")
+        if track is not None:
+            want = {str(t).strip().lower() for t in (track if isinstance(track, list) else [track])}
+            some = [t for t in s.get("tracks", []) if want & {str(t.get("number")), str(t.get("id")), str(t.get("name", "")).lower()}]
+            if not some:
+                raise RuntimeError(f"no track called {track}; the tracks: " + ", ".join(t.get("name", "") for t in s.get("tracks", [])))
+            return {"tracks": some, "note": s.get("note", "")}
+        return s
 
     @app.tool(description="CDMC Crucible: add stems. Each lossless audio file (WAV, AIFF, FLAC, CAF; folders are opened; "
                           "MP3, OGG and M4A stems are refused, though a reference song may be one) gets "
@@ -270,7 +283,7 @@ def build_server():
         "Run it again after a render to refine: moves are partial (about 70%, at most 6 dB a pass)."))
     @_blocking
     def daw_fill_chains(reference_path: str | None = None, apply: bool = False) -> dict:
-        return chainmatch.fill(lambda command, **args: _daw(command, timeout=600.0, **args), reference_path, apply)
+        return chainmatch.fill(lambda command, **args: _daw(command, timeout=600.0, brief=False, **args), reference_path, apply)
 
     @app.tool(description=(
         "CDMC Crucible: the song's settings. Shows tempo, time_signature, key, loop, lead_in and tail; sets any given. "
@@ -365,12 +378,17 @@ def build_server():
         return _wait_done(started) if wait else started
 
     @app.tool(description="CDMC Crucible: the changes in the CHANGES tab (Crucible's own and Claude's, by_claude), each with its reason and status (pending, kept, rejected). "
+                          "The list is short by default: from the latest MIX, REFINE or MASTER on, an effect set again and again as one line (times), "
+                          "the newest `limit`. since=0 gives every stage; since=<latest_id you saw> only what's new; before=<id> the ones before it; "
+                          "track=<name> one track's (\"the master\" for the master bus). "
                           "action=keep or reject with change = its id or \"all\". Reject takes back just that change. "
                           "There are no keep or reject buttons in the DAW: only reject (take back) a change when the user asks you to.")
     @_blocking
-    def daw_changes(action: Literal["list", "keep", "reject"] = "list", change: str | int | None = None) -> dict:
+    def daw_changes(action: Literal["list", "keep", "reject"] = "list", change: str | int | None = None,
+                    track: str | None = None, since: int | None = None, before: int | None = None,
+                    limit: Annotated[int, Field(ge=1, le=500)] = 60) -> dict:
         if action == "list":
-            return _daw("changes")
+            return _daw("changes", track=track, since=since, before=before, limit=limit)
         return _daw(action, change=str(change) if change is not None else ("all" if action == "keep" else None))
 
     @app.tool(description="CDMC Crucible: the session's reference songs (never part of the mix). action=add (a file or a "

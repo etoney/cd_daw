@@ -12,7 +12,7 @@ docs/link-protocol.md.
   track plugins (Vocals, Guitar, Drums, Bass, Keys) kind "servant", extra.chain
               names which; they report what their track sends to the mix.
   CDMC Crucible  kind "daw": the DAW itself. Driven with daw-command
-              {request, command, args}, answered with daw-result
+              {request, body, sig} (signed: linklock.py), answered with daw-result
               {request, command, ok, error?, result}. Not a plugin: it is kept
               apart from plugins().
 
@@ -32,6 +32,8 @@ import struct
 import threading
 import time
 import uuid
+
+from . import linklock
 
 log = logging.getLogger("overlord.cdlink")
 
@@ -329,7 +331,11 @@ class CDLink:
         """Run one DAW command and return its result. Raises RuntimeError with the DAW's reason if it fails."""
         daw = self.daw_peer()
         req = uuid.uuid4().hex[:10]
-        self.send({"type": "daw-command", "request": req, "command": command, "args": args}, to=daw.id)
+        if linklock.wants_signed(daw.version):
+            self.send(linklock.signed(req, command, args), to=daw.id)
+        else:   # a Crucible from before the lock
+            args.pop("brief", None)
+            self.send({"type": "daw-command", "request": req, "command": command, "args": args}, to=daw.id)
         end = time.time() + timeout
         with self.lock:
             while req not in self.daw_replies and time.time() < end:

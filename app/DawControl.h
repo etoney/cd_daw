@@ -63,14 +63,284 @@ public:
             if (const auto what = busyWith(); what.isNotEmpty() && commands().contains (command) && ! allowedWhileBusy (command, args))
                 throw CommandError ("Crucible is working (" + what.toStdString() + "): '" + command.toStdString()
                                     + "' has to wait until it's done. mix-status shows where it is; the user can press STOP");
+        // brief: Overlord asks for the short answers (Dec 2026, "Error 404", 45 tracks: the session was 71,000 characters
+        // and came back in full after every edit; the change list was 144,000). Made here, at the edge, from the full
+        // answer: nothing inside Crucible ever sees a shortened session (the way a change is taken back is worked out
+        // from every setting, those at their default too).
+        const bool brief = (bool) args.getProperty ("brief", false);
+        const auto a = args.clone();
+        if (auto* o = a.getDynamicObject()) o->removeProperty ("brief");
         if (command == "mix" || command == "refine" || command == "master" || command == "mix-status" || command == "export")
-            return run (command, args);   // Crucible's own stages: their changes are Crucible's
+            return run (command, a);   // Crucible's own stages: their changes are Crucible's
+        if (brief && command == "changes") return briefChanges (a);
+        const auto before = brief && changesSession (command, a) ? shortSession (describe()) : juce::var();
         Session::ClaudeAtWork claude (session);
         const bool fixes = reviewing && (command == "batch" || reviewCommands().contains (command));
         const bool only = fixes && untouchedMix && untouchedMix();
-        auto r = run (command, args);
+        auto r = run (command, a);
         if (only && reviewFixed) reviewFixed();
+        if (! brief || ! r.isObject()) return r;
+        auto* ro = r.getDynamicObject();
+        if (command == "effect-types") return shortTypes (r);
+        if (ro->hasProperty ("tracks") && ro->hasProperty ("master")) return shortSession (r);   // the session itself (session, new, open...)
+        if (command == "keep" || command == "reject") ro->removeProperty ("changes");            // (only what was done)
+        if (ro->hasProperty ("effect_types")) ro->setProperty ("effect_types", shortTypes (ro->getProperty ("effect_types")));
+        if (ro->getProperty ("session").isObject())
+        {
+            const auto now = shortSession (ro->getProperty ("session"));
+            ro->setProperty ("session", before.isObject() ? whatDiffers (before, now) : now);
+        }
         return r;
+    }
+
+    //==============================================================================
+    static inline const char* briefNote = "Short view. Left out: settings at their default, EQ bands at 0 dB, mix when it's 1, and on, mute, solo and heard "
+                                          "when they're the usual (on, not muted, not soloed, heard). A clip starting at 0 with its track's name shows only its id and end. "
+                                          "detail=full shows everything.";
+    /** Each effect type's settings at their default (read once from a real one of each, as describeTypes does). */
+    const std::map<juce::String, double>& defaultsOf (const juce::String& type)
+    {
+        if (typeDefaults.empty())
+            for (auto& et : effectTypes())
+            {
+                auto plugin = session.edit().getPluginCache().createNewPlugin (et.xml, {});
+                if (auto* fx = dynamic_cast<CDEffect*> (plugin.get()))
+                    for (auto& d : fx->getParamDefs()) typeDefaults[et.kind][d.id] = d.def;
+            }
+        return typeDefaults[type];
+    }
+    std::map<juce::String, std::map<juce::String, double>> typeDefaults;
+    /** One effect, shortly: without the settings that go without saying (at their default; the place and width of an EQ
+        band at 0 dB), on when it's on, mix when it's 1. */
+    juce::var shortEffect (const juce::var& full)
+    {
+        auto e = full.clone();
+        auto* o = e.getDynamicObject();
+        if (o == nullptr) return e;
+        if ((bool) o->getProperty ("on")) o->removeProperty ("on");
+        if (std::abs ((double) o->getProperty ("mix") - 1.0) < 0.0005) o->removeProperty ("mix");
+        if (auto* st = o->getProperty ("settings").getDynamicObject())
+        {
+            const auto& defs = defaultsOf (o->getProperty ("type").toString());
+            const auto all = full["settings"];
+            juce::StringArray drop;
+            for (auto& nv : st->getProperties())
+            {
+                const auto k = nv.name.toString();
+                if (! nv.value.isDouble() && ! nv.value.isInt()) continue;
+                const auto d = defs.find (k);
+                if (d != defs.end() && std::abs ((double) nv.value - d->second) < 0.0005) { drop.add (k); continue; }
+                if (! k.endsWith ("_hz") && ! k.endsWith ("_q")) continue;
+                const auto gain = k.upToLastOccurrenceOf ("_", false, false) + "_db";
+                if (all.hasProperty (juce::Identifier (gain)) && std::abs ((double) all.getProperty (juce::Identifier (gain), 0.0)) < 0.05) drop.add (k);
+            }
+            for (auto& k : drop) st->removeProperty (k);
+            if (st->getProperties().isEmpty()) o->removeProperty ("settings");
+        }
+        return e;
+    }
+    juce::var shortChain (const juce::var& chain)
+    {
+        juce::Array<juce::var> out;
+        if (auto* c = chain.getArray()) for (auto& e : *c) out.add (shortEffect (e));
+        return out;
+    }
+    /** describe(), shortly (see briefNote). Always made from the full description. */
+    juce::var shortSession (const juce::var& full)
+    {
+        auto* in = full.getDynamicObject();
+        if (in == nullptr) return full;
+        auto* out = new juce::DynamicObject();
+        juce::var result (out);
+        for (auto& nv : in->getProperties())
+        {
+            const auto k = nv.name.toString();
+            if (k == "tracks")
+            {
+                juce::Array<juce::var> tr;
+                if (auto* l = nv.value.getArray())
+                    for (auto& t : *l)
+                    {
+                        auto* o = new juce::DynamicObject();
+                        for (auto& tv : t.getDynamicObject()->getProperties())
+                        {
+                            const auto tk = tv.name.toString();
+                            if (tk == "chain") { o->setProperty (tv.name, shortChain (tv.value)); continue; }
+                            if (tk == "trim_db" || ((tk == "mute" || tk == "solo") && ! (bool) tv.value) || (tk == "heard" && (bool) tv.value)
+                                || (tk == "folder" && tv.value.isVoid())) continue;
+                            if (tk != "clips") { o->setProperty (tv.name, tv.value); continue; }
+                            juce::Array<juce::var> cl;
+                            if (auto* cs = tv.value.getArray())
+                                for (auto& c : *cs)
+                                {
+                                    auto* b = new juce::DynamicObject();
+                                    const auto name = c["name"].toString();
+                                    const auto file = juce::File::createFileWithoutCheckingPath (c["file"].toString());
+                                    for (auto& cv : c.getDynamicObject()->getProperties())
+                                    {
+                                        const auto ck = cv.name.toString();
+                                        if (ck == "length" || (ck == "name" && name == t["name"].toString()) || ((ck == "start" || ck == "offset") && (double) cv.value == 0.0)) continue;
+                                        if (ck == "file") { if (file.getFileNameWithoutExtension() != name) b->setProperty (cv.name, file.getFileName()); continue; }
+                                        b->setProperty (cv.name, cv.value);
+                                    }
+                                    cl.add (juce::var (b));
+                                }
+                            o->setProperty (tv.name, cl);
+                        }
+                        tr.add (juce::var (o));
+                    }
+                out->setProperty (nv.name, tr);
+            }
+            else if (k == "folders")
+            {
+                juce::Array<juce::var> fo;
+                if (auto* l = nv.value.getArray())
+                    for (auto& f : *l)
+                    {
+                        auto c = f.clone();
+                        if (auto* o = c.getDynamicObject()) o->setProperty ("chain", shortChain (f["chain"]));
+                        fo.add (c);
+                    }
+                out->setProperty (nv.name, fo);
+            }
+            else if (k == "master")
+            {
+                auto c = nv.value.clone();
+                if (auto* o = c.getDynamicObject()) o->setProperty ("chain", shortChain (nv.value["chain"]));
+                out->setProperty (nv.name, c);
+            }
+            else out->setProperty (nv.name, nv.value);
+        }
+        out->setProperty ("note", briefNote);
+        return result;
+    }
+    /** describeTypes(), one line a setting: "20 to 500 Hz, 120" (least to most, then the default). */
+    static juce::var shortTypes (const juce::var& full)
+    {
+        auto out = full.clone();
+        juce::Array<juce::var> types;
+        if (auto* l = full["types"].getArray())
+            for (auto& t : *l)
+            {
+                auto* o = new juce::DynamicObject();
+                if (auto* ps = t["settings"].getArray())
+                    for (auto& d : *ps)
+                    {
+                        const auto id = d["name"].toString(), unit = d["unit"].toString();
+                        if (id == "mix") continue;
+                        if (unit.containsChar ('|')) o->setProperty (id, juce::String ("0 to ") + juce::String (juce::roundToInt ((double) d["max"])) + " = " + unit.replace ("|", ", ") + "; " + juce::String (juce::roundToInt ((double) d["default"])));
+                        else o->setProperty (id, shortNumber (d["min"]) + " to " + shortNumber (d["max"]) + (unit.isEmpty() ? "" : " " + unit) + ", " + shortNumber (d["default"]));
+                    }
+                types.add (obj ({ { "type", t["type"] }, { "label", t["label"] }, { "settings", juce::var (o) } }));
+            }
+        if (auto* o = out.getDynamicObject())
+        {
+            o->setProperty ("types", types);
+            o->setProperty ("note", full["note"].toString() + " Each setting reads: least to most, then its default.");
+        }
+        return out;
+    }
+    static bool changesSession (const juce::String& command, const juce::var& a)
+    {
+        return ! juce::StringArray { "session", "new", "new-project", "open-project", "save-as-project", "open", "save", "effect-types", "changes", "projects", "render",
+                                     "review", "suggest", "transport" }.contains (command) && a.isObject();
+    }
+    /** What an edit changed: the tracks and buses that differ (whole), and anything else about the session that does. */
+    static juce::var whatDiffers (const juce::var& before, const juce::var& after)
+    {
+        auto* out = new juce::DynamicObject();
+        juce::var result (out);
+        auto text = [] (const juce::var& v) { return juce::JSON::toString (v, true); };
+        auto lists = [&] (const char* key, const char* id)
+        {
+            std::map<juce::String, juce::String> was;
+            if (auto* l = before[key].getArray()) for (auto& t : *l) was[t[id].toString()] = text (t);
+            juce::Array<juce::var> now; juce::StringArray gone; int same = 0;
+            if (auto* l = after[key].getArray())
+                for (auto& t : *l)
+                {
+                    auto it = was.find (t[id].toString());
+                    if (it != was.end() && it->second == text (t)) ++same; else now.add (t);
+                    if (it != was.end()) was.erase (it);
+                }
+            for (auto& [k, v] : was) gone.add (k);
+            if (! now.isEmpty()) out->setProperty (key, now);
+            if (! gone.isEmpty()) out->setProperty (juce::String (key) + "_removed", juce::var (gone));
+            if (same > 0) out->setProperty (juce::String (key) + "_unchanged", same);
+        };
+        lists ("tracks", "id"); lists ("folders", "id");
+        if (auto* o = after.getDynamicObject())
+            for (auto& nv : o->getProperties())
+            {
+                const auto k = nv.name.toString();
+                if (k == "tracks" || k == "folders" || k == "note" || k == "playhead" || k == "playing") continue;
+                if (k == "pending_changes" || text (before[nv.name]) != text (nv.value)) out->setProperty (nv.name, nv.value);
+            }
+        out->setProperty ("note", "Only what this changed. daw_session shows the rest.");
+        return result;
+    }
+    /** The change list, short: one stage's (the latest, unless `since` = 0 or a change's id), an effect set again and again
+        as one line with its last setting, without Crucible's own housekeeping, the newest `limit` of them. */
+    juce::var briefChanges (const juce::var& a)
+    {
+        const int since = a.hasProperty ("since") ? (int) a["since"] : session.stageBefore;
+        const int before = (int) a.getProperty ("before", 0), limit = juce::jlimit (1, 500, (int) a.getProperty ("limit", 60));
+        const auto track = a.getProperty ("track", "").toString();
+        struct Line { juce::String what, reason; int first, last, times; bool byClaude, canReject; Change::Status status; };
+        std::vector<Line> lines;
+        std::map<juce::String, size_t> at;
+        int earlier = 0, housekeeping = 0;
+        for (auto& c : session.changes)
+        {
+            if (before > 0 && c.id >= before) continue;
+            if (track.isNotEmpty() && ! c.what.upToFirstOccurrenceOf (":", false, false).equalsIgnoreCase (track)) continue;
+            if (c.id <= since) { ++earlier; continue; }
+            bool own = false;
+            for (auto* w : { "The mastering chain is off while", "Moved back to the master fader", "The mix level comes back to the master fader", "The master fader at 0 dB: the mastering" })
+                own = own || c.reason.startsWith (w);
+            if (own) { ++housekeeping; continue; }
+            // the same effect (or the same track's level and pan) set again: one line, as it ended
+            juce::String key;
+            if (c.what.contains (": set-effect")) key = c.what.upToFirstOccurrenceOf (",", false, false);
+            else if (c.what.contains (": set-track")) key = c.what.upToFirstOccurrenceOf (": set-track", true, false) + c.what.fromFirstOccurrenceOf (": set-track", false, false).trimStart().upToFirstOccurrenceOf (" ", false, false);
+            else if (c.what.startsWith ("set-master")) key = "set-master";
+            if (key.isNotEmpty()) key << (c.byClaude ? "|claude" : "") << "|" << (int) c.status;
+            if (auto it = at.find (key); key.isNotEmpty() && it != at.end())
+            {
+                auto l = lines[it->second];
+                l.what = c.what; l.reason = c.reason; l.last = c.id; ++l.times; l.canReject = ! c.inverse.isVoid();
+                lines[it->second].times = 0;   // moves down to where it was last set
+                it->second = lines.size(); lines.push_back (l);
+                continue;
+            }
+            if (key.isNotEmpty()) at[key] = lines.size();
+            lines.push_back ({ c.what, c.reason, c.id, c.id, 1, c.byClaude, ! c.inverse.isVoid(), c.status });
+        }
+        lines.erase (std::remove_if (lines.begin(), lines.end(), [] (const Line& l) { return l.times == 0; }), lines.end());
+        const int skip = juce::jmax (0, (int) lines.size() - limit);
+        juce::Array<juce::var> out;
+        for (size_t i = (size_t) skip; i < lines.size(); ++i)
+        {
+            const auto& l = lines[i];
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("id", l.last); o->setProperty ("what", l.what);
+            if (l.reason.isNotEmpty()) o->setProperty ("reason", l.reason.length() > 220 ? l.reason.substring (0, 217) + "..." : l.reason);
+            if (l.times > 1) { o->setProperty ("times", l.times); o->setProperty ("first_id", l.first); }
+            if (l.byClaude) o->setProperty ("by_claude", true);
+            if (l.status == Change::rejected) o->setProperty ("status", "rejected");
+            if (! l.canReject) o->setProperty ("can_reject", false);
+            out.add (juce::var (o));
+        }
+        auto* r = new juce::DynamicObject();
+        r->setProperty ("changes", out);
+        r->setProperty ("pending", session.pendingChanges());
+        r->setProperty ("latest_id", session.changes.isEmpty() ? 0 : session.changes.getLast().id);
+        if (since == session.stageBefore && ! a.hasProperty ("since") && session.stageName.isNotEmpty()) r->setProperty ("from", "the latest " + session.stageName.toUpperCase() + " on");
+        if (earlier > 0) r->setProperty ("earlier_changes", juce::String (earlier) + " before this (since=0 for all)");
+        if (skip > 0) r->setProperty ("more", juce::String (skip) + " older lines left out: ask with before=" + juce::String (lines[(size_t) skip].last) + " or a bigger limit");
+        if (housekeeping > 0) r->setProperty ("housekeeping_left_out", housekeeping);
+        r->setProperty ("note", "times: set that often since first_id; the line shows its last setting (rejecting it takes back only that one).");
+        return juce::var (r);
     }
 
     /** Runs one command. Throws CommandError with a message Claude can act on. */
@@ -618,6 +888,13 @@ public:
         return obj ({ { "types", out }, { "roles", juce::var (trackRoles()) },
                       { "note", "Every effect has mix (0 = dry .. 1 = all effect). Effects run in chain order, before the track's level and pan." } });
     }
+    /** A number for reading: two decimals at most, no trailing zeros ("5.300000667572021" is 5.3). */
+    static juce::String shortNumber (double v)
+    {
+        auto t = juce::String (v, 2);
+        if (t.containsChar ('.')) t = t.trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+        return t == "-0" ? juce::String ("0") : t;
+    }
 
     juce::var describeChanges()
     {
@@ -656,10 +933,10 @@ private:
                 if (k == "command" || k == "track" || k == "folder" || k == "reason") continue;
                 if (auto* so = nv.value.getDynamicObject())
                 {
-                    for (auto& sv : so->getProperties()) bits.add (sv.name.toString() + " " + juce::JSON::toString (sv.value, true));
+                    for (auto& sv : so->getProperties()) bits.add (sv.name.toString() + " " + (sv.value.isDouble() ? shortNumber (sv.value) : juce::JSON::toString (sv.value, true)));
                 }
                 else if (! nv.value.isArray())
-                    bits.add (k + " " + juce::JSON::toString (nv.value, true).unquoted());
+                    bits.add (k + " " + (nv.value.isDouble() ? shortNumber (nv.value) : juce::JSON::toString (nv.value, true).unquoted()));
             }
         return (who.isNotEmpty() ? who + ": " : juce::String()) + command + (bits.isEmpty() ? juce::String() : "  " + bits.joinIntoString (", "));
     }
@@ -1490,7 +1767,7 @@ private:
         auto* bands = new juce::DynamicObject();
         for (int k = 0; k < Measure::numBands; ++k) bands->setProperty (Measure::bandNames[k], round3 (m.share[k]));
         return obj ({ { "lufs", round3 (m.lufs) }, { "true_peak_db", round3 (m.truePeakDb) }, { "peak_to_loudness_db", round3 (m.plr) },
-                      { "loudness_range_lu", round3 (m.lra) }, { "side_to_mid_db", round3 (m.sideToMidDb) }, { "side_to_mid_200_2000_hz_db", round3 (m.bodyWidthDb) }, { "side_to_mid_above_2_khz_db", round3 (m.topWidthDb) }, { "band_share_db", juce::var (bands) } });
+                      { "loudness_range_lu", round3 (m.lra) }, { "punch_db", round3 (m.punchDb) }, { "side_to_mid_db", round3 (m.sideToMidDb) }, { "side_to_mid_200_2000_hz_db", round3 (m.bodyWidthDb) }, { "side_to_mid_above_2_khz_db", round3 (m.topWidthDb) }, { "band_share_db", juce::var (bands) } });
     }
     juce::String stageNow()
     {
@@ -1587,7 +1864,7 @@ private:
                "the effect then works on just those parts. trim with gain_db +2 in the choruses = the chorus 2 dB louder on that track.\n"
                "folder (a bus's name, e.g. \"Drums\") in place of track works on that bus's own chain.\n"
                "track = its number (1 = top), name or id. effect = its number in the chain (1 = first), its type if there's only one, or its id. "
-               "Effect types and their settings (name, min, max, unit) are in effect_types; use only those names and stay in range.\n"
+               "Effect types and their settings (least to most and unit, then the default) are in effect_types; use only those names and stay in range.\n"
                "- adjust-master {width_db (-4 to 4), clippers (0 to 1.5), glue (0 to 0.4)}: how the next MASTER is made. width_db lifts the sides "
                "(that much between 200 Hz and 2 kHz, half of it above; the low end stays mono): use it when the master is still more than 2 dB narrower than the reference "
                "after panning. clippers scales their drive (1 = as now, 0.5 = half, for flattened drums). glue is the mastering glue's discipline.\n"
@@ -1712,8 +1989,11 @@ private:
                              "thinned by a deep cut, a track pushed to its limit. Each one that isn't clearly right for the song is a finding (issue, with "
                              "the track and the time), with what puts it back.",
                                 "The master against the reference: loudness, true peak, tone, width. A master's peak-to-loudness is set by its target, not by how it was "
-                                "made: at -9 LUFS with peaks at -1 dBFS it can't be over 8 dB, whatever the reference has. Judge density by the loudness range "
-                                "and by how hard the clippers, limiters and glue work.",
+                                "made: at -9 LUFS with peaks at -1 dBFS it can't be over 8 dB, whatever the reference has. Judge density by punch_db (how far "
+                                "the hits stand over the sound around them: each half second's loudest 5 ms against its average; it doesn't change with level), "
+                                "by the loudness range and by how hard the clippers, limiters and glue work. A master a dB or more under the reference's punch_db "
+                                "is flatter than it: ease the clippers or the glue (adjust-master), or the compression on the drums. One well over it is spikier, "
+                                "which is fine unless MASTER stopped short of its loudness.",
                                 "Did MASTER stop short of -9 LUFS (the report says)? Then the mix needs more control first: say which tracks.",
                                 "Squashed? A master far denser than the reference sounds flat; harsh highs or a boomy low end show up after limiting.",
                                 "Say whether to REFINE and MASTER again, and what to change first." } } };
@@ -1728,7 +2008,8 @@ private:
         if ((bool) a.getProperty ("with_edit_guide", false))
         {   // API Mode: Claude answers with the changes themselves, so it needs the commands and every effect's settings
             out->setProperty ("how_to_change", reviewEditGuide());
-            out->setProperty ("effect_types", describeTypes());
+            out->setProperty ("effect_types", shortTypes (describeTypes()));
+            out->setProperty ("session", shortSession (out->getProperty ("session")));   // (API Mode pays for every word)
         }
         const auto ref = session.activeReference();
         Measure refM;
@@ -1756,6 +2037,7 @@ private:
                     out->setProperty ("against_reference", obj ({ { "band_share_db", juce::var (d) },
                                                                   { "peak_to_loudness_db", round3 (m.plr - refM.plr) },
                                                                   { "loudness_range_lu", round3 (m.lra - refM.lra) },
+                                                                  { "punch_db", round3 (m.punchDb - refM.punchDb) },
                                                                   { "side_to_mid_db", round3 (m.sideToMidDb - refM.sideToMidDb) } }));
                 }
             }

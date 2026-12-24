@@ -4,7 +4,7 @@ The MCP server that lets Claude (or another app that speaks MCP) run **CDMC Cruc
 it on your computer, sets up its own Python and libraries, and adds it to the Claude app's settings as
 `crucible`, so Crucible works with Claude on its own: no Mix System, no other DAW.
 
-Claude reaches Crucible through it over Castle Danger Link (127.0.0.1:47391): the whole session, stems, chains,
+Claude reaches Crucible through it over Castle Danger Link (127.0.0.1:47391; commands are signed, see `linklock.py`): the whole session, stems, chains,
 references, versions, renders and measurements, and the MIX / REFINE / MASTER buttons (`daw_stage`).
 Crucible has to be open.
 

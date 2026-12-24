@@ -6,6 +6,13 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- Review rounds judge a master's punch as well as its tone and width, so one that matches the reference but came out flatter counts as further from it. Claude's review sees the punch of the master and of the reference.
+- When the mix is short of low end, MIX eases the bass's kick ducking as well before it boosts.
+- Exported stems have the bass ducking under the kick and the instruments dipping for the lead vocal, as in the mix. Before, they came out without them and didn't quite add up to it.
+- Claude reads far less to work in Crucible: a short view of the session, only what changed after an edit, and a change list of the latest stage. Long chats last longer, and reviews in API Mode cost less.
+- Only Claude, connected from your own user account, can send Crucible commands. After updating, quit Claude completely and open it again.
+
 ## 1.0.8 build 116 - 2026-12-24
 - Mastering again could add an effect after a stage's limiter instead of before it, so that stage came out quieter than planned. It goes in the right place now, and sessions already mastered are put in order at the next MASTER.
 - The level trims on the master have their own names: Mix Level (only there when the master fader isn't enough) and Master Input.
