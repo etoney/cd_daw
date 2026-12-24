@@ -1539,6 +1539,7 @@ private:
 public:
     /** For the checks: false judges a track by how loud it is where it plays, as before 1.0.4. */
     bool weighBySongPart = true;
+    bool widen = true;      // (for the tests: off is panning and widening as before 1.0.7)
     bool oneOfEach = true;  // (for the tests: off is MASTER with an EQ and a glue in every stage, as before 1.0.6)
     bool subApart = true;   // (for the tests: off is how MASTER treated the low end before 1.0.5)
 private:
@@ -1780,9 +1781,32 @@ private:
             if (i >= (size_t) w) run -= juce::jmin (a.db[i - (size_t) w], b.db[i - (size_t) w]);
             if (i + 1 >= (size_t) w && run > best) { best = run; at = i + 1 - (size_t) w; }
         }
-        const int L = (int) (0.005 * a.rate);
-        const double from = juce::jmax (0.0, at * envHop - 0.005);
-        auto x = Session::stemMono (ta, from, 2.0 + 0.01, a.rate), y = Session::stemMono (tb, from, 2.0 + 0.01, a.rate);
+        return waveCorrAt (ta, tb, a.rate, at * envHop);
+    }
+    /** Whether two tracks are the two sides of a stereo recording: the same in places (one voice in the middle), different
+        in others. Two mics on one singer, or a copy, are alike all through. Listens to up to 16 stretches where both play. */
+    bool twoSidesOfOne (te::AudioTrack& ta, te::AudioTrack& tb, const Env& a, const Env& b) const
+    {
+        if (a.rate <= 0 || std::abs (a.rate - b.rate) > 1.0) return false;
+        const size_t n = juce::jmin (a.db.size(), b.db.size()), w = (size_t) (2.0 / envHop);
+        std::vector<size_t> on;
+        for (size_t i = 0; i + w <= n; i += w)
+        {
+            double q = 0; for (size_t k = 0; k < w; ++k) q += juce::jmin (a.db[i + k], b.db[i + k]);
+            if (q / (double) w > -50.0) on.push_back (i);
+        }
+        if (on.size() < 4) return false;
+        const size_t step = juce::jmax ((size_t) 1, on.size() / 16);
+        std::vector<double> c;
+        for (size_t i = 0; i < on.size(); i += step) c.push_back (waveCorrAt (ta, tb, a.rate, on[i] * envHop));
+        std::sort (c.begin(), c.end());
+        return c[c.size() / 4] < 0.85;
+    }
+    double waveCorrAt (te::AudioTrack& ta, te::AudioTrack& tb, double rate, double at) const
+    {
+        const int L = (int) (0.005 * rate);
+        const double from = juce::jmax (0.0, at - 0.005);
+        auto x = Session::stemMono (ta, from, 2.0 + 0.01, rate), y = Session::stemMono (tb, from, 2.0 + 0.01, rate);
         const int len = (int) juce::jmin (x.size(), y.size()) - 2 * L;
         if (len <= 0) return 0;
         double ex = 0, ey = 0;
@@ -1801,6 +1825,7 @@ private:
     void planPans (const juce::var& heard, juce::Array<juce::var>& steps, juce::StringArray& found)
     {
         int panned = 0;
+        panStart.clear();
         auto pan = [&] (const juce::var& t, double v, const juce::String& why)
         {
             ++panned;
@@ -1944,6 +1969,7 @@ private:
         {
             auto& ts = family[f];
             if (ts.size() < 2) continue;
+            auto loudOf = [&] (const juce::var& t) { auto tm = trackM.find (t["id"].toString()); return tm != trackM.end() && tm->second.ok ? tm->second.lufs : -100.0; };
             std::vector<Env> env;
             for (auto& t : ts) env.push_back (trackById (t["id"].toString()) ? envelopeOf (*trackById (t["id"].toString())) : Env {});
             // same source (two mics on one amp, a DI and its amp): they move as one
@@ -1958,7 +1984,11 @@ private:
                     if (ec < 0.5) continue;
                     auto* ta = trackById (ts[i]["id"].toString()); auto* tb = trackById (ts[j]["id"].toString());
                     const double wc = ta && tb ? waveCorr (*ta, *tb, env[(size_t) i], env[(size_t) j]) : 0;
-                    if (wc > 0.7) group[(size_t) j] = group[(size_t) i];   // one source
+                    // two backing vocal tracks alike in places and not in others, as loud as each other, are the two sides of a stereo
+                    // recording of the group ("Im Alright"), not two mics on one singer: they go apart
+                    const bool twoSides = widen && f == 2 && wc > 0.7 && std::abs (loudOf (ts[i]) - loudOf (ts[j])) < 3.0
+                                          && twoSidesOfOne (*ta, *tb, env[(size_t) i], env[(size_t) j]);
+                    if (wc > 0.7 && ! twoSides) group[(size_t) j] = group[(size_t) i];   // one source
                     else pairs.push_back ({ i, j, ec });
                 }
             std::sort (pairs.begin(), pairs.end(), [] (const P& x, const P& y) { return x.ec > y.ec; });
@@ -2042,6 +2072,35 @@ private:
         if (narrowed > 0) found.add ("narrowed " + juce::String (narrowed) + " wide synth" + (narrowed == 1 ? "" : "s") + " so they sit side by side");
         if (panned > 0) found.add ("panned " + juce::String (panned) + " track" + (panned == 1 ? "" : "s")
                                    + (doubles > 0 ? " (" + juce::String (doubles) + " double" + (doubles == 1 ? "" : "s") + " found)" : juce::String()));
+    }
+
+    /** After the first pass: a mix whose body (200 Hz to 2 kHz) is narrower than the reference's has what MIX already put to
+        the sides moved further out. (From "Im Alright", Dec 2026: 5 dB narrower than the reference there and as wide as it
+        above 3 kHz: an acoustic pair at 60% and a backing pair at 30 to 50%.) Doubled guitars go as far as hard left and
+        right, a backing pair to 80%, single parts to 70%. The centre stays the centre: lead vocals, drums, bass, and whatever the user panned. */
+    std::map<juce::String, double> panStart;   // where MIX first put each track it moved further out
+    void planWidth (const juce::var& heard, juce::Array<juce::var>& steps, juce::StringArray& found)
+    {
+        if (refM.bodyWidthDb < -30.0) return;   // a mono reference (or none measured)
+        const double gap = refM.bodyWidthDb - mixM.bodyWidthDb;
+        if (gap < 1.5 || mixM.topWidthDb > refM.topWidthDb + 1.0) return;   // (the top already wider: more would only spread the cymbals and strings)
+        int moved = 0;
+        for (auto& t : *heard.getArray())
+        {
+            const auto role = t["role"].toString();
+            const double p = t["pan"], a = std::abs (p);
+            if (a < 0.1 || panLocked (t["id"].toString())) continue;
+            if (! role.contains ("Guitar") && ! juce::StringArray { "Backing Vocal", "Synth", "Keys", "Piano", "Strings" }.contains (role)) continue;
+            const double first = panStart.emplace (t["id"].toString(), a).first->second;
+            const double most = first < 0.45 ? 0.7 : role == "Backing Vocal" ? 0.8 : 1.0;   // (a pair's halves start at 50% or more, a single part's under it)
+            const double to = std::round (juce::jmin (juce::jmax (a, most), a + juce::jmin (0.3, 0.06 * gap)) * 100.0) / 100.0;
+            if (to - a < 0.02) continue;
+            ++moved;
+            steps.add (obj ({ { "command", "set-track" }, { "track", t["id"] }, { "pan", p < 0 ? -to : to },
+                              { "reason", t["name"].toString() + ": further to its side (" + juce::String (juce::roundToInt (100 * a)) + "% to " + juce::String (juce::roundToInt (100 * to))
+                                          + "%): between 200 Hz and 2 kHz the mix is " + juce::String (gap, 1) + " dB narrower than the reference" } }));
+        }
+        if (moved > 0) found.add ("spread " + juce::String (moved) + " track" + (moved == 1 ? "" : "s") + " wider (the mix's body was " + juce::String (gap, 1) + " dB narrower than the reference)");
     }
 
     /** The lead vocal lines and the harmonies, by listening rather than by name: of the vocals called "lead" (not
@@ -2719,6 +2778,7 @@ private:
 
         // 4. pans, on the first pass: the drums from the drummer's seat, pairs by name, doubles found by listening
         if (n == 1) planPans (heard, steps, found);
+        else if (widen) planWidth (heard, steps, found);
 
         const double score = toneErr + dynErr + balanceErr;
         summary.add ("Pass " + juce::String (n) + ": " + (found.isEmpty() ? juce::String ("close to the reference") : found.joinIntoString (", ")) + ".");
@@ -3141,7 +3201,27 @@ private:
         {
             const double diff = refM.sideToMidDb - in.sideToMidDb;   // more than 0: the mix is narrower than the reference
             const auto asked = session.edit().state["cdMasterWidth"];   // from Claude's review or the user (adjust-master)
-            if (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0)
+            // the body and the top each by their own gap: a mix can be as wide as the reference in the cymbals and 5 dB
+            // narrower where the guitars and voices are, and lifting only the top does nothing for that
+            const bool known = refM.sideToMidDb > -30.0 && in.sideToMidDb > -30.0;
+            const double bodyGap = known ? refM.bodyWidthDb - in.bodyWidthDb : 0.0, topGap = known ? refM.topWidthDb - in.topWidthDb : 0.0;
+            auto part = [] (double g, double most) { return std::abs (g) < 1.5 ? 0.0 : std::round (juce::jlimit (-2.0, most, 0.6 * g) * 10.0) / 10.0; };
+            if (widen && (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : part (bodyGap, 3.0) != 0.0 || part (topGap, 2.0) != 0.0))
+            {
+                const double body = ! asked.isVoid() ? (double) asked : part (bodyGap, 3.0),
+                             top = ! asked.isVoid() ? std::round (5.0 * (double) asked) / 10.0 : part (topGap, 2.0);
+                auto settings = obj ({ { "side_cut_hz", 120 }, { "side_mid_hz", 600 }, { "side_mid_db", body }, { "side_high_hz", 2000 }, { "side_high_db", top }, { "side_db", 0.0 },
+                                       { "mid_low_db", 0.0 }, { "mid_mid_db", 0.0 }, { "mid_high_db", 0.0 } });
+                auto way = [] (double db) { return juce::String (db > 0 ? "+" : "") + juce::String (db, 1) + " dB"; };
+                const juce::String why = ! asked.isVoid() ? "Width as asked for: a Mid/Side EQ takes the sides " + way (body) + " around 600 Hz and " + way (top) + " above 2 kHz (the low end stays mono)"
+                    : "Width toward the reference: the body (200 Hz to 2 kHz) is " + juce::String (std::abs (bodyGap), 1) + " dB " + (bodyGap > 0 ? "narrower" : "wider") + " and the top "
+                      + juce::String (std::abs (topGap), 1) + " dB " + (topGap > 0 ? "narrower" : "wider") + ", so a Mid/Side EQ takes the sides " + way (body) + " around 600 Hz and " + way (top)
+                      + " above 2 kHz (the low end stays mono)";
+                if (auto* ms = stageFx (k, "ms-eq")) setMastering (ms, settings, why);
+                else addToStage (k, "ms-eq", settings, why);
+                res.controlled = res.controlled.isEmpty() ? juce::String ("width") : res.controlled + ", width";
+            }
+            else if (! widen && (! asked.isVoid() ? std::abs ((double) asked) > 0.05 : std::abs (diff) > 2.0 && refM.sideToMidDb > -60.0 && in.sideToMidDb > -60.0))
             {
                 const double db = ! asked.isVoid() ? (double) asked : std::round (juce::jlimit (-2.0, 2.0, 0.5 * diff) * 10.0) / 10.0;
                 auto settings = obj ({ { "side_cut_hz", 120 }, { "side_high_hz", 2000 }, { "side_high_db", db }, { "side_mid_db", asked.isVoid() ? 0.0 : std::round (5.0 * db) / 10.0 }, { "side_db", 0.0 },

@@ -6,6 +6,11 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- MIX spreads the guitars, keys and backing vocals further to the sides when the reference is wider than your mix. The lead vocal, bass, kick and snare stay in the middle, and anything you panned stays put.
+- Backing vocals delivered as separate left and right files are recognised and go to opposite sides. Before, they could stay in the middle.
+- MASTER widens the guitars and voices as well as the highs when the mix is still narrower than the reference.
+
 ## 1.0.6 build 112 - 2026-12-23
 - After Claude's review, its fixes go straight to MASTER exactly as made. REFINE no longer changes the mix around them.
 - Change something yourself after a review and REFINE keeps your change and fits everything else again, Claude's earlier fixes too.

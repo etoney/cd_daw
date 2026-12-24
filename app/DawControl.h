@@ -1487,7 +1487,7 @@ private:
         auto* bands = new juce::DynamicObject();
         for (int k = 0; k < Measure::numBands; ++k) bands->setProperty (Measure::bandNames[k], round3 (m.share[k]));
         return obj ({ { "lufs", round3 (m.lufs) }, { "true_peak_db", round3 (m.truePeakDb) }, { "peak_to_loudness_db", round3 (m.plr) },
-                      { "loudness_range_lu", round3 (m.lra) }, { "side_to_mid_db", round3 (m.sideToMidDb) }, { "band_share_db", juce::var (bands) } });
+                      { "loudness_range_lu", round3 (m.lra) }, { "side_to_mid_db", round3 (m.sideToMidDb) }, { "side_to_mid_200_2000_hz_db", round3 (m.bodyWidthDb) }, { "side_to_mid_above_2_khz_db", round3 (m.topWidthDb) }, { "band_share_db", juce::var (bands) } });
     }
     juce::String stageNow()
     {
@@ -1586,7 +1586,7 @@ private:
                "track = its number (1 = top), name or id. effect = its number in the chain (1 = first), its type if there's only one, or its id. "
                "Effect types and their settings (name, min, max, unit) are in effect_types; use only those names and stay in range.\n"
                "- adjust-master {width_db (-4 to 4), clippers (0 to 1.5), glue (0 to 0.4)}: how the next MASTER is made. width_db lifts the sides "
-               "(that much above 2 kHz, half of it in the mids; the low end stays mono): use it when the master is still more than 2 dB narrower than the reference "
+               "(that much between 200 Hz and 2 kHz, half of it above; the low end stays mono): use it when the master is still more than 2 dB narrower than the reference "
                "after panning. clippers scales their drive (1 = as now, 0.5 = half, for flattened drums). glue is the mastering glue's discipline.\n"
                "Never change the master bus's effects: MASTER builds them each time. Change the tracks and buses, or adjust-master, so the next MASTER does better.";
     }

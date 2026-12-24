@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(CD_DAW VERSION 1.0.6)
+project(CD_DAW VERSION 1.0.7)
 set(CD_DAW_BUILD "dev" CACHE STRING "The build number (CI's run number), shown in the app")
 
 set(CMAKE_CXX_STANDARD 20)

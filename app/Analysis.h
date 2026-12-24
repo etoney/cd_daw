@@ -32,6 +32,7 @@ struct Measure
     double thirdShare[numThirds] {};   // dB, each third's share of the whole
     double thirdLevel[numThirds] {};   // dB, comparable between measurements
     double sideToMidDb = -100;
+    double bodyWidthDb = -100, topWidthDb = -100;   // the same for the body (200 Hz to 2 kHz: guitars, keys, voices) and the top (above 2 kHz)
     double topLufs = -100;      // its loudest 400 ms
     double activeLufs = -100;   // how loud it is while it plays: the middle of its 400 ms blocks within 20 dB of its loudest
                                 // (a tom or crash that hits now and then measures as its hits, not its silence or bleed)
@@ -187,6 +188,9 @@ inline double bandPower (const std::vector<double>& p, double sr, double lo, dou
     return sum;
 }
 
+inline double widthDb (const std::vector<double>& mid, const std::vector<double>& side, double sr, double lo, double hi)
+{ return 10.0 * std::log10 (bandPower (side, sr, lo, hi) / juce::jmax (1e-20, bandPower (mid, sr, lo, hi)) + 1e-10); }
+
 inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
 {
     Measure m;
@@ -223,6 +227,7 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
         auto ps = psd (side);
         double sm = 0, ss = 0; for (size_t k = 0; k < p.size(); ++k) { sm += p[k]; ss += ps[k]; all[k] += ps[k]; }
         m.sideToMidDb = 10.0 * std::log10 (ss / juce::jmax (1e-20, sm) + 1e-20);
+        m.bodyWidthDb = widthDb (p, ps, sr, 200, 2000); m.topWidthDb = widthDb (p, ps, sr, 2000, 16000);
     }
     const double total = juce::jmax (1e-20, bandPower (all, sr, 20, 20000));
     for (int k = 0; k < Measure::numBands; ++k)
@@ -414,6 +419,7 @@ public:
             if (frames > 0) for (auto& v : ps) v /= frames;
             double sm = 0, ss = 0; for (size_t k = 0; k < p.size(); ++k) { sm += p[k]; ss += ps[k]; all[k] += ps[k]; }
             m.sideToMidDb = 10.0 * std::log10 (ss / juce::jmax (1e-20, sm) + 1e-20);
+            m.bodyWidthDb = widthDb (p, ps, sr, 200, 2000); m.topWidthDb = widthDb (p, ps, sr, 2000, 16000);
         }
         fillTone (m, all, sr);
         m.ok = true;
