@@ -1,10 +1,11 @@
 #pragma once
 // The DAW on Castle Danger Link (kind "daw"), so Overlord can run it.
-//   Overlord -> DAW: daw-command {request, command, args}
+//   Overlord -> DAW: daw-command {request, body, sig}: signed (see LinkLock.h); body holds {request, time, command, args}
 //   DAW -> Overlord: daw-result  {request, command, ok, error?, result}
 //   DAW -> everyone: status (every second) {name, version, extra: {file, tracks, length, playing}}
 #include "CDLink.h"
 #include "DawControl.h"
+#include "LinkLock.h"
 
 namespace cdd
 {
@@ -52,14 +53,16 @@ private:
         if (type == "hello") { sendStatus (from); return; }
         if (type != "daw-command") return;
 
-        const auto command = m.getProperty ("command", "").toString();
+        juce::String command;
         auto reply = cdlink::Endpoint::makeMessage ("daw-result");
         reply->setProperty ("request", m.getProperty ("request", ""));
-        reply->setProperty ("command", command);
         bool ok = false;
         try
         {
-            reply->setProperty ("result", control.runFromOutside (command, m.getProperty ("args", juce::var (new juce::DynamicObject()))));
+            const auto asked = lock.open (m);   // only what's signed with this user's key
+            command = asked.getProperty ("command", "").toString();
+            reply->setProperty ("command", command);
+            reply->setProperty ("result", control.runFromOutside (command, asked.getProperty ("args", juce::var (new juce::DynamicObject()))));
             ok = true;
         }
         catch (const std::exception& e)
@@ -68,10 +71,11 @@ private:
         }
         reply->setProperty ("ok", ok);
         endpoint.send (reply, from);
-        if (onCommand) onCommand (command, ok);
+        if (onCommand && command.isNotEmpty()) onCommand (command, ok);
     }
 
     DawControl control;
+    LinkLock lock;
     Session& session;
     juce::uint32 lastOverlordMs = 0;
     cdlink::Endpoint endpoint;

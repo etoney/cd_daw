@@ -114,6 +114,18 @@ def test_claude_builds_and_mixes_a_session(daw, tmp_path):
     r = daw.daw_command("undo")
     assert r["session"]["tracks"][0]["chain"] == []
 
+    # the lock: a command that isn't signed is answered with why, and not run
+    daw.send({"type": "daw-command", "request": "plain", "command": "new", "args": {}}, to=daw.daw_peer().id)
+    end = time.time() + 5
+    while "plain" not in daw.daw_replies and time.time() < end:
+        time.sleep(0.05)
+    assert not daw.daw_replies["plain"]["ok"] and "signed" in daw.daw_replies["plain"]["error"]
+    assert len(daw.daw_command("session")["tracks"]) == 2
+    # the short answers: an edit gives back only what it changed
+    r = daw.daw_command("set-track", track="Snare", volume_db=-4, brief=True)
+    assert [t["name"] for t in r["session"]["tracks"]] == ["Snare"]
+    daw.daw_command("undo")
+
     # step 2: a reference, Claude fills the chains toward it, the user keeps one change and rejects another
     from crucible_overlord import chainmatch
     ref = tmp_path / "Reference.wav"

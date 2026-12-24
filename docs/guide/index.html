@@ -132,7 +132,7 @@
 
 <main>
 <section class="cover" aria-label="Cover">
-  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.8</span></div>
+  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.9</span></div>
   <div class="cover-mid">
     <img class="cover-c" src="img/c.png" alt="The Crucible C">
     <h1 class="cover-title">CRUCIBLE</h1>
@@ -388,7 +388,7 @@
   <p>With your own Anthropic API key, Crucible asks Claude directly: the reviews after MIX and MASTER, the reviews you ask for and SUGGEST answer right inside Crucible, no pasting. While Claude works, the CLAUDE light says <i>CLAUDE IS WORKING</i>.</p>
   <p><b>Reviews make their own changes.</b> In API Mode, Claude doesn't just list what to change: it makes the changes itself, small and safe ones on the tracks, their effects and the buses, never the master bus. Each shows in CHANGES with its reason, and Undo takes them back. Your section directions, notes and your own changes are left as they are.</p>
   <ul>
-    <li><b>After MASTER</b>, the review rounds run by themselves: Claude reviews the master and makes its changes (it can also make the next master wider, or ease its clippers and glue), Crucible masters again with exactly those changes, and Claude reviews the new master. This repeats until Claude finds nothing worth changing or a master comes no closer to the reference, at most 3 reviews (the third only reports). If a new master comes out clearly further away, Crucible goes back to the best one. The master's folder opens when the rounds are done. STOP ends the rounds.</li>
+    <li><b>After MASTER</b>, the review rounds run by themselves: Claude reviews the master and makes its changes (it can also make the next master wider, or ease its clippers and glue), Crucible masters again with exactly those changes, and Claude reviews the new master. This repeats until Claude finds nothing worth changing or a master comes no closer to the reference (in tone, width and punch: how far the hits stand over the sound around them), at most 3 reviews (the third only reports). If a new master comes out clearly further away, Crucible goes back to the best one. The master's folder opens when the rounds are done. STOP ends the rounds.</li>
     <li><b>After MIX</b>, Claude reviews the mix by itself and makes its fixes before your turn; nothing else is touched. Change something yourself and REFINE keeps your change and fits everything else again, Claude's fixes too. In Lazy Mode, MASTER follows straight after the fixes. If Claude can't be reached, the work goes on without it.</li>
     <li><b>A review before MIX</b> fixes the setup (track types, mutes, levels); then press MIX.</li>
   </ul>
@@ -420,7 +420,7 @@
   <h2>Exporting</h2>
   <p>On the mastering page's EXPORT panel (File › Export, or <kbd>Cmd</kbd> <kbd>E</kbd>):</p>
   <ul>
-    <li><b>MIXED STEMS</b>: each track with its chain and level, without mastering, carrying your section level moves.</li>
+    <li><b>MIXED STEMS</b>: each track with its chain and level, without mastering, carrying your section level moves. Effects that follow another track (the bass ducking under the kick, an instrument dipping for the lead vocal) work as they do in the mix, so the stems add up to it.</li>
     <li><b>MIX</b>: the whole mix without mastering, true peak at −6 dBFS, ready for another mastering engineer.</li>
     <li><b>MASTERS</b>: one master per ticked target, the target in its file name, at its loudness, peak, bit depth and sample rate.</li>
   </ul>
@@ -463,6 +463,7 @@
     <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
     <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
     <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>
+    <tr><td>Claude says a command wasn't signed</td><td>Crucible was updated while Claude was open. Quit Claude completely and open it again. Only Claude, run from your own user account, can send Crucible commands.</td></tr>
     <tr><td>No sound</td><td>File › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>
   </table></div>
   <p>Found a bug? Help › <b>Report a Bug</b> opens the bug tracker on castledangermusic.com.</p>

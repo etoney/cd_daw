@@ -400,24 +400,78 @@ int main (int argc, char** argv)
                 if (m.getProperty ("type", "").toString() == "daw-result") reply = m;
             }, cdlink::Node::createIsolatedForTesting());
             pump (1500);   // connect to the hub
-            auto msg = cdlink::Endpoint::makeMessage ("daw-command");
-            msg->setProperty ("request", "r1");
-            msg->setProperty ("command", "set-track");
-            msg->setProperty ("args", cdd::obj ({ { "track", "Guitar" }, { "solo", true } }));
+            const auto key = cdd::LinkLock::keyFile().loadFileAsString().trim();   // Overlord reads it from the same place
+            auto signedMsg = [] (const juce::String& k, const juce::String& request, const juce::String& command, const juce::var& args, juce::int64 time)
+            {
+                auto out = cdlink::Endpoint::makeMessage ("daw-command");
+                const auto body = juce::JSON::toString (cdd::obj ({ { "request", request }, { "time", time }, { "command", command }, { "args", args } }), true);
+                out->setProperty ("request", request); out->setProperty ("body", body); out->setProperty ("sig", cdd::LinkLock::sign (k, body));
+                return out;
+            };
+            auto msg = signedMsg (key, "r1", "set-track", cdd::obj ({ { "track", "Guitar" }, { "solo", true } }), juce::Time::currentTimeMillis());
             fake.send (msg);
             for (int i = 0; i < 100 && ! reply.isObject(); ++i) pump (30);
             check (reply.isObject() && (bool) reply["ok"] && reply["request"] == "r1" && s.tracks()[0]->isSolo (false),
                    "AI over Castle Danger Link: a daw-command is run and answered");
             check (link.overlordNearby(), "the DAW knows Claude is connected");
             reply = juce::var();
-            msg = cdlink::Endpoint::makeMessage ("daw-command");
-            msg->setProperty ("request", "r2");
-            msg->setProperty ("command", "move-clip");
-            msg->setProperty ("args", cdd::obj ({ { "clip", "nope" }, { "start", 1 } }));
+            msg = signedMsg (key, "r2", "move-clip", cdd::obj ({ { "clip", "nope" }, { "start", 1 } }), juce::Time::currentTimeMillis());
             fake.send (msg);
             for (int i = 0; i < 100 && ! reply.isObject(); ++i) pump (30);
             check (reply.isObject() && ! (bool) reply["ok"] && reply["error"].toString().contains ("no clip"),
                    "AI over the link: a failed command comes back with the reason");
+            // the lock: what isn't signed with this user's key, or is old, or was sent before, isn't run
+            auto asks = [&] (juce::DynamicObject::Ptr o)
+            {
+                reply = juce::var(); fake.send (o);
+                for (int i = 0; i < 100 && ! reply.isObject(); ++i) pump (30);
+                return reply.isObject() && ! (bool) reply["ok"] ? reply["error"].toString() : juce::String();
+            };
+            const auto now = juce::Time::currentTimeMillis();
+            const auto mute = cdd::obj ({ { "track", "Guitar" }, { "mute", true } });
+            auto plain = cdlink::Endpoint::makeMessage ("daw-command");
+            plain->setProperty ("request", "r3"); plain->setProperty ("command", "set-track"); plain->setProperty ("args", mute);
+            const auto unsignedSays = asks (plain), wrongSays = asks (signedMsg (juce::String::repeatedString ("0", 64), "r4", "set-track", mute, now)),
+                       oldSays = asks (signedMsg (key, "r5", "set-track", mute, now - 10 * 60 * 1000)), againSays = asks (signedMsg (key, "r1", "set-track", mute, now));
+            auto swapped = signedMsg (key, "r6", "session", cdd::obj ({}), now);
+            swapped->setProperty ("body", swapped->getProperty ("body").toString().replace ("session", "save"));
+            const auto changedSays = asks (swapped);
+            check (unsignedSays.contains ("signed") && wrongSays.contains ("signature") && oldSays.contains ("too old") && againSays.contains ("already run")
+                   && changedSays.contains ("signature") && ! s.tracks()[0]->isMuted (false),
+                   "the link's lock: an unsigned, wrongly signed, old, repeated or altered command isn't run, and says why");
+            check (cdd::LinkLock::sign ("key", "The quick brown fox jumps over the lazy dog") == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+                   "the link's lock: the signature is HMAC-SHA256 as everyone makes it (a published example)");
+           #if ! JUCE_WINDOWS
+            struct stat st {};
+            check (::stat (cdd::LinkLock::keyFile().getFullPathName().toRawUTF8(), &st) == 0 && (st.st_mode & 077) == 0 && key.length() == 64, "the link's key can be read by this user only");
+           #endif
+        }
+        {   // the short answers Overlord asks for
+            auto size = [] (const juce::var& v) { return juce::JSON::toString (v, true).length(); };
+            const auto shortly = cdd::obj ({ { "brief", true } });
+            ai.run ("add-effect", cdd::obj ({ { "track", "Guitar" }, { "type", "eq" }, { "settings", cdd::obj ({ { "mid2_db", 3.0 }, { "mid2_hz", 2500 } }) } }));
+            const auto full = ai.run ("session", {}), brief = ai.runFromOutside ("session", shortly);
+            juce::var fullEq, briefEq, briefTrack;
+            for (auto& t : *full["tracks"].getArray()) if (t["name"] == "Guitar") for (auto& e : *t["chain"].getArray()) if (e["type"] == "eq") fullEq = e;
+            for (auto& t : *brief["tracks"].getArray()) if (t["name"] == "Guitar") { briefTrack = t; for (auto& e : *t["chain"].getArray()) if (e["type"] == "eq") briefEq = e; }
+            check (std::abs ((double) briefEq["settings"]["mid2_db"] - 3.0) < 0.01 && (int) briefEq["settings"]["mid2_hz"] == 2500 && briefEq["settings"]["mid1_hz"].isVoid()
+                   && briefEq["on"].isVoid() && fullEq["settings"]["mid1_hz"].isDouble() && (bool) fullEq["on"] && size (brief) < size (full) && brief["note"].isString() && full["note"].isVoid(),
+                   "short session: what does something is there, what goes without saying isn't, and it says so (" + juce::String (size (full)) + " to " + juce::String (size (brief)) + " characters)");
+            const auto ed = ai.runFromOutside ("set-track", cdd::obj ({ { "track", "Guitar" }, { "volume_db", -7.25 }, { "brief", true } }));
+            check (ed["session"]["tracks"].size() == 1 && ed["session"]["tracks"][0]["name"] == "Guitar" && std::abs ((double) ed["session"]["tracks"][0]["volume_db"] + 7.25) < 0.01
+                   && ! s.changes.getLast().what.contains ("brief"),
+                   "short answers: an edit gives back only the track it changed (" + s.changes.getLast().what + ")");
+            const int from = s.changes.getLast().id;
+            for (double g : { 1.0, 2.0, 2.5 }) ai.run ("set-effect", cdd::obj ({ { "track", "Guitar" }, { "effect", "eq" }, { "settings", cdd::obj ({ { "mid2_db", g } }) }, { "reason", "bite" } }));
+            ai.run ("set-master", cdd::obj ({ { "volume_db", 0.0 }, { "reason", "Moved back to the master fader" } }));
+            const auto list = ai.runFromOutside ("changes", cdd::obj ({ { "brief", true }, { "since", from } }));
+            check (list["changes"].size() == 1 && (int) list["changes"][0]["times"] == 3 && list["changes"][0]["what"].toString().contains ("mid2_db 2.5") && (int) list["latest_id"] == s.changes.getLast().id
+                   && (int) list["housekeeping_left_out"] == 1 && list["earlier_changes"].toString().isNotEmpty(),
+                   "short change list: an effect set three times is one line, as it ended, and the housekeeping stays out");
+            const auto two = ai.runFromOutside ("changes", cdd::obj ({ { "brief", true }, { "since", 0 }, { "limit", 1 } }));
+            check (two["changes"].size() == 1 && two["more"].toString().contains ("before="), "short change list: says when there's more");
+            const auto types = ai.runFromOutside ("effect-types", shortly);
+            check (types["types"][0]["settings"].isObject() && size (types) < size (ai.run ("effect-types", {})) / 2, "short effect types: one line a setting");
         }
         if (fails == fails0) std::printf ("(AI control: all good)\n");
     }
@@ -682,6 +736,19 @@ int main (int argc, char** argv)
         const float between = left (ducked, 1.5, 1.9) - left (noDuck, 1.5, 1.9);
         check (onHit < -5.0f, "the bass ducks under each kick (" + juce::String (onHit, 1) + " dB)");
         check (std::abs (between) < 0.5f, "and comes straight back between hits (" + juce::String (between, 1) + " dB)");
+        {   // a track rendered alone (a stem, or MIX listening to it) ducks as it does in the mix, with the kick unheard: the stems add up to the mix
+            te::AudioTrack *bassT = nullptr, *kickT = nullptr;
+            for (auto* t : s.tracks()) { if (t->getName() == "Bass") bassT = t; if (t->getName() == "Kick") kickT = t; }
+            const bool savedBefore = s.edit().hasChangedSinceSaved();
+            auto bf = kd.getChildFile ("bass alone.wav"), kf = kd.getChildFile ("kick alone.wav"), mf = kd.getChildFile ("both.wav");
+            s.renderTrack (*bassT, bf, 32, {}, false); s.renderTrack (*kickT, kf, 32, {}, false); s.renderMix (mf, 32);
+            auto b = readWav (bf), k = readWav (kf), m = readWav (mf);
+            float off = 0; const float gain = juce::Decibels::decibelsToGain ((float) s.masterVolumeDb());
+            const int n = juce::jmin (b.buf.getNumSamples(), k.buf.getNumSamples(), m.buf.getNumSamples());
+            for (int i = 0; i < n; ++i) off = juce::jmax (off, std::abs (m.buf.getSample (0, i) - gain * (b.buf.getSample (0, i) + k.buf.getSample (0, i))));
+            check (n > 44100 && off < 0.002f && ! kickT->isMuted (false) && s.edit().hasChangedSinceSaved() == savedBefore,
+                   "stems with a ducker add up to the mix, the kick silent in the bass's (furthest off " + juce::String (off, 5) + ")");
+        }
         bool threw = false;
         try { ai.run ("set-effect", cdd::obj ({ { "track", "Bass" }, { "effect", "ducker" }, { "key", "Nobody" } })); } catch (const cdd::CommandError&) { threw = true; }
         check (threw, "a key that isn't a track is refused");
@@ -3312,6 +3379,20 @@ int main (int argc, char** argv)
             s.renderTrack (*tr, f, 32, {}, false); const auto off = cdd::analysis::measureFile (f);
             check (off.truePeakDb - on.truePeakDb > 1.0, "tidy chains: that clipper takes the peaks down (" + juce::String (off.truePeakDb - on.truePeakDb, 1) + " dB)");
         }
+        {   // short of low end: the bass's ducking under the kick eases too, and a new MIX sets it back first
+            auto duckDepth = [&]
+            {
+                const auto ss = ai.run ("session", {});
+                for (auto& t : *ss["tracks"].getArray()) for (auto& e : *t["chain"].getArray()) if (e["type"] == "ducker") return (double) e["settings"]["depth_db"];
+                return -1.0;
+            };
+            const double plain = duckDepth();
+            s.addReference (write ("Heavy.wav", [&] (double t) { return 0.35 * kick (t) + 0.9 * bass (t) + 0.15 * (gtr (t, 110) + gtr (t, 147) + vox (t)); }));
+            am.runNow ("mix");
+            const double eased = duckDepth();
+            bool said = false; for (auto& c : s.changes) said = said || c.reason.contains ("kick ducking eased");
+            check (plain > 4.95 && eased >= 3.0 && eased < 4.95 && said, "tidy chains: short of low end, the bass's kick ducking is eased (" + juce::String (plain, 1) + " to " + juce::String (eased, 1) + " dB)");
+        }
     }
     if (part ("mixreview"))
     {   // API Mode: Claude reviews the mix as soon as MIX finishes and makes its fixes before the user's turn; in Lazy Mode
@@ -3420,6 +3501,28 @@ int main (int argc, char** argv)
                     const auto far = cdd::obj ({ { "band_share_db", cdd::obj ({ { "sub", 2.0 }, { "bass", -1.0 } }) }, { "side_to_mid_db", -4.0 } });
                     check (std::abs (cdd::AutoMix::masterGap (near) - 0.7) < 0.01 && std::abs (cdd::AutoMix::masterGap (far) - 1.9) < 0.01 && cdd::AutoMix::masterGap ({}) < 0,
                            "review rounds: how far a master is from the reference: its tone, and a tenth of the width");
+                    // punch counts too: the same tone and width, flatter than the reference, is further from it
+                    auto with = [&] (double punch) { auto v = near.clone(); v.getDynamicObject()->setProperty ("punch_db", punch); return cdd::AutoMix::masterGap (v); };
+                    check (std::abs (with (-2.0) - 1.15) < 0.01 && std::abs (with (2.5) - 0.9) < 0.01 && std::abs (with (-0.4) - 0.7) < 0.01,
+                           "review rounds: a master flatter than the reference is further from it (0.3 a dB past the first half), a spikier one a little");
+                    {   // the measure itself: drum hits over a held note; squashed, it reads lower; turned down, the same
+                        const double sr = 44100.0;
+                        juce::AudioBuffer<float> hit (2, (int) (8 * sr)), flat (2, (int) (8 * sr)), quiet (2, (int) (8 * sr));
+                        for (int i = 0; i < hit.getNumSamples(); ++i)
+                        {
+                            const double t = i / sr, x = std::fmod (t, 0.5);
+                            const double v = 0.1 * std::sin (2 * juce::MathConstants<double>::pi * 220 * t) + 0.8 * std::exp (-x / 0.01) * std::sin (2 * juce::MathConstants<double>::pi * 180 * x);
+                            for (int c = 0; c < 2; ++c) { hit.setSample (c, i, (float) v); flat.setSample (c, i, (float) juce::jlimit (-0.15, 0.15, v)); quiet.setSample (c, i, (float) (0.25 * v)); }
+                        }
+                        const auto a = cdd::analysis::measure (hit, sr), b = cdd::analysis::measure (flat, sr), q = cdd::analysis::measure (quiet, sr);
+                        auto f = dir.getChildFile ("punch.wav"); f.deleteFile();
+                        { juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                          if (auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24))) w->writeFromAudioSampleBuffer (hit, 0, hit.getNumSamples()); }
+                        const auto fromFile = cdd::analysis::measureFile (f);
+                        check (a.punchDb > 8.0 && b.punchDb < a.punchDb - 3.0 && std::abs (q.punchDb - a.punchDb) < 0.05 && std::abs (fromFile.punchDb - a.punchDb) < 0.1,
+                               "punch: hits over the sound around them (" + juce::String (a.punchDb, 1) + " dB), lower squashed (" + juce::String (b.punchDb, 1)
+                               + "), the same turned down (" + juce::String (q.punchDb, 1) + ") and read from a file (" + juce::String (fromFile.punchDb, 1) + ")");
+                    }
                 }
                 ai.run ("adjust-master", cdd::obj ({ { "width_db", 1.5 }, { "clippers", 0.5 }, { "glue", 0.2 } }));
                 am.runNow ("master");
@@ -3498,6 +3601,14 @@ int main (int argc, char** argv)
             }
             const auto m = ai.measureMixNowForTests();
             const auto rm = cdd::analysis::measureFile (folder.getChildFile ("Reference.wav"));
+            {   // what Claude reads, in characters: in full and shortly
+                auto len = [] (const juce::var& v) { return juce::JSON::toString (v, true).length(); };
+                const auto shortly = cdd::obj ({ { "brief", true } });
+                std::printf ("    READS: session %d -> %d, change list %d -> %d, effect types %d -> %d, API review %d\n", len (ai.run ("session", {})), len (ai.runFromOutside ("session", shortly)),
+                             len (ai.run ("changes", {})), len (ai.runFromOutside ("changes", shortly)), len (ai.run ("effect-types", {})), len (ai.runFromOutside ("effect-types", shortly)),
+                             len (ai.run ("review", cdd::obj ({ { "stage", "after_mix" }, { "with_edit_guide", true } }))));
+                std::printf ("    PUNCH: mix %.2f, reference %.2f\n", m.punchDb, rm.punchDb);
+            }
             std::printf ("    left against the reference:");
             for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], m.share[k] - rm.share[k]);
             std::printf ("\n");
@@ -3515,6 +3626,7 @@ int main (int argc, char** argv)
                 const auto mm = cdd::analysis::measureFile (juce::File (st["master_file"].toString()));
                 std::printf ("    MASTER FILE %s\n    | %s\n", st["master_file"].toString().toRawUTF8(), am.report().joinIntoString ("\n    | ").toRawUTF8());
                 std::printf ("    MASTER width: body %.1f (reference %.1f), top %.1f (%.1f), all %.1f (%.1f)\n", mm.bodyWidthDb, rm.bodyWidthDb, mm.topWidthDb, rm.topWidthDb, mm.sideToMidDb, rm.sideToMidDb);
+                std::printf ("    MASTER punch %.2f (reference %.2f)\n", mm.punchDb, rm.punchDb);
                 std::printf ("    MASTERED, left against the reference:");
                 for (int k = 0; k < cdd::Measure::numBands; ++k) std::printf (" %s %+.1f", cdd::Measure::bandNames[k], mm.share[k] - rm.share[k]);
                 std::printf ("\n");

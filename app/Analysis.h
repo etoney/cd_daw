@@ -36,7 +36,37 @@ struct Measure
     double topLufs = -100;      // its loudest 400 ms
     double activeLufs = -100;   // how loud it is while it plays: the middle of its 400 ms blocks within 20 dB of its loudest
                                 // (a tom or crash that hits now and then measures as its hits, not its silence or bleed)
+    double punchDb = 0;         // how far the hits stand over the sound around them: in each half second, its loudest
+                                // 5 ms against the half second's average; the middle of those (dB). A denser, flatter
+                                // sound reads lower. Doesn't change with level.
     double seconds = 0;
+};
+/** Punch (Measure::punchDb) for sound that arrives a sample at a time (the left and right averaged). */
+class PunchMeter
+{
+public:
+    explicit PunchMeter (double sr) : half (juce::jmax (1, (int) std::round (0.0025 * sr))), perWindow (juce::jmax (2, (int) std::round (0.5 * sr / half))) {}
+    void push (double x)
+    {
+        sum += x * x;
+        if (++n < half) return;
+        if (halves > 0) top = juce::jmax (top, last + sum);   // a 5 ms stretch: this half with the one before
+        last = sum; whole += sum; sum = 0; n = 0;
+        if (++halves < perWindow) return;
+        const double mean = whole / ((double) perWindow * half);
+        if (mean > 1.0e-5) hits.push_back (10.0 * std::log10 (top / (2.0 * half) / mean));   // (quieter than -50 dBFS: nothing playing)
+        halves = 0; whole = 0; top = 0;
+    }
+    double finishDb()
+    {
+        if (hits.size() < 4) return 0.0;
+        std::nth_element (hits.begin(), hits.begin() + (long) (hits.size() / 2), hits.end());
+        return hits[hits.size() / 2];
+    }
+private:
+    int half, perWindow, n = 0, halves = 0;
+    double sum = 0, last = 0, whole = 0, top = 0;
+    std::vector<double> hits;
 };
 
 namespace analysis
@@ -211,6 +241,11 @@ inline Measure measure (const juce::AudioBuffer<float>& b, double sr)
     }
     m.truePeakDb = truePeakDb (b);
     m.plr = m.lufs > -99 ? m.truePeakDb - m.lufs : 0;
+    {
+        PunchMeter pm (sr);
+        for (int i = 0; i < n; ++i) pm.push (chans > 1 ? 0.5 * ((double) b.getSample (0, i) + b.getSample (1, i)) : (double) b.getSample (0, i));
+        m.punchDb = pm.finishDb();
+    }
     std::vector<float> mono ((size_t) n), side ((size_t) n, 0.0f);
     for (int i = 0; i < n; ++i)
     {
@@ -299,7 +334,7 @@ class Stream
 {
 public:
     Stream (double sampleRate, int numChans)
-        : sr (sampleRate), chans (juce::jlimit (1, 2, numChans)), tp (chans), fft (order), win ((size_t) N, juce::dsp::WindowingFunction<float>::hann, false)
+        : sr (sampleRate), chans (juce::jlimit (1, 2, numChans)), tp (chans), punch (sampleRate), fft (order), win ((size_t) N, juce::dsp::WindowingFunction<float>::hann, false)
     {
         hop = juce::jmax (1, (int) (0.1 * sr));
         {   // the K-weighting filters of BS.1770 for this sample rate (as kWeightedPower)
@@ -342,6 +377,7 @@ public:
             if (++inHop == hop) { hops.push_back (hopSum); hopSum = 0; inHop = 0; }
             // the tone: 8192-point frames, half overlapping, of the centre and the sides
             mono[(size_t) fill] = 0.5f * (L[i] + R[i]); side[(size_t) fill] = 0.5f * (L[i] - R[i]);
+            punch.push (mono[(size_t) fill]);
             if (++fill == N)
             {
                 frame (mono, pMid); if (chans > 1) frame (side, pSide);
@@ -410,6 +446,7 @@ public:
         }
         m.truePeakDb = tp.finishDb();
         m.plr = m.lufs > -99 ? m.truePeakDb - m.lufs : 0;
+        m.punchDb = punch.finishDb();
         auto p = pMid;
         if (frames > 0) for (auto& v : p) v /= frames;
         auto all = p;
@@ -454,6 +491,7 @@ private:
     static constexpr int order = 13, N = 1 << order;
     double sr; int chans;
     TruePeakStream tp;
+    PunchMeter punch;
     juce::dsp::FFT fft;
     juce::dsp::WindowingFunction<float> win;
     double sb[3] {}, sa[3] { 1, 0, 0 }, ha[3] { 1, 0, 0 };

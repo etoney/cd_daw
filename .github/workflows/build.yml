@@ -18,7 +18,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, windows-latest]   # the Intel Mac builds universal (arm64 + x86_64)
+        # Apple Silicon Macs, building universal (arm64 + x86_64). GitHub has few Intel ones (macos-15-intel): jobs waiting
+        # for one were dropped after 15 minutes, twice on 2026-12-24, and they go away in fall 2027. The Intel half of the
+        # app is checked here too, through Rosetta (below).
+        os: [macos-15, windows-latest]
         shard: [1, 2, 3]                       # the checks, in thirds side by side; the first job also builds and packages the app
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -42,6 +45,15 @@ jobs:
           t=$(find build -type f \( -name DawTests -o -name DawTests.exe \) -perm -u+x | head -1)
           [ -n "$t" ] || t=$(find build -type f -name DawTests.exe | head -1)
           "$t" "$PWD/shots"
+      - name: The Intel half, through Rosetta (macOS)
+        if: runner.os == 'macOS' && matrix.shard == 3
+        shell: bash
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          t=$(find build -type f -name DawTests -perm -u+x | head -1)
+          lipo -archs "$t"
+          # what leans hardest on the processor: every stage from MIX to MASTER, the effects' sound, reading and writing audio
+          for p in stages compressor limiter stream; do CDD_ONLY=$p arch -x86_64 "$t" "$PWD/shots-intel"; done
       - name: Crucible's Overlord (its tests, and Claude running the DAW end to end)
         if: runner.os == 'macOS' && matrix.shard == 1
         shell: bash

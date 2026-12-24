@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(CD_DAW VERSION 1.0.8)
+project(CD_DAW VERSION 1.0.9)
 set(CD_DAW_BUILD "dev" CACHE STRING "The build number (CI's run number), shown in the app")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -60,7 +60,7 @@ set(DAW_DEFS
     "CD_DAW_BUILD=\"${CD_DAW_BUILD}\"")
 set(DAW_LIBS
     tracktion::tracktion_core tracktion::tracktion_engine tracktion::tracktion_graph
-    juce::juce_audio_devices juce::juce_audio_processors juce::juce_audio_utils
+    juce::juce_audio_devices juce::juce_audio_processors juce::juce_audio_utils juce::juce_cryptography
     juce::juce_recommended_config_flags)
 if(WIN32)   # Windows' own decoders read MP3 and AAC (.m4a), like the Mac's do: references and suggestion previews
     list(APPEND DAW_DEFS JUCE_USE_WINDOWS_MEDIA_FORMAT=1)

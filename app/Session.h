@@ -206,7 +206,7 @@ public:
         stopAndRelease();
         sessionFile = juce::File();
         current = {};
-        changes.clear();
+        changes.clear(); stageBefore = 0; stageName = {};
         editPtr = te::Edit::createSingleTrackEdit (engine);   // a fresh Edit with no file yet
         for (auto* t : te::getAudioTracks (*editPtr))          // start empty: tracks come with the stems
             editPtr->deleteTrack (t);
@@ -225,7 +225,7 @@ public:
         trace ("open: swapped");
         sessionFile = f;
         current = {};
-        changes.clear();
+        changes.clear(); stageBefore = 0; stageName = {};
         removeProxyTracks();   // left by a MASTER that didn't finish
         for (auto* fx : masterChain()) if (fx->isAside()) fx->setAside (false);   // and what it had put aside is back on
         relocate();
@@ -301,7 +301,7 @@ public:
         editPtr = std::move (loaded);
         sessionFile = juce::File();
         current = {};
-        changes.clear();
+        changes.clear(); stageBefore = 0; stageName = {};
         removeProxyTracks();
         for (auto* fx : masterChain()) if (fx->isAside()) fx->setAside (false);
         afterLoad();
@@ -1114,6 +1114,36 @@ public:
         if (! fx.keyed() || ! fx.getSidechainSourceID().isValid()) return nullptr;
         return dynamic_cast<te::AudioTrack*> (te::findTrackForID (fx.edit, fx.getSidechainSourceID()));
     }
+    /** The tracks the effects on a track (and on its folders) listen to, and what those listen to; muted while this
+        lives, quietly: not an undo step, and as they were afterwards. */
+    struct KeysUnheard
+    {
+        juce::Array<te::AudioTrack*> tracks;
+        std::vector<std::pair<juce::ValueTree, juce::var>> were;
+        explicit KeysUnheard (te::AudioTrack& t)
+        {
+            auto add = [&] (te::Track& x)
+            {
+                for (auto* fx : chainIn (x.pluginList))
+                    if (fx->isEnabled())
+                        if (auto* k = keyOf (*fx); k != nullptr && k != &t) tracks.addIfNotAlreadyThere (k);
+            };
+            add (t);
+            for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack()) add (*f);
+            for (int i = 0; i < tracks.size(); ++i) add (*tracks[i]);   // (grows as it goes)
+            for (auto* k : tracks)
+                if (! k->isMuted (false))
+                {
+                    were.push_back ({ k->state, k->state.getProperty (te::IDs::mute) });
+                    k->state.setProperty (te::IDs::mute, true, nullptr);
+                }
+        }
+        ~KeysUnheard()
+        {
+            for (auto& [s, v] : were) { auto st = s; if (v.isVoid()) st.removeProperty (te::IDs::mute, nullptr); else st.setProperty (te::IDs::mute, v, nullptr); }
+        }
+        KeysUnheard (const KeysUnheard&) = delete;
+    };
     static void moveEffect (CDEffect& fx, int position)
     {
         auto c = chainOf (fx);
@@ -1456,6 +1486,8 @@ public:
     //==============================================================================
     // The changes (Crucible's and Claude's), each with its reason (kept for this sitting; not saved in the file)
     juce::Array<Change> changes;
+    int stageBefore = 0;        // the last change before the latest MIX, REFINE or MASTER started, and which it was
+    juce::String stageName;
     std::function<void()> onChangesChanged;
     /** While above 0, changes are marked as Claude's (see ClaudeAtWork). */
     int claudeAtWork = 0;
@@ -1575,7 +1607,8 @@ public:
 
     //==============================================================================
     /** One track alone, through its chain, level and pan (for measuring what each track adds). */
-    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32, juce::Range<double> range = {}, bool withMaster = true)
+    bool renderTrack (te::AudioTrack& t, const juce::File& out, int bitDepth = 32, juce::Range<double> range = {}, bool withMaster = true,
+                      bool withKeys = true)
     {
         transport().stop (false, false);
         auto len = length();
@@ -1584,6 +1617,17 @@ public:
         te::Renderer::Parameters p (*editPtr);
         juce::BigInteger which; which.setBit (t.getIndexInEditTrackList());
         for (auto* f = t.getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack()) which.setBit (f->getIndexInEditTrackList());   // its folder's submix
+        // What its effects listen to comes along unheard (muted, a track still feeds the effects keyed to it). Without it
+        // the bass didn't duck under the kick nor the guitars dip for the voice when a track was rendered alone, so
+        // exported stems didn't add up to the mix (until 1.0.9). Not for MIX's own listening (withKeys false): tried
+        // 2026-12-24, it made each listen longer and the mixes no closer ("Im Alright" 0.1 dB further off, "Boss Fight"
+        // the same, the test band 2.5 -> 4.6 dB): the passes already measure the whole mix with the keys at work.
+        std::unique_ptr<KeysUnheard> keys;
+        if (withKeys)
+        {
+            keys = std::make_unique<KeysUnheard> (t);
+            for (auto* k : keys->tracks) which.setBit (k->getIndexInEditTrackList());
+        }
         p.tracksToDo = which;
         p.destFile = out;
         p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
