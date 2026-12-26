@@ -6,6 +6,9 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- "Update available" also shows on the Projects screen, the first thing Crucible opens to. Before, you only saw it once a project was open.
+
 ## 1.0.9 build 119 - 2026-12-24
 - Review rounds judge a master's punch as well as its tone and width, so one that matches the reference but came out flatter counts as further from it. Claude's review sees the punch of the master and of the reference.
 - When the mix is short of low end, MIX eases the bass's kick ducking as well before it boosts.

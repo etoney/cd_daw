@@ -1667,6 +1667,20 @@ int main (int argc, char** argv)
             pump (200);
             check (root.showingProjects(), "Crucible opens to the Projects screen");
             snapshot (root, shots.getChildFile ("crucible_projects.png"));
+            {   // a newer build on the site: the update link is here too (it was only in the session's footer)
+                auto& ps = root.getProjects();
+                auto& lamp = ps.getUpdateLamp();
+                const auto listBefore = ps.listBounds();
+                check (! lamp.isVisible(), "the Projects screen: no update link when there's no newer build");
+                lamp.showForTesting ("0.1.0.20");
+                pump (100);
+                check (lamp.isVisible() && lamp.getBottom() <= root.getHeight() && lamp.getY() > root.getHeight() - 50 && lamp.getRight() > root.getWidth() / 2,
+                       "a newer build: \"Update available\" shows on the Projects screen too, bottom right");
+                check (! lamp.getBounds().intersects (ps.listBounds()) && ps.listBounds().getBottom() < listBefore.getBottom(),
+                       "and the list makes room for it");
+                check (lamp.downloadUrl() == "https://castledangermusic.com/project/crucible/#download", "and it links to the download");
+                snapshot (root, shots.getChildFile ("crucible_projects_update.png"));
+            }
             cdd::ProjectList::listFile().deleteFile();
         }
     }
