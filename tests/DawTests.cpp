@@ -1583,7 +1583,7 @@ int main (int argc, char** argv)
                 v.getSide().getChain().refresh(); pump (100);
             }
         }
-        {   // the reverb's card, open: fifteen spaces on two lines (eight to a line), and its DUCK knob
+        {   // the reverb's card, open: its fifteen spaces in a list (a row of buttons couldn't show their names), and its DUCK knob
             auto* vox = s.tracks()[4];
             if (auto* rvb = cdd::Session::addEffect (*vox, "reverb"))
             {
@@ -1593,24 +1593,19 @@ int main (int argc, char** argv)
                 v.selectTrack (vox); v.getSide().show (false); v.getSide().getChain().refresh(); pump (300);
                 snapshot (v, shots.getChildFile ("reverb card.png"));
                 auto& cp = v.getSide().getChain();
-                bool found = false, inside = true, apart = true;
+                juce::ComboBox* list = nullptr;
+                cdd::EffectCard* card = nullptr;
                 for (int i = 0; i < cp.numCards(); ++i)
-                    if (cp.card (i)->kind() == "reverb")
-                    {
-                        found = true;
-                        juce::Array<juce::Rectangle<int>> seen;
+                    if (cp.card (i)->kind() == "reverb" && cp.card (i)->isOpen())   // (the track has another, folded)
                         for (auto* ch : cp.card (i)->getChildren())
-                            if (auto* b = dynamic_cast<juce::TextButton*> (ch); b != nullptr && b->isVisible() && b->getButtonText().isNotEmpty()
-                                && (b->getButtonText() == "SILVER PLATE" || b->getButtonText() == "OPERA HOUSE" || b->getButtonText() == "CHAMBER" || b->getButtonText() == "THE VOID"
-                                    || b->getButtonText() == "GOLD FOIL" || b->getButtonText() == "IRON PLATE"))
-                            {
-                                inside = inside && cp.card (i)->getLocalBounds().contains (b->getBounds()) && b->getWidth() >= 30;
-                                for (auto& r : seen) apart = apart && ! r.intersects (b->getBounds());
-                                seen.add (b->getBounds());
-                            }
-                        found = found && seen.size() == 6;
-                    }
-                check (found && inside && apart, "the reverb's card shows all its spaces, the studio ones on a second line, none on top of another");
+                            if (auto* box = dynamic_cast<juce::ComboBox*> (ch); box != nullptr && box->isVisible() && box->getNumItems() == 15) { list = box; card = cp.card (i); }
+                check (list != nullptr && list->getSelectedId() == 9 && list->getText().startsWith ("Silver Plate") && card->getLocalBounds().contains (list->getBounds()) && list->getWidth() > 150,
+                       "the reverb's card lists all fifteen spaces by name, and shows the one in use (" + (list != nullptr ? list->getText() : juce::String ("no list")) + ")");
+                if (list != nullptr)
+                {   // picking another from the list sets it
+                    list->setSelectedId (14, juce::sendNotificationSync);
+                    check (juce::roundToInt (rvb->stored (rvb->indexOf ("space"))) == 13, "picking the Chapel from the list sets the Chapel");
+                }
                 cdd::EffectCard::openIds().erase (rvb->itemID.toString());
                 rvb->deleteFromParent();
                 v.getSide().getChain().refresh(); pump (100);

@@ -27,6 +27,7 @@ constexpr int kBands = 9;   // 62.5 Hz to 16 kHz, an octave apart
 struct Def
 {
     const char* name;
+    const char* use;             // what it's for, in a word or two (shown beside its name in a list)
     const char* blurb;
     float decay;                 // default decay (s)
     bool plate;                  // a plate: no walls, dense at once. Otherwise a box room.
@@ -47,31 +48,31 @@ struct Def
 inline const std::vector<Def>& defs()
 {
     static const std::vector<Def> s {
-        { "SILVER PLATE", "A damped studio plate. Smooth and warm: a vocal's sheen without the splash.", 1.6f, true,
+        { "SILVER PLATE", "vocals", "A damped studio plate. Smooth and warm: a vocal's sheen without the splash.", 1.6f, true,
           { 1.25f, 1.25f, 1.15f, 1.05f, 1.00f, 0.88f, 0.68f, 0.48f, 0.32f },
           { -9.0f, -4.0f, -1.5f, 0.0f, 0.0f, -0.3f, -0.8f, -2.0f, -5.0f },
           9.0f, 1.5f, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, 0.0f, 0.0f, 0.0f, 0.0f, 0.30f, 1.00f },
-        { "GOLD FOIL", "A small foil plate. Short, tight and dense: snares, toms and percussion.", 1.0f, true,
+        { "GOLD FOIL", "snare, toms, percussion", "A small foil plate. Short, tight and dense: snares, toms and percussion.", 1.0f, true,
           { 1.10f, 1.10f, 1.05f, 1.00f, 1.00f, 0.92f, 0.78f, 0.60f, 0.42f },
           { -12.0f, -6.0f, -2.0f, 0.0f, 0.0f, 0.0f, -0.5f, -2.0f, -5.0f },
           4.0f, 0.5f, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, 0.0f, 0.0f, 0.0f, 0.0f, 0.20f, 1.00f },
-        { "CONFESSIONAL", "A padded booth. Close and dry: a little air around a voice or a guitar.", 0.35f, false,
+        { "CONFESSIONAL", "a dry booth", "A padded booth. Close and dry: a little air around a voice or a guitar.", 0.35f, false,
           { 1.40f, 1.30f, 1.15f, 1.00f, 0.95f, 0.85f, 0.75f, 0.60f, 0.45f },
           { -4.0f, -2.0f, -1.0f, 0.0f, 0.0f, -0.5f, -1.5f, -3.0f, -6.0f },
           0.0f, 0.0f, { 3.4f, 2.7f, 2.4f }, { 0.42f, 0.36f, 0.55f }, { 0.63f, 0.71f, 0.52f }, { 0.31f, 0.74f, 0.50f }, 0.0f, 2.5f, 0.0f, 25.0f, 0.50f, 0.90f },
-        { "ATTIC", "A timber room under the roof. Warm and lively: guitars, keys and percussion.", 0.7f, false,
+        { "ATTIC", "a timber room", "A timber room under the roof. Warm and lively: guitars, keys and percussion.", 0.7f, false,
           { 1.25f, 1.20f, 1.10f, 1.00f, 0.95f, 0.85f, 0.70f, 0.55f, 0.40f },
           { -3.0f, -1.5f, -0.5f, 0.0f, 0.0f, -0.5f, -1.5f, -3.0f, -6.0f },
           0.0f, 0.0f, { 6.6f, 4.9f, 3.1f }, { 0.36f, 0.31f, 0.40f }, { 0.67f, 0.78f, 0.55f }, { 0.28f, 0.80f, 0.52f }, 0.0f, 3.0f, 0.0f, 45.0f, 0.45f, 1.00f },
-        { "GREAT HALL", "A big live room of wood and stone. The punch behind a drum kit.", 1.3f, false,
+        { "GREAT HALL", "drums", "A big live room of wood and stone. The punch behind a drum kit.", 1.3f, false,
           { 1.20f, 1.15f, 1.10f, 1.00f, 0.95f, 0.85f, 0.70f, 0.50f, 0.35f },
           { -2.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, -2.5f, -5.0f },
           0.0f, 2.0f, { 14.2f, 9.8f, 6.1f }, { 0.34f, 0.28f, 0.22f }, { 0.68f, 0.76f, 0.55f }, { 0.30f, 0.81f, 0.50f }, 2.0f, 4.0f, 0.0f, 80.0f, 0.40f, 1.00f },
-        { "CHAPEL", "A small stone chapel with a wooden roof. A soft hall for lead and backing vocals.", 2.0f, false,
+        { "CHAPEL", "vocals, a soft hall", "A small stone chapel with a wooden roof. A soft hall for lead and backing vocals.", 2.0f, false,
           { 1.20f, 1.15f, 1.10f, 1.00f, 0.95f, 0.85f, 0.68f, 0.48f, 0.32f },
           { -5.0f, -2.5f, -1.0f, 0.0f, 0.0f, -0.5f, -1.5f, -3.5f, -7.0f },
           0.0f, 12.0f, { 18.3f, 11.2f, 8.9f }, { 0.30f, 0.44f, 0.20f }, { 0.72f, 0.70f, 0.45f }, { 0.75f, 0.27f, 0.47f }, -6.0f, 7.0f, 25.0f, 110.0f, 0.35f, 1.00f },
-        { "OPERA HOUSE", "A concert hall, plush and even. Keys, strings and a lead guitar that needs room.", 2.4f, false,
+        { "OPERA HOUSE", "keys, strings, a lead", "A concert hall, plush and even. Keys, strings and a lead guitar that needs room.", 2.4f, false,
           { 1.30f, 1.20f, 1.10f, 1.00f, 0.95f, 0.85f, 0.70f, 0.50f, 0.33f },
           { -3.0f, -1.5f, -0.5f, 0.0f, 0.0f, -0.5f, -2.0f, -4.0f, -8.0f },
           0.0f, 25.0f, { 32.5f, 21.8f, 15.7f }, { 0.22f, 0.47f, 0.12f }, { 0.61f, 0.36f, 0.30f }, { 0.60f, 0.66f, 0.31f }, -4.0f, 9.0f, 40.0f, 150.0f, 0.35f, 1.00f },
@@ -274,6 +275,7 @@ inline float early (juce::AudioBuffer<float>& out, const Def& d, float rt, float
         direct = juce::jmin (direct, std::sqrt (dx * dx + dy * dy + dz * dz) / c);
     }
     const float reach = (tEnd + direct) * c;
+    const float gap = juce::jmax (0.0015f, 0.04f * d.washMs * 0.001f * scale);
     int R[3];
     for (int i = 0; i < 3; ++i) R[i] = (int) std::ceil (reach / (2.0f * L[i])) + 1;
     float first = tEnd;
@@ -296,8 +298,10 @@ inline float early (juce::AudioBuffer<float>& out, const Def& d, float rt, float
                     {
                         const float dx = img[0] - mic[k][0], dy = img[1] - mic[k][1], dz = img[2] - mic[k][2];
                         const float dist = std::sqrt (dx * dx + dy * dy + dz * dz);
-                        const float t = juce::jmax (0.0f, dist / c - direct);
-                        if (t >= tEnd) continue;
+                        const float t = dist / c - direct;
+                        // a reflection that lands within a few milliseconds of the sound itself (off the floor, mostly) only
+                        // colours it: the bigger the room, the longer the gap before the first one that counts
+                        if (t < gap || t >= tEnd) continue;
                         first = juce::jmin (first, t);
                         const float amp = lost / juce::jmax (0.5f, dist);
                         const float pos = t * (float) sr;
