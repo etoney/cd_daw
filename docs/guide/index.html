@@ -132,19 +132,20 @@
 
 <main>
 <section class="cover" aria-label="Cover">
-  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.9</span></div>
+  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.10</span></div>
   <div class="cover-mid">
     <img class="cover-c" src="img/c.png" alt="The Crucible C">
     <h1 class="cover-title">CRUCIBLE</h1>
     <div class="cover-rule"></div>
     <div class="cover-sub">USER GUIDE</div>
-    <p class="cover-tag">Stems in. Master out.</p>
+    <p class="cover-tag">Stems or multi-tracks in. Master out.</p>
   </div>
   <div class="cover-app"><img src="img/cover_app.jpg" alt="Crucible's main window"></div>
   <div class="cover-bottom"><span>MIX &nbsp;·&nbsp; REFINE &nbsp;·&nbsp; MASTER &nbsp;·&nbsp; WITH CLAUDE</span><span>CASTLEDANGERMUSIC.COM</span></div>
 </section>
 <header class="hero">
-  <p style="margin-top:0">Crucible takes your stems and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p style="margin-top:0">Crucible takes your stems or multi-tracks and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p><b>Stems or multi-tracks?</b> Either, or both in one session. Multi-tracks are the separate recorded tracks: each drum mic, each guitar take, each vocal. Stems are groups already mixed together: the whole kit, all the guitars, all the backing vocals. Crucible reads what's on each file and treats it as that. From here on this guide says "stems" for both, as Crucible's own buttons do.</p>
   <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v1.0. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
 </header>
 
@@ -190,7 +191,7 @@
   <figure><img src="img/projects.jpg" alt="The Projects screen listing three projects with their tracks and last export"><figcaption>The Projects screen: every project you've opened or made, newest first, with its track count and last export.</figcaption></figure>
   <ol class="steps">
     <li><b>NEW PROJECT.</b> Name it, choose whether to copy the stems into the project folder (recommended), then choose where the folder goes.</li>
-    <li><b>Add your stems.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
+    <li><b>Add your stems or multi-tracks.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
     <li><b>Add a reference song</b>: a released song you want your mix to sound like. Drop it on the REFERENCE lane, or press <span class="pill">SUGGEST</span> for ideas.</li>
     <li><b>Press START MIX.</b> It asks two things first: pitch correction (on unless you turn it off), and where the vocals sit. Then Crucible mixes toward the reference, and it's your turn.</li>
   </ol>
@@ -202,7 +203,7 @@
   <h2>The window</h2>
   <figure><img src="img/overview.jpg" alt="Crucible's main window with numbered parts"><figcaption>Crucible after MIX: the tracks in their buses, the chain of the picked track on the right.</figcaption></figure>
   <ul class="callouts">
-    <li><span>1</span><b>The logo.</b> Click it for the Projects screen. While a song plays, the C swells and glows with the kick and bass. When a newer build is out, an UPDATE AVAILABLE button appears at the bottom right, beside the zoom: click it to go to the download.</li>
+    <li><span>1</span><b>The logo.</b> Click it for the Projects screen. While a song plays, the C swells and glows with the kick and bass. When a newer build is out, an UPDATE AVAILABLE button appears at the bottom right, beside the zoom, and at the bottom right of the Projects screen: click it to go to the download.</li>
     <li><span>2</span><b>The header.</b> Undo and redo, the transport (back to the start, stop, play, loop), the time, time signature, tempo and key (click one to change it).</li>
     <li><span>3</span><b>BEFORE and REF.</b> Hold to hear the stems untouched, or the reference song, from the same spot.</li>
     <li><span>4</span><b>The CLAUDE light.</b> Lit when Claude is connected to Crucible; it also says what Claude is doing or has been asked for.</li>
@@ -218,10 +219,10 @@
 
 <section id="stems">
   <h2>Stems and tracks</h2>
-  <figure><img src="img/empty.jpg" alt="An empty session saying Drop your stems here"><figcaption>An empty session: drop the stems anywhere on the window.</figcaption></figure>
+  <figure><img src="img/empty.jpg" alt="An empty session saying Drop your stems here"><figcaption>An empty session: drop your stems or multi-tracks anywhere on the window.</figcaption></figure>
   <ul>
-    <li><b>Lossless only.</b> Stems must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A stems are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3, but a lossless copy is strongly recommended: see <a href="#reference">The reference song</a>.)</li>
-    <li><b>Each stem gets its own track</b> at 0:00. Drop one file onto an existing track to put it there, where you dropped it.</li>
+    <li><b>Lossless only.</b> Stems and multi-tracks must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A files are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3, but a lossless copy is strongly recommended: see <a href="#reference">The reference song</a>.)</li>
+    <li><b>Each file gets its own track</b> at 0:00. Drop one file onto an existing track to put it there, where you dropped it.</li>
     <li><b>Track types come from the names</b> (Kick, Snare, Lead Vox, Gtr L…). Check them: click the type under a track's name, or use the WHAT'S ON IT box in the chain panel. The type tells Crucible and Claude what the track should sound like, and sets its colour.</li>
     <li><b>DI tracks are muted</b> (a bass or guitar DI next to its amp track): they're for re-amping, not the mix.</li>
     <li><b>BUS</b> groups the tracks into buses by instrument: drums, bass, rhythm guitars, lead guitars, keys, lead vocals, backing vocals. A bus has its own level, mute and solo, and opens and closes with its arrow (or a double-click). Click BUS again to take the tracks back out.</li>
@@ -300,7 +301,7 @@
   <ul>
     <li><b>Drums:</b> Dominatrix glue at half mix (parallel compression), so the kit hits as one.</li>
     <li><b>Rhythm guitars:</b> light glue and a little low-mid mud out of the sum.</li>
-    <li><b>Lead vocals:</b> one shared reverb and echo for all of them (the vocal tracks have none of their own).</li>
+    <li><b>Lead vocals:</b> one shared reverb and echo for all of them (the vocal tracks have none of their own). The reverb is the Silver Plate with a short tail, ducked a little under the singing.</li>
     <li><b>Backing vocals:</b> glue, a de-esser, and a little more reverb than the lead, to set them back.</li>
   </ul>
   <h3>The working window and STOP</h3>
@@ -363,7 +364,7 @@
     <tr><td><b>Clipper</b> (Cutthroat)</td><td>Shaves peaks: Master or Aggressive, Hard or Soft, with Color. Never used on sustained parts (guitars, bass, keys, vocals).</td></tr>
     <tr><td><b>Glue</b> (Dominatrix)</td><td>Bus glue compression with saturation types (Tape, Tube, Iron, Console, Whip), Analog and a ceiling.</td></tr>
     <tr><td>Limiter</td><td>A look-ahead limiter that holds the peaks, its ceiling held as a true peak (between the samples too), with almost no distortion even pushed hard.</td></tr>
-    <tr><td><b>Reverb</b> (Afterlife)</td><td>Eight spaces: Chamber, Crypt, Catacomb, Cathedral, Cistern, Iron Plate, Mausoleum, The Void.</td></tr>
+    <tr><td><b>Reverb</b> (Afterlife)</td><td>Fifteen spaces. Seven studio spaces made for a job in a mix, with tails that get darker as they fade: Silver Plate (vocals), Gold Foil (snare, toms, percussion), Confessional (a booth), Attic (a timber room), Great Hall (a drum room), Chapel (a soft hall for vocals) and Opera House (keys, strings, a lead). And the first eight, bigger and stranger: Chamber, Crypt, Catacomb, Cathedral, Cistern, Iron Plate, Mausoleum, The Void. DUCK turns the reverb down while the sound it's on is playing, so it blooms in the gaps. WIDTH at half is the space as it is.</td></tr>
     <tr><td><b>Delay</b> (Afterlife)</td><td>Clean, Analog, Tape or Ping-pong, free or synced to the tempo, with feedback, tone and drive.</td></tr>
     <tr><td>Chorus</td><td>Castle Danger's own chorus: 2 to 8 voices, each a copy of the sound a few milliseconds late with its delay swaying on its own, spread from the middle out across the stereo field. MODE: Lush (smooth, with a little drift), Ensemble (the string-machine shimmer), Dimension (subtle: mostly width) and Vintage (darker, with a soft edge). RATE and DEPTH: how fast and how far the voices sway; DELAY: how late they are; SPREAD: how far apart in time; WIDTH: how far apart left and right; FEEDBACK; TONE darkens the voices; LOW CUT keeps the bass out of them. The dry sound stays where it was: MIX blends the voices in around it. The card shows each voice swaying, red on the left, cyan on the right.</td></tr>
     <tr><td>Stereo Width, Phase</td><td>Wider or narrower; flip a track's polarity.</td></tr>
@@ -458,8 +459,8 @@
   <div class="tbl"><table>
     <tr><th style="width:36%">IF…</th><th>TRY THIS</th></tr>
     <tr><td>The window won't respond to clicks or keys</td><td>A message box may be open behind the window, on another display or in another desktop space. Press <kbd>Esc</kbd> or <kbd>Return</kbd>, or look for it with <kbd>Cmd</kbd> <kbd>Tab</kbd>.</td></tr>
-    <tr><td>Stems won't drop in (a "no" sign), or the Add Stems window says "No items match your search"</td><td>The stems are still inside a .zip. Right-click it, choose Extract All…, then drop the extracted folder.</td></tr>
-    <tr><td>Stems won't add</td><td>Only lossless stems (WAV, AIFF, FLAC, CAF) are taken. Convert MP3s, or use the original lossless files.</td></tr>
+    <tr><td>Stems or multi-tracks won't drop in (a "no" sign), or the Add Stems window says "No items match your search"</td><td>The files are still inside a .zip. Right-click it, choose Extract All…, then drop the extracted folder.</td></tr>
+    <tr><td>Stems or multi-tracks won't add</td><td>Only lossless files (WAV, AIFF, FLAC, CAF) are taken. Convert MP3s, or use the original lossless files.</td></tr>
     <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
     <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
     <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>

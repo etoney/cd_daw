@@ -1583,6 +1583,34 @@ int main (int argc, char** argv)
                 v.getSide().getChain().refresh(); pump (100);
             }
         }
+        {   // the reverb's card, open: its fifteen spaces in a list (a row of buttons couldn't show their names), and its DUCK knob
+            auto* vox = s.tracks()[4];
+            if (auto* rvb = cdd::Session::addEffect (*vox, "reverb"))
+            {
+                rvb->set (rvb->indexOf ("space"), 8.0f);
+                rvb->set (rvb->indexOf ("size"), (float) cdd::ReverbEffect::sizeFor (1.5));
+                cdd::EffectCard::openIds().insert (rvb->itemID.toString());
+                v.selectTrack (vox); v.getSide().show (false); v.getSide().getChain().refresh(); pump (300);
+                snapshot (v, shots.getChildFile ("reverb card.png"));
+                auto& cp = v.getSide().getChain();
+                juce::ComboBox* list = nullptr;
+                cdd::EffectCard* card = nullptr;
+                for (int i = 0; i < cp.numCards(); ++i)
+                    if (cp.card (i)->kind() == "reverb" && cp.card (i)->isOpen())   // (the track has another, folded)
+                        for (auto* ch : cp.card (i)->getChildren())
+                            if (auto* box = dynamic_cast<juce::ComboBox*> (ch); box != nullptr && box->isVisible() && box->getNumItems() == 15) { list = box; card = cp.card (i); }
+                check (list != nullptr && list->getSelectedId() == 9 && list->getText().startsWith ("Silver Plate") && card->getLocalBounds().contains (list->getBounds()) && list->getWidth() > 150,
+                       "the reverb's card lists all fifteen spaces by name, and shows the one in use (" + (list != nullptr ? list->getText() : juce::String ("no list")) + ")");
+                if (list != nullptr)
+                {   // picking another from the list sets it
+                    list->setSelectedId (14, juce::sendNotificationSync);
+                    check (juce::roundToInt (rvb->stored (rvb->indexOf ("space"))) == 13, "picking the Chapel from the list sets the Chapel");
+                }
+                cdd::EffectCard::openIds().erase (rvb->itemID.toString());
+                rvb->deleteFromParent();
+                v.getSide().getChain().refresh(); pump (100);
+            }
+        }
         {   // the chain panel: folded cards with a live reading, open cards with a picture, ring knobs and buttons for choices
             auto& cp = v.getSide().getChain();
             auto* vox = s.tracks()[4];
@@ -1667,6 +1695,20 @@ int main (int argc, char** argv)
             pump (200);
             check (root.showingProjects(), "Crucible opens to the Projects screen");
             snapshot (root, shots.getChildFile ("crucible_projects.png"));
+            {   // a newer build on the site: the update link is here too (it was only in the session's footer)
+                auto& ps = root.getProjects();
+                auto& lamp = ps.getUpdateLamp();
+                const auto listBefore = ps.listBounds();
+                check (! lamp.isVisible(), "the Projects screen: no update link when there's no newer build");
+                lamp.showForTesting ("0.1.0.20");
+                pump (100);
+                check (lamp.isVisible() && lamp.getBottom() <= root.getHeight() && lamp.getY() > root.getHeight() - 50 && lamp.getRight() > root.getWidth() / 2,
+                       "a newer build: \"Update available\" shows on the Projects screen too, bottom right");
+                check (! lamp.getBounds().intersects (ps.listBounds()) && ps.listBounds().getBottom() < listBefore.getBottom(),
+                       "and the list makes room for it");
+                check (lamp.downloadUrl() == "https://castledangermusic.com/project/crucible/#download", "and it links to the download");
+                snapshot (root, shots.getChildFile ("crucible_projects_update.png"));
+            }
             cdd::ProjectList::listFile().deleteFile();
         }
     }
@@ -5154,6 +5196,15 @@ int main (int argc, char** argv)
         check (hasKind (drums, "dominatrix") && hasKind (rg, "dominatrix") && hasKind (lv, "reverb") && hasKind (lv, "delay"),
                "MIX builds the folders' chains: drum and guitar glue, the lead vocals' reverb and echo");
         check (cdd::Session::firstOfKind (byName ("Lead Vox"), "reverb") == nullptr, "the lead vocal has no reverb of its own: it shares the folder's");
+        {   // that reverb: the damped plate with a short tail, held down a little while the singer sings, no wider than the plate is
+            cdd::CDEffect* plate = nullptr;
+            if (lv != nullptr) for (auto* fx : cdd::Session::busChain (*lv)) if (juce::String (fx->kind()) == "reverb") plate = fx;
+            const bool ok = plate != nullptr && juce::roundToInt (plate->stored (plate->indexOf ("space"))) == 8
+                            && std::abs (cdd::ReverbEffect::decayFor (plate->stored (plate->indexOf ("size"))) - 1.5) < 0.05
+                            && plate->stored (plate->indexOf ("duck")) > 0.2f && plate->stored (plate->indexOf ("width")) < 0.8f
+                            && plate->stored (plate->indexOf ("mix")) <= 0.12f;
+            check (ok, "MIX gives the lead vocals the Silver Plate: a 1.5 s tail, ducked under the singing, no wider than the plate");
+        }
         bool saidBus = false, saidClean = false;
         for (auto& l : am.report()) { saidBus = saidBus || l.contains ("folders' own chains"); saidClean = saidClean || l.contains ("Cleaned up"); }
         check (saidBus, "the report says the folders got their chains");
@@ -5361,6 +5412,114 @@ int main (int argc, char** argv)
     }
 
     if (part ("afterlife"))
+    {   // the studio spaces (afterlife/StudioSpaces.h): every octave rings for its own time, so a tail darkens as it fades
+        const double sr = 48000.0;
+        auto band = [] (const juce::AudioBuffer<float>& ir, int ch, double hz, double rate)
+        {   // one octave of it
+            std::vector<float> x (ir.getReadPointer (ch), ir.getReadPointer (ch) + ir.getNumSamples());
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                juce::dsp::IIR::Filter<float> f;
+                f.coefficients = juce::dsp::IIR::Coefficients<float>::makeBandPass (rate, (float) hz, 1.414f);
+                for (auto& v : x) v = f.processSample (v);
+            }
+            return x;
+        };
+        auto ringsFor = [&] (const juce::AudioBuffer<float>& ir, double hz, double rate)
+        {   // how long that octave takes to fall 60 dB, read from its fall between -5 and -25 dB
+            const auto x = band (ir, 0, hz, rate);
+            std::vector<double> left (x.size() + 1, 0.0);
+            for (int i = (int) x.size() - 1; i >= 0; --i) left[(size_t) i] = left[(size_t) i + 1] + (double) x[(size_t) i] * x[(size_t) i];
+            double t5 = -1, t25 = -1;
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const double db = 10.0 * std::log10 (left[i] / juce::jmax (1.0e-30, left[0]) + 1.0e-30);
+                if (t5 < 0 && db <= -5.0) t5 = (double) i / rate;
+                if (db <= -25.0) { t25 = (double) i / rate; break; }
+            }
+            return t5 >= 0 && t25 > t5 ? 3.0 * (t25 - t5) : 0.0;
+        };
+        auto alike = [&] (const juce::AudioBuffer<float>& ir, double hz, double rate)
+        {   // how alike left and right are in that octave (1 the same, 0 nothing in common)
+            const auto a = band (ir, 0, hz, rate), b = band (ir, 1, hz, rate);
+            double ab = 0, aa = 0, bb = 0;
+            for (size_t i = 0; i < a.size(); ++i) { ab += (double) a[i] * b[i]; aa += (double) a[i] * a[i]; bb += (double) b[i] * b[i]; }
+            return ab / std::sqrt (juce::jmax (1.0e-30, aa * bb));
+        };
+        check (after::numBuiltInSpaces() == after::kFirstStudioSpace + after::studio::count() && after::studio::count() == 7, "seven studio spaces after the first eight");
+        bool tails = true, darker = true, apart = true, level = true, same = true, clean = true;
+        juce::String worst;
+        for (int i = after::kFirstStudioSpace; i < after::numBuiltInSpaces(); ++i)
+        {
+            const auto& d = after::spaces()[(size_t) i];
+            const bool plate = after::studio::defs()[(size_t) (i - after::kFirstStudioSpace)].plate;
+            const auto ir = after::buildSpaceFresh (i, d.decay, sr);
+            const double t1 = ringsFor (ir, 1000.0, sr), t8 = ringsFor (ir, 8000.0, sr), c2 = alike (ir, 2000.0, sr);
+            std::printf ("    %-13s set to %.2f s: 1 kHz rings %.2f s, 8 kHz %.2f s; left and right at 2 kHz %+.2f alike\n", d.name, d.decay, t1, t8, c2);
+            const bool tailOk = std::abs (t1 - d.decay) <= d.decay * (plate ? 0.12 : 0.25);
+            if (! tailOk) worst << " " << d.name << " tail " << juce::String (t1, 2);
+            tails = tails && tailOk;
+            darker = darker && t8 > 0.05 && t8 < 0.75 * t1;
+            apart = apart && std::abs (c2) < 0.3;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                double e = 0, sum = 0;
+                for (int k = 0; k < ir.getNumSamples(); ++k) { const double v = ir.getSample (ch, k); e += v * v; sum += v; clean = clean && std::isfinite (v); }
+                level = level && std::abs (e - 0.25) < 0.01;
+                clean = clean && std::abs (sum / ir.getNumSamples()) < 1.0e-4;
+            }
+            const auto again = after::buildSpaceFresh (i, d.decay, sr);
+            same = same && again.getNumSamples() == ir.getNumSamples();
+            for (int k = 0; same && k < ir.getNumSamples(); k += 7) same = ir.getSample (0, k) == again.getSample (0, k) && ir.getSample (1, k) == again.getSample (1, k);
+        }
+        check (tails, "each studio space rings for what it's set to at 1 kHz (plates within 12%, rooms within 25%)" + (worst.isEmpty() ? juce::String() : ":" + worst));
+        check (darker, "in every one the top dies sooner than the middle (8 kHz rings under three quarters as long as 1 kHz): the tail darkens as it fades");
+        check (apart, "left and right are different washes in the middle (under 0.3 alike at 2 kHz)");
+        check (level, "each is as loud as the first eight (the same energy on each side)");
+        check (clean, "no clicks to infinity and nothing standing (no DC)");
+        check (same, "built twice, a space is the same both times");
+        {   // the first eight are the Afterlife plugin's own: the Iron Plate's top still rings as long as its middle
+            const auto iron = after::buildSpaceFresh (5, 2.2f, sr);
+            const double t1 = ringsFor (iron, 1000.0, sr), t8 = ringsFor (iron, 8000.0, sr);
+            check (t8 > 0.85 * t1 && std::abs (t1 - 2.2) < 0.4, "the Iron Plate is as it was (1 kHz " + juce::String (t1, 2) + " s, 8 kHz " + juce::String (t8, 2) + " s)");
+        }
+        {   // a plate is dense from the first instant; a hall's first reflection comes a few milliseconds after the sound
+            const auto plate = after::buildSpaceFresh (8, 1.6f, sr), hall = after::buildSpaceFresh (14, 2.4f, sr);
+            auto peak = [] (const juce::AudioBuffer<float>& b, int from, int n) { return juce::Decibels::gainToDecibels (b.getMagnitude (0, from, n), -200.0f); };
+            const float plateStart = peak (plate, 0, (int) (0.004 * sr)) - peak (plate, 0, plate.getNumSamples());
+            const float hallStart = peak (hall, 0, (int) (0.002 * sr)) - peak (hall, 0, hall.getNumSamples());
+            check (plateStart > -12.0f && hallStart < -30.0f, "the Silver Plate sounds at once (" + juce::String (plateStart, 1) + " dB in its first 4 ms); the Opera House's first reflection comes later ("
+                   + juce::String (hallStart, 1) + " dB in its first 2 ms)");
+            const double lows = alike (plate, 125.0, sr), mids = alike (plate, 2000.0, sr);
+            check (lows > mids + 0.1, "the plate's lows are more alike left and right than its middle (" + juce::String (lows, 2) + " against " + juce::String (mids, 2) + ")");
+        }
+        {   // at another sample rate it is the same space, and it builds quickly enough to turn SIZE by hand
+            const auto at96 = after::buildSpaceFresh (8, 1.6f, 96000.0);
+            const double t48 = ringsFor (after::buildSpaceFresh (8, 1.6f, sr), 1000.0, sr), t96 = ringsFor (at96, 1000.0, 96000.0);
+            check (std::abs (t96 - t48) < 0.15 * t48 && std::abs (at96.getNumSamples() / 96000.0 - after::buildSpaceFresh (8, 1.6f, sr).getNumSamples() / sr) < 0.02,
+                   "the Silver Plate at 96 kHz rings as it does at 48 (" + juce::String (t96, 2) + " s, " + juce::String (t48, 2) + " s)");
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto big = after::buildSpaceFresh (14, 2.4f, sr);
+            const double took = juce::Time::getMillisecondCounterHiRes() - t0;
+            std::printf ("    the Opera House at 2.4 s built in %.0f ms\n", took);
+            check (took < 3000.0 && big.getNumSamples() > (int) (2.4 * sr), "a hall builds in well under a few seconds (" + juce::String (took, 0) + " ms)");
+        }
+        {   // a new MIX swaps a reverb that is still exactly what MIX gave before the studio spaces; one somebody changed stays
+            auto old = [] (int space, double size, double pre, double low, double mix)
+            {
+                return cdd::obj ({ { "id", "x" }, { "type", "reverb" }, { "mix", mix },
+                                   { "settings", cdd::obj ({ { "space", space }, { "size", size }, { "predelay_ms", pre }, { "lowcut_hz", low }, { "highcut_hz", 9000 }, { "width", 1.0 }, { "duck", 0.0 } }) } });
+            };
+            const auto lead = cdd::AutoMix::reverbSwapFor ("Lead Vocals", old (5, 0.45, 30, 250, 0.14));
+            check (lead.isObject() && (int) lead["space"] == 8 && (double) lead["duck"] > 0.2, "an untouched Iron Plate on the lead vocals: a new MIX makes it the Silver Plate");
+            check (cdd::AutoMix::reverbSwapFor ("Snare", old (0, 0.3, 10, 300, 0.08)).isObject() && cdd::AutoMix::reverbSwapFor ("Backing Vocals", old (3, 0.6, 15, 300, 0.22)).isObject(),
+                   "and the snare's and the backing vocals' old ones too");
+            check (cdd::AutoMix::reverbSwapFor ("Lead Vocals", old (5, 0.5, 30, 250, 0.14)).isVoid() && cdd::AutoMix::reverbSwapFor ("Lead Vocals", old (5, 0.45, 30, 250, 0.2)).isVoid()
+                   && cdd::AutoMix::reverbSwapFor ("Lead Vocals", old (4, 0.45, 30, 250, 0.14)).isVoid() && cdd::AutoMix::reverbSwapFor ("Kick", old (5, 0.45, 30, 250, 0.14)).isVoid(),
+                   "one whose size, amount or space was changed is left alone");
+        }
+    }
+    if (part ("afterlife"))
     {   // Afterlife inside: the convolution reverb rings in its space; the delay's modes, synced to the tempo
         auto enginePtr = cdd::makeEngine ("DawTestsAfterlife");
         auto& engine = *enginePtr;
@@ -5393,6 +5552,24 @@ int main (int argc, char** argv)
         s.renderMix (out, 32);
         const float tail = level (0, 1.0, 1.4);
         check (tail > -60.0f, "Afterlife's Cathedral rings on after the click (" + juce::String (tail, 1) + " dB a second later)");
+        {   // a studio space in the chain: the Silver Plate at 1.5 s rings, and is gone by its end
+            rv->set (rv->indexOf ("space"), 8.0f);
+            rv->set (rv->indexOf ("size"), (float) cdd::ReverbEffect::sizeFor (1.5));
+            check (std::abs (cdd::ReverbEffect::decayFor (cdd::ReverbEffect::sizeFor (1.5)) - 1.5) < 0.001, "the size that gives a 1.5 s tail gives a 1.5 s tail");
+            s.renderMix (out, 32);
+            const float early = level (0, 0.3, 0.6), late = level (0, 2.3, 2.7), openStart = level (0, 0.12, 0.2), openLater = level (0, 0.9, 1.2);
+            check (early > -50.0f && late < early - 45.0f, "the Silver Plate rings after the click and has faded by its end ("
+                   + juce::String (early, 1) + " dB, then " + juce::String (late, 1) + ")");
+            // Duck: the reverb held down while the sound it's on is playing, back up once it stops
+            rv->set (rv->indexOf ("duck"), 1.0f);
+            s.renderMix (out, 32);
+            const float duckStart = level (0, 0.12, 0.2), duckLater = level (0, 0.9, 1.2);
+            check (duckStart < openStart - 6.0f && std::abs (duckLater - openLater) < 1.5f, "Duck holds the reverb down while the sound plays, and lets it back up after ("
+                   + juce::String (duckStart - openStart, 1) + " dB at the click, " + juce::String (duckLater - openLater, 1) + " dB a second later)");
+            rv->set (rv->indexOf ("duck"), 0.0f);
+            rv->set (rv->indexOf ("space"), 14.0f);
+            check (juce::roundToInt (rv->stored (rv->indexOf ("space"))) == 14 && after::numBuiltInSpaces() == 15, "fifteen spaces: the first eight, then the seven studio ones");
+        }
         rv->deleteFromParent();
         auto* dl = cdd::Session::addEffect (t, "delay");
         check (dl != nullptr && dl->getName() == "Delay (Afterlife)", "the delay is Afterlife's");

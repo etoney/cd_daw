@@ -1,7 +1,7 @@
 # CDMC Crucible
 
-Castle Danger Music Company's self-contained stem processing tool, built so AI can see and run everything in a
-session. Drop in stems, line them up, build each track's chain, and let Claude mix toward a reference song. It may
+Castle Danger Music Company's self-contained stem and multi-track processing tool, built so AI can see and run everything in a
+session. Drop in stems or multi-tracks, line them up, build each track's chain, and let Claude mix toward a reference song. It may
 grow into a full DAW. (The Mix System is the other half: plugins for mixing inside Studio One or another DAW.)
 
 Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine), used under the GPLv3, and

@@ -6,6 +6,8 @@
 // slower, in stone), and for some rooms a ring or a flutter of their own. DECAY sets how long the tail takes to
 // fall 60 dB. LOADED IR uses any WAV / AIFF / FLAC you load instead, and DECAY then trims its tail.
 // No third-party recordings are bundled: every built-in IR is generated here, the same every time.
+// Crucible adds the studio spaces (StudioSpaces.h) after the first eight; the first eight are exactly as they were.
+#include "StudioSpaces.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 #include <cmath>
@@ -30,9 +32,13 @@ struct SpaceDef
     float width;
 };
 
+constexpr int kFirstStudioSpace = 8;   // the spaces from here on are the studio ones (StudioSpaces.h)
+
 inline const std::vector<SpaceDef>& spaces()
 {
-    static const std::vector<SpaceDef> s {
+    static const std::vector<SpaceDef> s = []
+    {
+      std::vector<SpaceDef> s {
         { "CHAMBER",     "A small stone room. Tight and natural.",                 1.2f,   3.0f,  12.0f, 1.10f, 0.55f,  9000.0f, 10,  3.0f,  25.0f, 0.50f,  0.0f, 0.0f,  0.0f,  0.0f, 0.00f, 0.85f },
         { "CRYPT",       "Low stone ceiling. Boxy, close and cold.",               1.6f,   2.0f,   8.0f, 1.25f, 0.75f,  7000.0f, 14,  2.0f,  18.0f, 0.70f,  0.0f, 0.0f,  6.1f,  9.7f, 0.35f, 0.60f },
         { "CATACOMB",    "Long tunnels. The walls flutter back at you.",           3.2f,   8.0f,  30.0f, 1.20f, 0.45f,  5500.0f,  6,  8.0f,  60.0f, 0.50f, 27.0f, 0.35f, 0.0f,  0.0f, 0.00f, 0.90f },
@@ -41,7 +47,12 @@ inline const std::vector<SpaceDef>& spaces()
         { "IRON PLATE",  "A steel plate. Instantly dense, bright and smooth.",     2.2f,   0.5f,   1.0f, 0.80f, 0.85f, 14000.0f,  0,  0.0f,   0.0f, 0.00f,  0.0f, 0.0f,  0.0f,  0.0f, 0.00f, 1.00f },
         { "MAUSOLEUM",   "A marble hall. Bright, polished, a little cruel.",       3.0f,  10.0f,  25.0f, 1.15f, 0.80f, 10000.0f, 12,  6.0f,  60.0f, 0.45f,  0.0f, 0.0f,  0.0f,  0.0f, 0.00f, 0.95f },
         { "THE VOID",    "No walls at all. It blooms in and never quite ends.",   11.0f, 250.0f, 120.0f, 1.40f, 0.35f,  4500.0f,  0,  0.0f,   0.0f, 0.00f,  0.0f, 0.0f,  0.0f,  0.0f, 0.00f, 1.00f },
-    };
+      };
+      jassert ((int) s.size() == kFirstStudioSpace);
+      for (auto& d : studio::defs())   // name, blurb and default decay; the rest of what they are is in StudioSpaces.h
+          s.push_back ({ d.name, d.blurb, d.decay, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, d.width });
+      return s;
+    }();
     return s;
 }
 inline int numBuiltInSpaces() { return (int) spaces().size(); }
@@ -109,6 +120,13 @@ inline juce::AudioBuffer<float> buildSpace (int index, float decaySec, double sr
 inline juce::AudioBuffer<float> buildSpaceFresh (int index, float decaySec, double sr)
 {
     using namespace irdetail;
+    if (index >= kFirstStudioSpace)
+    {
+        auto ir = studio::build (index - kFirstStudioSpace, decaySec, sr);
+        fadeTail (ir, 0.08f);
+        normaliseEnergy (ir);
+        return ir;
+    }
     const auto& d = spaces()[(size_t) juce::jlimit (0, numBuiltInSpaces() - 1, index)];
     const float rt = juce::jlimit (0.1f, 15.0f, decaySec);
     const float attack = d.attackMs * 0.001f, density = juce::jmax (0.0005f, d.densityMs * 0.001f);

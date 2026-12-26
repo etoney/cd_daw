@@ -6,6 +6,12 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- Seven new reverb spaces, each made for a job in a mix: Silver Plate (vocals), Gold Foil (snare, toms, percussion), Confessional (a booth), Attic (a timber room), Great Hall (a drum room), Chapel (a soft hall for vocals) and Opera House (keys, strings, a lead). Their tails get darker as they fade, the way a real plate or room does, instead of hissing all the way down. The first eight spaces are unchanged.
+- MIX uses them. The lead vocals get the Silver Plate with a 1.5 second tail in place of the Iron Plate at 2.6 seconds, a little less of it, and it stays out of the way while the singer sings. Backing vocals get the Chapel, the snare the Gold Foil, a lead guitar and strings the Opera House. A reverb you changed yourself is left alone; one still exactly as an older MIX set it is swapped by the next MIX.
+- The reverb has a DUCK setting: it turns the reverb down while the sound it's on is playing, so the tail blooms in the gaps.
+- "Update available" also shows on the Projects screen, the first thing Crucible opens to. Before, you only saw it once a project was open.
+
 ## 1.0.9 build 119 - 2026-12-24
 - Review rounds judge a master's punch as well as its tone and width, so one that matches the reference but came out flatter counts as further from it. Claude's review sees the punch of the master and of the reference.
 - When the mix is short of low end, MIX eases the bass's kick ducking as well before it boosts.

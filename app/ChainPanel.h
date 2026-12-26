@@ -82,9 +82,35 @@ public:
             if (id == "mix" && kind() == "trim") continue;   // a trim has no wet/dry
             const auto choices = juce::StringArray::fromTokens (unit, "|", "");
             if (choices.size() > 1)
-            {   // a choice: a row of buttons
+            {   // a choice: a row of buttons, or a list when the names wouldn't fit in a row (the reverb's fifteen spaces)
                 auto* row = choiceRows.add (new ChoiceRow());
                 row->param = i; row->label = d.name;
+                int letters = 0;
+                for (auto& c : choices) letters += juce::jmax (3, c.length()) + 2;
+                if (letters > 64)
+                {
+                    row->list = std::make_unique<juce::ComboBox>();
+                    auto& box = *row->list;
+                    if (kind() == "reverb" && id == "space" && choices.size() == after::numBuiltInSpaces())
+                    {   // the studio spaces first, each with what it's for; then the first eight
+                        box.addSectionHeading ("STUDIO SPACES");
+                        for (int c = after::kFirstStudioSpace; c < choices.size(); ++c)
+                            box.addItem (choices[c] + midDot + juce::String (after::studio::defs()[(size_t) (c - after::kFirstStudioSpace)].use), c + 1);
+                        box.addSeparator();
+                        box.addSectionHeading ("THE FIRST EIGHT");
+                        for (int c = 0; c < after::kFirstStudioSpace; ++c) box.addItem (choices[c], c + 1);
+                    }
+                    else for (int c = 0; c < choices.size(); ++c) box.addItem (choices[c], c + 1);
+                    box.onChange = [this, i, rowPtr = row]
+                    {
+                        const int picked = rowPtr->list->getSelectedId() - 1;
+                        if (picked < 0 || picked == juce::roundToInt (fx->stored (i))) return;
+                        undoStep(); fx->set (i, (float) picked);
+                        refresh();
+                    };
+                    addChildComponent (box);
+                    continue;
+                }
                 for (int c = 0; c < choices.size(); ++c)
                 {
                     auto* b = row->buttons.add (new juce::TextButton (choices[c].toUpperCase()));
@@ -187,6 +213,7 @@ public:
         {
             const int sel = juce::roundToInt (fx->stored (row->param));
             for (int c = 0; c < row->buttons.size(); ++c) row->buttons[c]->setToggleState (c == sel, juce::dontSendNotification);
+            if (row->list != nullptr && ! row->list->isPopupActive()) row->list->setSelectedId (sel + 1, juce::dontSendNotification);
         }
         repaint();
     }
@@ -312,7 +339,7 @@ public:
 
 private:
     struct Knob { juce::Slider slider; int param = 0; juce::String label; };
-    struct ChoiceRow { int param = 0; juce::String label; juce::OwnedArray<juce::TextButton> buttons; juce::Rectangle<int> area; };
+    struct ChoiceRow { int param = 0; juce::String label; juce::OwnedArray<juce::TextButton> buttons; std::unique_ptr<juce::ComboBox> list; juce::Rectangle<int> area; };
 
     bool isRider() const { return kind() == "leveler"; }
     bool hasPicture() const
@@ -750,6 +777,12 @@ private:
         for (auto* rowp : choiceRows)
         {
             rowp->area = body.removeFromTop (choiceH);
+            if (rowp->list != nullptr)
+            {
+                rowp->list->setVisible (open); rowp->list->setBounds (rowp->area.withTrimmedLeft (64).reduced (1, 2));
+                body.removeFromTop (4);
+                continue;
+            }
             auto row = rowp->area.withTrimmedLeft (rowp->buttons.size() >= 5 ? 64 : 80);
             // each button as wide as its name needs (a long name like VARI-MU doesn't get cut off next to FET)
             float total = 0;

@@ -2,6 +2,7 @@
 // The Projects screen (what CDMC Crucible opens to) and the New Project steps: a name, then where to keep it.
 #include "Session.h"
 #include "NeonTheme.h"
+#include "HeaderParts.h"
 
 namespace cdd
 {
@@ -69,9 +70,15 @@ public:
         list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
         list.setOutlineThickness (0);
         addAndMakeVisible (list);
+        // a newer build on the site: the same "Update available" link as the session's footer, bottom right here too
+        // (Crucible opens to this screen, so this is where it's seen first)
+        addChildComponent (updateLamp);
+        updateLamp.onShown = [this] { resized(); repaint(); };
         refresh();
     }
     ~ProjectsScreen() override { list.setModel (nullptr); }
+    UpdateLamp& getUpdateLamp() { return updateLamp; }
+    juce::Rectangle<int> listBounds() const { return list.getBounds(); }
     std::unique_ptr<juce::FileChooser> chooser;
 
     void refresh()
@@ -123,14 +130,22 @@ public:
         top.removeFromRight (8);
         newBtn.setBounds (top.removeFromRight (130));
         list.setBounds (listArea());
+        if (updateLamp.isVisible())
+            updateLamp.setBounds (getLocalBounds().removeFromBottom (footH).reduced (40, 0)
+                                    .removeFromRight (UpdateLamp::width).withSizeKeepingCentre (UpdateLamp::width, 22));
     }
 
 private:
     juce::TextButton newBtn { "NEW PROJECT" }, openBtn { "OPEN" }, backBtn { "BACK TO SESSION" };
     juce::ListBox list;
+    UpdateLamp updateLamp;
     std::vector<ProjectList::Entry> entries;
+    static constexpr int footH = 46;   // room under the list for the update link, when there is one
 
-    juce::Rectangle<int> listArea() const { return getLocalBounds().withTrimmedTop (64 + 46).reduced (40, 0).withTrimmedBottom (24); }
+    juce::Rectangle<int> listArea() const
+    {
+        return getLocalBounds().withTrimmedTop (64 + 46).reduced (40, 0).withTrimmedBottom (updateLamp.isVisible() ? footH : 24);
+    }
     static std::array<juce::Rectangle<int>, 4> columns (juce::Rectangle<int> r)
     {
         r = r.reduced (16, 0);
@@ -256,6 +271,7 @@ public:
     }
     ~CrucibleRoot() override { projects.setLookAndFeel (nullptr); }
     DawViewType& getDaw() { return daw; }
+    ProjectsScreen& getProjects() { return projects; }
 
     void showProjects (bool show)
     {
