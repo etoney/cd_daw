@@ -138,13 +138,14 @@
     <h1 class="cover-title">CRUCIBLE</h1>
     <div class="cover-rule"></div>
     <div class="cover-sub">USER GUIDE</div>
-    <p class="cover-tag">Stems in. Master out.</p>
+    <p class="cover-tag">Stems or multi-tracks in. Master out.</p>
   </div>
   <div class="cover-app"><img src="img/cover_app.jpg" alt="Crucible's main window"></div>
   <div class="cover-bottom"><span>MIX &nbsp;·&nbsp; REFINE &nbsp;·&nbsp; MASTER &nbsp;·&nbsp; WITH CLAUDE</span><span>CASTLEDANGERMUSIC.COM</span></div>
 </section>
 <header class="hero">
-  <p style="margin-top:0">Crucible takes your stems and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p style="margin-top:0">Crucible takes your stems or multi-tracks and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p><b>Stems or multi-tracks?</b> Either, or both in one session. Multi-tracks are the separate recorded tracks: each drum mic, each guitar take, each vocal. Stems are groups already mixed together: the whole kit, all the guitars, all the backing vocals. Crucible reads what's on each file and treats it as that. From here on this guide says "stems" for both, as Crucible's own buttons do.</p>
   <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v1.0. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
 </header>
 
@@ -190,7 +191,7 @@
   <figure><img src="img/projects.jpg" alt="The Projects screen listing three projects with their tracks and last export"><figcaption>The Projects screen: every project you've opened or made, newest first, with its track count and last export.</figcaption></figure>
   <ol class="steps">
     <li><b>NEW PROJECT.</b> Name it, choose whether to copy the stems into the project folder (recommended), then choose where the folder goes.</li>
-    <li><b>Add your stems.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
+    <li><b>Add your stems or multi-tracks.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
     <li><b>Add a reference song</b>: a released song you want your mix to sound like. Drop it on the REFERENCE lane, or press <span class="pill">SUGGEST</span> for ideas.</li>
     <li><b>Press START MIX.</b> It asks two things first: pitch correction (on unless you turn it off), and where the vocals sit. Then Crucible mixes toward the reference, and it's your turn.</li>
   </ol>
@@ -218,10 +219,10 @@
 
 <section id="stems">
   <h2>Stems and tracks</h2>
-  <figure><img src="img/empty.jpg" alt="An empty session saying Drop your stems here"><figcaption>An empty session: drop the stems anywhere on the window.</figcaption></figure>
+  <figure><img src="img/empty.jpg" alt="An empty session saying Drop your stems here"><figcaption>An empty session: drop your stems or multi-tracks anywhere on the window.</figcaption></figure>
   <ul>
-    <li><b>Lossless only.</b> Stems must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A stems are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3, but a lossless copy is strongly recommended: see <a href="#reference">The reference song</a>.)</li>
-    <li><b>Each stem gets its own track</b> at 0:00. Drop one file onto an existing track to put it there, where you dropped it.</li>
+    <li><b>Lossless only.</b> Stems and multi-tracks must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A files are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3, but a lossless copy is strongly recommended: see <a href="#reference">The reference song</a>.)</li>
+    <li><b>Each file gets its own track</b> at 0:00. Drop one file onto an existing track to put it there, where you dropped it.</li>
     <li><b>Track types come from the names</b> (Kick, Snare, Lead Vox, Gtr L…). Check them: click the type under a track's name, or use the WHAT'S ON IT box in the chain panel. The type tells Crucible and Claude what the track should sound like, and sets its colour.</li>
     <li><b>DI tracks are muted</b> (a bass or guitar DI next to its amp track): they're for re-amping, not the mix.</li>
     <li><b>BUS</b> groups the tracks into buses by instrument: drums, bass, rhythm guitars, lead guitars, keys, lead vocals, backing vocals. A bus has its own level, mute and solo, and opens and closes with its arrow (or a double-click). Click BUS again to take the tracks back out.</li>
@@ -458,8 +459,8 @@
   <div class="tbl"><table>
     <tr><th style="width:36%">IF…</th><th>TRY THIS</th></tr>
     <tr><td>The window won't respond to clicks or keys</td><td>A message box may be open behind the window, on another display or in another desktop space. Press <kbd>Esc</kbd> or <kbd>Return</kbd>, or look for it with <kbd>Cmd</kbd> <kbd>Tab</kbd>.</td></tr>
-    <tr><td>Stems won't drop in (a "no" sign), or the Add Stems window says "No items match your search"</td><td>The stems are still inside a .zip. Right-click it, choose Extract All…, then drop the extracted folder.</td></tr>
-    <tr><td>Stems won't add</td><td>Only lossless stems (WAV, AIFF, FLAC, CAF) are taken. Convert MP3s, or use the original lossless files.</td></tr>
+    <tr><td>Stems or multi-tracks won't drop in (a "no" sign), or the Add Stems window says "No items match your search"</td><td>The files are still inside a .zip. Right-click it, choose Extract All…, then drop the extracted folder.</td></tr>
+    <tr><td>Stems or multi-tracks won't add</td><td>Only lossless files (WAV, AIFF, FLAC, CAF) are taken. Convert MP3s, or use the original lossless files.</td></tr>
     <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
     <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
     <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>
