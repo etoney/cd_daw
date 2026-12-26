@@ -488,22 +488,29 @@ private:
     }
 };
 
-/** Afterlife's convolution reverb: real rooms grown as impulse responses (Chamber, Crypt, Catacomb, Cathedral,
-    Cistern, Iron Plate, Mausoleum, The Void). Size sets how long the tail lasts (0.3 to 8 seconds; 0.5 is about 3), pre-delay the
-    gap before it, low and high cut trim what it adds, width how wide it spreads. Its MIX is how much of it. */
+/** Afterlife's convolution reverb: rooms grown as impulse responses. The first eight are the Afterlife plugin's
+    (Chamber, Crypt, Catacomb, Cathedral, Cistern, Iron Plate, Mausoleum, The Void). The studio spaces after them are
+    made for a job in a mix: Silver Plate (vocals), Gold Foil (snare, toms, percussion), Confessional (a booth), Attic
+    (a timber room), Great Hall (a drum room), Chapel (a soft hall for vocals) and Opera House (keys, strings, a lead).
+    In those every octave has its own decay, so the tail darkens as it fades (afterlife/StudioSpaces.h).
+    Size sets how long the tail lasts (0.3 to 8 seconds; 0.5 is about 3), pre-delay the gap before it, low and high
+    cut trim what it adds, width how wide it spreads (0.5 is as the space is; 1 doubles the sides). Duck turns the
+    reverb down while the sound it's on is playing, so it blooms in the gaps. Its MIX is how much of it. */
 class ReverbEffect : public CDEffect, private juce::AsyncUpdater
 {
 public:
     ~ReverbEffect() override { trace ("reverb going"); cancelPendingUpdate(); }
     explicit ReverbEffect (te::PluginCreationInfo i) : CDEffect (i, {
-        { "space", "Space", 0, 7, 0, "Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void" },
+        { "space", "Space", 0, 14, 0, "Chamber|Crypt|Catacomb|Cathedral|Cistern|Iron Plate|Mausoleum|The Void|Silver Plate|Gold Foil|Confessional|Attic|Great Hall|Chapel|Opera House" },
         { "size", "Size", 0, 1, 0.4f, "" },
         { "predelay_ms", "Pre-delay", 0, 200, 15, "ms", 40 },
         { "lowcut_hz", "Low cut", 20, 1000, 200, "Hz", 200 },
         { "highcut_hz", "High cut", 2000, 20000, 9000, "Hz", 8000 },
-        { "width", "Width", 0, 1, 1, "" } }, 0.25f) {}
+        { "width", "Width", 0, 1, 1, "" },
+        { "duck", "Duck", 0, 1, 0, "%" } }, 0.25f) {}
     CDD_EFFECT (ReverbEffect, "cdReverb", "Reverb (Afterlife)", "reverb")
     static double decayFor (double size) { return 0.3 + std::pow (juce::jlimit (0.0, 1.0, size), 1.5) * 7.7; }   // 0.3 to 8 s
+    static double sizeFor (double decaySeconds) { return std::pow (juce::jlimit (0.0, 7.7, decaySeconds - 0.3) / 7.7, 2.0 / 3.0); }   // the SIZE that gives this tail
     double tailSeconds() const override { return decayFor (stored (indexOf ("size"))) * 1.15 + stored (indexOf ("predelay_ms")) / 1000.0 + 0.2; }
 private:
     after::Engine engine;
@@ -511,7 +518,8 @@ private:
     {
         after::Params q;
         q.rvOn = true; q.dlOn = false; q.lanes = false;
-        q.space = juce::jlimit (0, 7, juce::roundToInt (p ("space")));
+        q.space = juce::jlimit (0, after::numBuiltInSpaces() - 1, juce::roundToInt (p ("space")));
+        q.rvDuck = juce::jlimit (0.0f, 1.0f, p ("duck"));
         q.decay = (float) decayFor (p ("size"));
         q.predelayMs = p ("predelay_ms"); q.rvLowCut = p ("lowcut_hz"); q.rvHighCut = p ("highcut_hz");
         q.width = 2.0f * juce::jlimit (0.0f, 1.0f, p ("width"));   // Afterlife's width: 0 mono, 1 as recorded, 2 wider

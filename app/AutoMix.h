@@ -352,13 +352,17 @@ private:
             // the wall of guitars sits as one; a little low-mid mud out of the sum
             { "Rhythm Guitars", { { "dominatrix", obj ({ { "discipline", 0.25 }, { "saturation", 0.1 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }), 1.0 },
                                   { "eq", obj ({ { "highpass_hz", 80 }, { "mid3_hz", 350 }, { "mid3_db", -1.5 }, { "mid3_q", 1.0 } }), 1.0 } } },
-            // one space and one echo for the lead vocals
-            { "Lead Vocals", { { "reverb", obj ({ { "space", 5 }, { "size", 0.45 }, { "predelay_ms", 30 }, { "lowcut_hz", 250 } }), 0.14 },
+            // one space and one echo for the lead vocals: the damped plate, a short tail (1.5 s) that darkens as it fades,
+            // late enough to leave the words clear, as wide as the plate is (no more), and turned down a little while the
+            // singer sings so it blooms between the lines. (Up to 1.0.9: the Iron Plate at 2.6 s and 14%, see oldReverbs.)
+            { "Lead Vocals", { { "reverb", obj ({ { "space", 8 }, { "size", reverbSize (1.5) }, { "predelay_ms", 40 }, { "lowcut_hz", 300 }, { "highcut_hz", 8000 },
+                                                  { "width", 0.6 }, { "duck", 0.35 } }), 0.10 },
                                { "delay", obj ({ { "mode", 1 }, { "sync", 6 }, { "time_ms", 375 }, { "feedback", 0.2 }, { "tone_hz", 4000 } }), 0.08 } } },
             // the backing vocals glued, de-essed together, and set back a little further than the lead
             { "Backing Vocals", { { "dominatrix", obj ({ { "discipline", 0.3 }, { "saturation", 0.1 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }), 1.0 },
                                   { "de-esser", obj ({ { "freq_hz", 6000 }, { "amount_db", 6 }, { "threshold_db", -14 } }), 1.0 },
-                                  { "reverb", obj ({ { "space", 3 }, { "size", 0.6 }, { "predelay_ms", 15 }, { "lowcut_hz", 300 } }), 0.22 } } } };
+                                  { "reverb", obj ({ { "space", 13 }, { "size", reverbSize (2.0) }, { "predelay_ms", 20 }, { "lowcut_hz", 300 }, { "highcut_hz", 7000 },
+                                                     { "width", 0.7 } }), 0.16 } } } };   // the Chapel: a soft hall behind the lead
         return m;
     }
     static const std::map<juce::String, std::vector<Base>>& roleBase()
@@ -380,7 +384,8 @@ private:
                                { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -20 }, { "ratio", 3 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 100 }, { "colour", 0.4 } }), 1.0 },
                                { "resonance", obj ({ { "depth_db", 4 }, { "low_hz", 1500 }, { "high_hz", 8000 } }), 1.0 },
                                { "delay", obj ({ { "mode", 1 }, { "sync", 6 }, { "time_ms", 375 }, { "feedback", 0.25 }, { "tone_hz", 4500 } }), 0.12 },
-                               { "reverb", obj ({ { "space", 6 }, { "size", 0.5 }, { "predelay_ms", 20 }, { "lowcut_hz", 300 } }), 0.1 } } },
+                               { "reverb", obj ({ { "space", 14 }, { "size", reverbSize (1.8) }, { "predelay_ms", 25 }, { "lowcut_hz", 300 }, { "highcut_hz", 7000 },
+                                                  { "width", 0.6 } }), 0.08 } } },   // the Opera House, under the echo
             { "Rhythm Guitar", { { "deadair", obj ({ { "release", 0.6 } }), 1.0 },
                                  { "eq", obj ({ { "character", 2 }, { "highpass_hz", 80 }, { "lowpass_hz", 13000 } }), 1.0 },
                                  { "compressor", obj ({ { "mode", 3 }, { "threshold_db", -19 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 150 }, { "sc_hpf_hz", 120 }, { "colour", 0.3 } }), 1.0 },
@@ -401,7 +406,7 @@ private:
                          { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 120 }, { "sc_hpf_hz", 60 }, { "colour", 0.4 } }), 1.0 },
                         { "saturation", obj ({ { "mode", 0 }, { "drive_db", 5 }, { "tone_hz", 14000 }, { "auto_gain", 1 }, { "output_db", 0 } }), 0.3 },
                          { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 },
-                         { "reverb", obj ({ { "space", 0 }, { "size", 0.3 }, { "predelay_ms", 10 }, { "lowcut_hz", 300 } }), 0.08 } } },
+                         { "reverb", obj ({ { "space", 9 }, { "size", reverbSize (1.0) }, { "predelay_ms", 10 }, { "lowcut_hz", 350 }, { "width", 0.6 } }), 0.08 } } },   // the Gold Foil: a short, tight plate
             { "Toms", { { "eq", obj ({ { "character", 2 }, { "highpass_hz", 60 } }), 1.0 },
                         { "compressor", obj ({ { "mode", 2 }, { "threshold_db", -16 }, { "ratio", 4 }, { "attack_ms", 10 }, { "release_ms", 150 }, { "sc_hpf_hz", 40 }, { "colour", 0.4 } }), 1.0 },
                         { "clipper", obj ({ { "drive_db", 1.5 }, { "ceiling_db", -6 }, { "shape", 0 } }), 1.0 } } },
@@ -425,9 +430,56 @@ private:
             { "Synth", { { "eq", obj ({ { "character", 1 }, { "highpass_hz", 50 } }), 1.0 },
                          { "compressor", obj ({ { "mode", 4 }, { "threshold_db", -20 }, { "ratio", 2.5 }, { "attack_ms", 15 }, { "release_ms", 200 }, { "sc_hpf_hz", 50 }, { "colour", 0.4 } }), 1.0 } } },
             { "Strings", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
-                           { "reverb", obj ({ { "space", 3 }, { "size", 0.6 }, { "predelay_ms", 20 } }), 0.15 } } } };
+                           { "reverb", obj ({ { "space", 14 }, { "size", reverbSize (2.4) }, { "predelay_ms", 20 }, { "highcut_hz", 8000 }, { "width", 0.7 } }), 0.15 } } } };
         return m;
     }
+    /** The reverb SIZE that gives a tail this many seconds long (rounded as a session stores it). */
+    static double reverbSize (double seconds) { return std::round (ReverbEffect::sizeFor (seconds) * 1000.0) / 1000.0; }
+    /** What MIX gave these up to 1.0.9, before the studio spaces. A new MIX swaps a reverb that is still exactly this
+        (nobody has touched it) for today's pick; one the user changed stays as it is. */
+    struct OldReverb { const char* owner; int space; double size, predelay, lowcut, mix; };
+    static const std::vector<OldReverb>& oldReverbs()
+    {
+        static const std::vector<OldReverb> v { { "Lead Vocals", 5, 0.45, 30, 250, 0.14 }, { "Backing Vocals", 3, 0.6, 15, 300, 0.22 },
+                                                { "Lead Guitar", 6, 0.5, 20, 300, 0.1 }, { "Snare", 0, 0.3, 10, 300, 0.08 }, { "Strings", 3, 0.6, 20, 200, 0.15 } };
+        return v;
+    }
+    /** For a new MIX: the settings that bring an untouched reverb from before the studio spaces up to today's pick (void: leave it). */
+    static juce::var reverbToSwap (const juce::String& owner, const juce::var& have, const Base& now)
+    {
+        if (! have.isObject() || juce::String (now.kind) != "reverb") return {};
+        for (auto& o : oldReverbs())
+        {
+            if (owner != o.owner) continue;
+            const auto st = have["settings"];
+            const auto near = [] (double a, double b, double by) { return std::abs (a - b) <= by; };
+            if ((int) st.getProperty ("space", -1) == o.space && near ((double) st.getProperty ("size", -1.0), o.size, 0.002)
+                && near ((double) st.getProperty ("predelay_ms", -1.0), o.predelay, 0.05) && near ((double) st.getProperty ("lowcut_hz", -1.0), o.lowcut, 0.5)
+                && near ((double) st.getProperty ("highcut_hz", 9000.0), 9000.0, 0.5) && near ((double) st.getProperty ("width", 1.0), 1.0, 0.002)
+                && near ((double) have.getProperty ("mix", -1.0), o.mix, 0.002))
+                return now.settings.clone();
+        }
+        return {};
+    }
+    static juce::String spaceName (int space)
+    {
+        juce::String n (after::spaces()[(size_t) juce::jlimit (0, after::numBuiltInSpaces() - 1, space)].name);
+        juce::StringArray words;
+        for (auto& w : juce::StringArray::fromTokens (n.toLowerCase(), " ", "")) words.add (w.substring (0, 1).toUpperCase() + w.substring (1));
+        return words.joinIntoString (" ");
+    }
+public:
+    /** What a new MIX would set this owner's reverb to (a folder's name or a track type), when the reverb is one MIX
+        gave before the studio spaces and nobody has touched it since; void otherwise. */
+    static juce::var reverbSwapFor (const juce::String& owner, const juce::var& have)
+    {
+        for (auto* m : { &busBase(), &roleBase() })
+            if (auto it = m->find (owner); it != m->end())
+                for (auto& b : it->second)
+                    if (auto up = reverbToSwap (owner, have, b); up.isObject()) return up;
+        return {};
+    }
+private:
     /** Per role: the threshold and ratio that catch the peaks of a stem gain staged to -18 dBFS. */
     static std::pair<double, double> compAnchor (const juce::String& role)
     {
@@ -1372,6 +1424,12 @@ private:
                                               { "reason", t["name"].toString() + "'s " + juce::String (kind == "dynamic-eq" ? "vocal carve" : kind == "resonance" ? "Resonance Suppressor" : "De-esser")
                                                           + " goes back to its start for the new mix (the last mix had eased it for a boost)" } }));
                     }
+                    // a reverb from before the studio spaces, still exactly as MIX set it: a new MIX gives it today's
+                    if (runKind == "mix" && ! fxLocked (id, have))
+                        if (auto up = reverbToSwap (role, have, b); up.isObject())
+                            steps.add (obj ({ { "command", "set-effect" }, { "track", id }, { "effect", have["id"] }, { "settings", up }, { "mix", b.mix },
+                                              { "reason", t["name"].toString() + "'s reverb moves from the " + spaceName ((int) have["settings"]["space"]) + " to the "
+                                                          + spaceName ((int) b.settings["space"]) + ": a shorter tail that darkens as it fades, made for a " + role.toLowerCase() } }));
                     // a compressor from before the modes (the plain, Digital sound): a new MIX gives it this track type's mode
                     if (juce::String (b.kind) == "eq" && (bool) have.getProperty ("before_modes", false) && ! fxLocked (id, have)
                         && b.settings.hasProperty ("character") && (int) b.settings["character"] != eqd::clean)
@@ -1450,6 +1508,12 @@ private:
                 const auto fid = f["id"].toString();
                 for (auto& b : it->second)
                 {
+                    // a bus reverb from before the studio spaces, still exactly as MIX set it: a new MIX gives it today's
+                    if (const auto have = fxOf (f, b.kind); runKind == "mix" && have.isObject() && ! fxLocked ("folder:" + f["name"].toString(), have) && ! fxLocked (fid, have))
+                        if (auto up = reverbToSwap (f["name"].toString(), have, b); up.isObject())
+                            steps.add (obj ({ { "command", "set-effect" }, { "folder", f["name"] }, { "effect", have["id"] }, { "settings", up }, { "mix", b.mix },
+                                              { "reason", "The " + f["name"].toString() + " reverb moves from the " + spaceName ((int) have["settings"]["space"]) + " to the "
+                                                          + spaceName ((int) b.settings["space"]) + ": a shorter tail that darkens as it fades, and it no longer sits on top of the words" } }));
                     if (! fxOf (f, b.kind).isVoid() || removedByUser (fid, b.kind)) continue;
                     if (juce::String (b.kind) == "reverb" || juce::String (b.kind) == "delay")   // one shared space: the tracks' own go
                         if (auto* ts = s["tracks"].getArray())

@@ -272,7 +272,7 @@ public:
             for (auto* row : choiceRows)
             {
                 g.setFont (neo::caps (8.5f)); g.setColour (neo::textFaint);
-                g.drawText (row->label.toUpperCase(), row->area.withWidth (80), juce::Justification::centredLeft, true);
+                g.drawText (row->label.toUpperCase(), row->area.withWidth (80).withHeight (choiceH), juce::Justification::centredLeft, true);
             }
             if (! bandBtns.isEmpty())
             {
@@ -313,6 +313,8 @@ public:
 private:
     struct Knob { juce::Slider slider; int param = 0; juce::String label; };
     struct ChoiceRow { int param = 0; juce::String label; juce::OwnedArray<juce::TextButton> buttons; juce::Rectangle<int> area; };
+    static constexpr int choicesPerLine = 8;
+    static int choiceLines (const ChoiceRow& r) { return juce::jmax (1, (r.buttons.size() + choicesPerLine - 1) / choicesPerLine); }
 
     bool isRider() const { return kind() == "leveler"; }
     bool hasPicture() const
@@ -703,7 +705,7 @@ private:
         if (fx->keyed()) h += 30;
         if (hasPicture()) h += pictureH + 8;
         if (! bandBtns.isEmpty()) h += choiceH + 4;
-        h += (int) choiceRows.size() * (choiceH + 4);
+        for (auto* row : choiceRows) h += choiceLines (*row) * choiceH + 4;
         int shown = 0; for (auto* k : knobs) if (knobShown (*k)) ++shown;
         const int perRow = juce::jmax (1, (getWidth() - 16) / knobW);
         h += ((shown + perRow - 1) / perRow) * knobH;
@@ -749,17 +751,23 @@ private:
         }
         for (auto* rowp : choiceRows)
         {
-            rowp->area = body.removeFromTop (choiceH);
-            auto row = rowp->area.withTrimmedLeft (rowp->buttons.size() >= 5 ? 64 : 80);
-            // each button as wide as its name needs (a long name like VARI-MU doesn't get cut off next to FET)
-            float total = 0;
-            for (auto* b : rowp->buttons) total += (float) (juce::jmax (3, b->getButtonText().length()) + 2);
-            const float unit = (float) row.getWidth() / juce::jmax (1.0f, total);
-            for (int bi = 0; bi < rowp->buttons.size(); ++bi)
+            // more than eight choices (the reverb's spaces) take a second line, and a third: eight to a line
+            const int lines = choiceLines (*rowp), count = rowp->buttons.size();
+            rowp->area = body.removeFromTop (choiceH * lines);
+            for (int line = 0; line < lines; ++line)
             {
-                auto* b = rowp->buttons[bi];
-                const int w = bi == rowp->buttons.size() - 1 ? row.getWidth() : juce::roundToInt (unit * (float) (juce::jmax (3, b->getButtonText().length()) + 2));
-                b->setVisible (open); b->setBounds (row.removeFromLeft (w).reduced (1, 2));
+                const int from = line * choicesPerLine, to = juce::jmin (count, from + choicesPerLine);
+                auto row = rowp->area.withTrimmedTop (line * choiceH).withHeight (choiceH).withTrimmedLeft (count >= 5 ? 64 : 80);
+                // each button as wide as its name needs (a long name like VARI-MU doesn't get cut off next to FET)
+                float total = 0;
+                for (int bi = from; bi < to; ++bi) total += (float) (juce::jmax (3, rowp->buttons[bi]->getButtonText().length()) + 2);
+                const float unit = (float) row.getWidth() / juce::jmax (1.0f, total);
+                for (int bi = from; bi < to; ++bi)
+                {
+                    auto* b = rowp->buttons[bi];
+                    const int w = bi == to - 1 ? row.getWidth() : juce::roundToInt (unit * (float) (juce::jmax (3, b->getButtonText().length()) + 2));
+                    b->setVisible (open); b->setBounds (row.removeFromLeft (w).reduced (1, 2));
+                }
             }
             body.removeFromTop (4);
         }
