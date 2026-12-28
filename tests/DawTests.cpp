@@ -1589,6 +1589,7 @@ int main (int argc, char** argv)
             {
                 rvb->set (rvb->indexOf ("space"), 8.0f);
                 rvb->set (rvb->indexOf ("size"), (float) cdd::ReverbEffect::sizeFor (1.5));
+                rvb->set (rvb->indexOf ("sync"), 1.0f);
                 cdd::EffectCard::openIds().insert (rvb->itemID.toString());
                 v.selectTrack (vox); v.getSide().show (false); v.getSide().getChain().refresh(); pump (300);
                 snapshot (v, shots.getChildFile ("reverb card.png"));
@@ -5202,8 +5203,9 @@ int main (int argc, char** argv)
             const bool ok = plate != nullptr && juce::roundToInt (plate->stored (plate->indexOf ("space"))) == 8
                             && std::abs (cdd::ReverbEffect::decayFor (plate->stored (plate->indexOf ("size"))) - 1.5) < 0.05
                             && plate->stored (plate->indexOf ("duck")) > 0.2f && plate->stored (plate->indexOf ("width")) < 0.8f
-                            && plate->stored (plate->indexOf ("mix")) <= 0.12f;
-            check (ok, "MIX gives the lead vocals the Silver Plate: a 1.5 s tail, ducked under the singing, no wider than the plate");
+                            && plate->stored (plate->indexOf ("mix")) <= 0.12f && plate->stored (plate->indexOf ("sync")) > 0.5f
+                            && ((cdd::ReverbEffect*) plate)->timingNow().beats > 0;
+            check (ok, "MIX gives the lead vocals the Silver Plate: a 1.5 s tail, ducked under the singing, no wider than the plate, synced to the tempo");
         }
         bool saidBus = false, saidClean = false;
         for (auto& l : am.report()) { saidBus = saidBus || l.contains ("folders' own chains"); saidClean = saidClean || l.contains ("Cleaned up"); }
@@ -5518,6 +5520,39 @@ int main (int argc, char** argv)
                    && cdd::AutoMix::reverbSwapFor ("Lead Vocals", old (4, 0.45, 30, 250, 0.14)).isVoid() && cdd::AutoMix::reverbSwapFor ("Kick", old (5, 0.45, 30, 250, 0.14)).isVoid(),
                    "one whose size, amount or space was changed is left alone");
         }
+        {   // SYNC: the tail gone on a beat or bar line, the pre-delay a note value
+            using R = cdd::ReverbEffect;
+            bool onBeat = true, near = true, notes = true;
+            double worst = 1.0;
+            for (double bpm : { 60.0, 73.0, 92.0, 120.0, 147.0, 180.0, 240.0 })
+                for (double bar : { 3.0, 4.0 })
+                    for (double secs = 0.6; secs < 7.6; secs += 0.35)
+                        for (double pre : { 10.0, 40.0, 120.0 })
+                        {
+                            const auto t = R::timing (R::sizeFor (secs), pre, true, bpm, bar);
+                            const double beats = (t.decay + t.predelayMs / 1000.0) * bpm / 60.0;
+                            onBeat = onBeat && t.beats > 0 && std::abs (beats - t.beats) < 1.0e-6 && (t.beats < 1.0 || std::abs (beats - std::round (beats)) < 1.0e-6)
+                                     && (t.beats <= 2.0 * bar || std::abs (std::fmod (t.beats, bar)) < 1.0e-6);
+                            const double ratio = t.beats * 60.0 / bpm / (secs + pre / 1000.0);
+                            worst = juce::jmax (worst, juce::jmax (ratio, 1.0 / ratio));
+                            near = near && t.decay >= 0.3 && t.decay <= 8.0;
+                            notes = notes && *t.preNote != 0 && t.predelayMs <= 200.0 && t.predelayMs > pre * 0.5 && t.predelayMs < pre * 2.0;
+                        }
+            check (onBeat, "SYNC: at any tempo, in 3 or 4, the pre-delay and tail together end on a beat, on a bar line past two bars");
+            check (near && worst < 1.75, "and never far from what SIZE asks for (at most " + juce::String (worst, 2) + " times)");
+            check (notes, "the pre-delay is a note value near the one asked for");
+            const auto lead = R::timing (R::sizeFor (1.5), 40, true, 120, 4), none = R::timing (0.4, 0, true, 120, 4), off = R::timing (R::sizeFor (1.5), 40, false, 97, 4);
+            check (lead.beats == 3.0 && std::abs (lead.predelayMs - 31.25) < 0.01 && std::abs (lead.decay - 1.46875) < 1.0e-6, "at 120 the lead vocals' plate is gone in three beats, after a 1/32 pre-delay");
+            check (none.predelayMs == 0.0 && std::abs (off.decay - 1.5) < 0.001 && off.predelayMs == 40.0 && off.beats == 0.0, "no pre-delay stays none, and with SYNC off nothing moves");
+            auto have = [] (bool before, double duck)
+            {
+                return cdd::obj ({ { "id", "x" }, { "type", "reverb" }, { "mix", 0.1 }, { "before_sync", before },
+                                   { "settings", cdd::obj ({ { "space", 8 }, { "size", 0.29 }, { "predelay_ms", 40 }, { "lowcut_hz", 300 }, { "highcut_hz", 8000 }, { "width", 0.6 }, { "duck", duck }, { "sync", 0 } }) } });
+            };
+            check (cdd::AutoMix::reverbSyncFor ("Lead Vocals", have (true, 0.35)), "a new MIX turns SYNC on for a reverb still as 1.0.10 gave it");
+            check (! cdd::AutoMix::reverbSyncFor ("Lead Vocals", have (false, 0.35)) && ! cdd::AutoMix::reverbSyncFor ("Lead Vocals", have (true, 0.6)),
+                   "not when somebody switched SYNC off, or changed the reverb");
+        }
     }
     if (part ("afterlife"))
     {   // Afterlife inside: the convolution reverb rings in its space; the delay's modes, synced to the tempo
@@ -5567,6 +5602,26 @@ int main (int argc, char** argv)
             check (duckStart < openStart - 6.0f && std::abs (duckLater - openLater) < 1.5f, "Duck holds the reverb down while the sound plays, and lets it back up after ("
                    + juce::String (duckStart - openStart, 1) + " dB at the click, " + juce::String (duckLater - openLater, 1) + " dB a second later)");
             rv->set (rv->indexOf ("duck"), 0.0f);
+            {   // SYNC in the chain: at 60 the tail stretches to its beat, at 200 it shortens, and the session keeps the settings as they were
+                auto* sync = dynamic_cast<cdd::ReverbEffect*> (rv);
+                check (sync != nullptr && sync->syncNeverSet() && sync->tailInBeats().isEmpty(), "a reverb nobody has synced says so");
+                auto at = [&] (double bpm) { s.setTempo (bpm); s.renderMix (out, 32); return level (0, 1.2, 1.4); };
+                const float free60 = at (60.0), free200 = at (200.0);
+                check (std::abs (free60 - free200) < 0.1f, "free, the tempo doesn't touch it");
+                rv->set (rv->indexOf ("sync"), 1.0f);
+                const float s60 = at (60.0);
+                const auto at60 = sync->timingNow();
+                const auto said = sync->tailInBeats();
+                const float s80 = at (80.0);
+                const auto at80 = sync->timingNow();
+                check (at60.beats > 0 && std::abs (at60.decay - at80.decay) > 0.05 && (s60 > s80) == (at60.decay > at80.decay) && std::abs (s60 - s80) > 1.0f,
+                       "synced, a new tempo changes the tail that is heard (60: " + said + ", " + juce::String (at60.decay, 2) + " s, " + juce::String (s60, 1) + " dB; 80: "
+                       + sync->tailInBeats() + ", " + juce::String (at80.decay, 2) + " s, " + juce::String (s80, 1) + " dB)");
+                check (! sync->syncNeverSet() && std::abs (cdd::ReverbEffect::decayFor (rv->stored (rv->indexOf ("size"))) - 1.5) < 0.001, "and SIZE stays where it was put");
+                rv->set (rv->indexOf ("sync"), 0.0f);
+                check (! sync->syncNeverSet(), "switched off again, it is remembered as somebody's choice");
+                s.setTempo (120.0);
+            }
             rv->set (rv->indexOf ("space"), 14.0f);
             check (juce::roundToInt (rv->stored (rv->indexOf ("space"))) == 14 && after::numBuiltInSpaces() == 15, "fifteen spaces: the first eight, then the seven studio ones");
         }
