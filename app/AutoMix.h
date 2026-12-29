@@ -22,6 +22,8 @@ namespace cdd
 class AutoMix : private juce::Timer
 {
 public:
+    Measure soundProfile;   // when ok, MIX, REFINE and MASTER go by these numbers and no reference song is needed (a trial)
+
     static constexpr double stagedDb = -18.0;        // where gain staging puts every stem
     static constexpr double mixPeakDb = -6.0;        // the end of a mix: headroom for the master
     // what MASTER aims at: the session's main target (Loud rock, -9 LUFS at -1 dBTP, unless another is chosen)
@@ -1184,6 +1186,7 @@ private:
     //==============================================================================
     Measure measureReference()
     {
+        if (soundProfile.ok) return soundProfile;   // mixing toward a sound profile instead of a song
         auto f = session.activeReference();
         if (! f.existsAsFile())
             throw CommandError ("add a reference song first (the REF lane, +): Crucible mixes toward it");
