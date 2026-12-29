@@ -6,7 +6,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
-## Next release
+## 1.0.11 build 123 - 2026-12-28
 - The reverb can follow the song: SYNC TO TEMPO makes its tail fade out on a beat or a bar line, and its pre-delay a note value. SIZE and PRE-DELAY then move in musical steps, and both follow when you change the tempo.
 - MIX turns it on for the reverbs it adds. In a song you've already mixed, the next MIX turns it on for a reverb still as MIX set it; one you changed yourself is left alone.
 
