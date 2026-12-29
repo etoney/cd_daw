@@ -6,6 +6,10 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - Under it, a few plain-language lines a musician would care about, one `- ` bullet each.
 - No build, CI or code chores, and nothing that isn't public yet.
 
+## Next release
+- The reverb can follow the song: SYNC TO TEMPO makes its tail fade out on a beat or a bar line, and its pre-delay a note value. SIZE and PRE-DELAY then move in musical steps, and both follow when you change the tempo.
+- MIX turns it on for the reverbs it adds. In a song you've already mixed, the next MIX turns it on for a reverb still as MIX set it; one you changed yourself is left alone.
+
 ## 1.0.10 build 121 - 2026-12-26
 - Seven new reverb spaces, each made for a job in a mix: Silver Plate (vocals), Gold Foil (snare, toms, percussion), Confessional (a booth), Attic (a timber room), Great Hall (a drum room), Chapel (a soft hall for vocals) and Opera House (keys, strings, a lead). Their tails get darker as they fade, the way a real plate or room does, instead of hissing all the way down. The first eight spaces are unchanged.
 - MIX uses them. The lead vocals get the Silver Plate with a 1.5 second tail in place of the Iron Plate at 2.6 seconds, a little less of it, and it stays out of the way while the singer sings. Backing vocals get the Chapel, the snare the Gold Foil, a lead guitar and strings the Opera House. A reverb you changed yourself is left alone; one still exactly as an older MIX set it is swapped by the next MIX.

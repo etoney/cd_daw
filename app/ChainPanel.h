@@ -349,6 +349,15 @@ private:
         return kinds.contains (kind());
     }
     float param (const char* id) const { return fx->stored (fx->indexOf (id)); }
+    /** The reverb's tail: "1.5 s", or "3 beats" when it follows the tempo (whole: the seconds and the pre-delay's note too). */
+    juce::String reverbTail (bool whole) const
+    {
+        auto* rv = (ReverbEffect*) fx.get();
+        const auto t = rv->timingNow();
+        const auto beats = rv->tailInBeats(), secs = juce::String (t.decay, 1) + " s";
+        if (beats.isEmpty()) return whole ? secs + " tail" : secs;
+        return whole ? "gone in " + beats + midDot + secs + (juce::String (t.preNote).isEmpty() ? juce::String() : midDot + "pre " + t.preNote) : beats;
+    }
     juce::String choiceText (const char* id) const
     {
         const int i = fx->indexOf (id);
@@ -415,7 +424,7 @@ private:
             static const char* names[] { "LISTENING", "PLAYING", "LETTING GO", "DEAD AIR" };
             text (names[juce::jlimit (0, 3, st)], st == 1 ? neo::good : st == 3 ? neo::textDim : neo::amber);
         }
-        else if (k == "reverb") text (choiceText ("space") + midDot + juce::String (ReverbEffect::decayFor (param ("size")), 1) + " s" + midDot
+        else if (k == "reverb") text (choiceText ("space") + midDot + reverbTail (false) + midDot
                                       + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
         else if (k == "chorus") text (choiceText ("mode") + midDot + juce::String (juce::roundToInt (param ("voices"))) + " voices" + midDot
                                       + juce::String (param ("rate_hz"), 2) + " Hz" + midDot + juce::String (juce::roundToInt (param ("mix") * 100)) + "%", neo::textDim);
@@ -660,10 +669,11 @@ private:
         }
         if (k == "reverb")
         {
-            const double decay = ReverbEffect::decayFor (param ("size"));
-            caption (choiceText ("space").toUpperCase() + midDot + juce::String (decay, 1) + " S TAIL");
+            const auto timing = ((ReverbEffect*) fx.get())->timingNow();
+            const double decay = timing.decay;
+            caption (choiceText ("space").toUpperCase() + midDot + reverbTail (true).toUpperCase());
             auto area = plot.withTrimmedTop (14);
-            const float pre = juce::jlimit (0.0f, 0.3f, param ("predelay_ms") / 1000.0f);
+            const float pre = juce::jlimit (0.0f, 0.3f, (float) timing.predelayMs / 1000.0f);
             const float span = (float) juce::jmax (1.0, decay * 1.2 + pre);
             juce::Path tail;
             tail.startNewSubPath (area.getX(), area.getBottom());

@@ -507,12 +507,69 @@ public:
         { "lowcut_hz", "Low cut", 20, 1000, 200, "Hz", 200 },
         { "highcut_hz", "High cut", 2000, 20000, 9000, "Hz", 8000 },
         { "width", "Width", 0, 1, 1, "" },
-        { "duck", "Duck", 0, 1, 0, "%" } }, 0.25f) {}
+        { "duck", "Duck", 0, 1, 0, "%" },
+        { "sync", "Sync to tempo", 0, 1, 0, "Off|On" } }, 0.25f) {}
     CDD_EFFECT (ReverbEffect, "cdReverb", "Reverb (Afterlife)", "reverb")
     static double decayFor (double size) { return 0.3 + std::pow (juce::jlimit (0.0, 1.0, size), 1.5) * 7.7; }   // 0.3 to 8 s
     static double sizeFor (double decaySeconds) { return std::pow (juce::jlimit (0.0, 7.7, decaySeconds - 0.3) / 7.7, 2.0 / 3.0); }   // the SIZE that gives this tail
-    double tailSeconds() const override { return decayFor (stored (indexOf ("size"))) * 1.15 + stored (indexOf ("predelay_ms")) / 1000.0 + 0.2; }
+    double tailSeconds() const override { const auto t = timingNow(); return t.decay * 1.15 + t.predelayMs / 1000.0 + 0.2; }
+
+    /** How long the reverb waits and rings. With SYNC on, both are pulled to the song: the pre-delay to the nearest note
+        value, and the tail so that it has faded out (60 dB down) on a beat, or on a bar line once it's longer than two bars,
+        counted from the dry sound. SIZE and PRE-DELAY still choose which one; they move in musical steps. */
+    struct Timing { double decay = 1.0, predelayMs = 0; double beats = 0; const char* preNote = ""; };   // beats 0: free
+    static Timing timing (double size, double predelayMs, bool sync, double bpm, double beatsPerBar)
+    {
+        Timing t { decayFor (size), predelayMs, 0, "" };
+        if (! sync) return t;
+        const double beat = 60.0 / juce::jlimit (20.0, 400.0, bpm), bar = juce::jlimit (1.0, 16.0, beatsPerBar);
+        auto apart = [] (double a, double b) { return std::abs (std::log (a / b)); };   // near as the ear counts it: by ratio
+        if (predelayMs >= 3.0)   // next to none stays as it is
+        {
+            struct Note { double beats; const char* name; };
+            static const Note notes[] { { 1.0 / 128, "1/512" }, { 1.0 / 64, "1/256" }, { 1.0 / 32, "1/128" }, { 1.0 / 16, "1/64" }, { 1.0 / 8, "1/32" }, { 1.0 / 6, "1/16T" }, { 0.25, "1/16" }, { 1.0 / 3, "1/8T" }, { 0.5, "1/8" } };
+            double best = 1.0e9;
+            for (auto& n : notes)
+                if (const double ms = n.beats * beat * 1000.0; ms <= 200.0 && apart (ms, predelayMs) < best) { best = apart (ms, predelayMs); t.predelayMs = ms; t.preNote = n.name; }
+        }
+        const double pre = t.predelayMs / 1000.0, want = t.decay + pre;
+        double best = 1.0e9;
+        auto offer = [&] (double beats)
+        {
+            const double d = beats * beat - pre;
+            if (d >= 0.3 && d <= 8.0 && apart (d + pre, want) < best) { best = apart (d + pre, want); t.decay = d; t.beats = beats; }
+        };
+        offer (0.5);
+        double b = 1.0;
+        for (; b <= 2.0 * bar; b += 1.0) offer (b);
+        for (b = 3.0 * bar; b * beat < 9.0; b += bar) offer (b);
+        return t;
+    }
+    /** As it's set in the session, at the song's tempo. */
+    Timing timingNow() const { return timingFor (stored (indexOf ("size")), stored (indexOf ("predelay_ms")), stored (indexOf ("sync"))); }
+    /** "3 beats", "1 bar", "2 bars" ("" when free). */
+    juce::String tailInBeats() const
+    {
+        const auto t = timingNow();
+        if (t.beats <= 0) return {};
+        const double bar = beatsPerBar(), bars = t.beats / bar;
+        if (std::abs (bars - std::round (bars)) < 1.0e-6) return juce::String (juce::roundToInt (bars)) + (juce::roundToInt (bars) == 1 ? " bar" : " bars");
+        return t.beats < 1.0 ? juce::String ("half a beat") : juce::String (juce::roundToInt (t.beats)) + (t.beats < 1.5 ? " beat" : " beats");
+    }
+    /** From a session saved before SYNC: nobody has chosen it either way. */
+    bool syncNeverSet() const { return ! state.hasProperty ("sync"); }
 private:
+    double beatsPerBar() const   // in quarter notes, as the tempo counts
+    {
+        if (auto* ts = edit.tempoSequence.getTimeSig (0)) return ts->numerator.get() * 4.0 / juce::jmax (1, ts->denominator.get());
+        return 4.0;
+    }
+    Timing timingFor (double size, double predelayMs, double sync) const
+    {
+        double bpm = 120.0;
+        if (auto* t = edit.tempoSequence.getTempo (0)) bpm = t->getBpm();
+        return timing (size, predelayMs, sync >= 0.5, bpm, beatsPerBar());
+    }
     after::Engine engine;
     after::Params afterParams() const
     {
@@ -520,8 +577,9 @@ private:
         q.rvOn = true; q.dlOn = false; q.lanes = false;
         q.space = juce::jlimit (0, after::numBuiltInSpaces() - 1, juce::roundToInt (p ("space")));
         q.rvDuck = juce::jlimit (0.0f, 1.0f, p ("duck"));
-        q.decay = (float) decayFor (p ("size"));
-        q.predelayMs = p ("predelay_ms"); q.rvLowCut = p ("lowcut_hz"); q.rvHighCut = p ("highcut_hz");
+        const auto t = timingFor (p ("size"), p ("predelay_ms"), p ("sync"));
+        q.decay = (float) t.decay;
+        q.predelayMs = (float) t.predelayMs; q.rvLowCut = p ("lowcut_hz"); q.rvHighCut = p ("highcut_hz");
         q.width = 2.0f * juce::jlimit (0.0f, 1.0f, p ("width"));   // Afterlife's width: 0 mono, 1 as recorded, 2 wider
         q.rvSend = 1.0f; q.rvLevelDb = 0.0f; q.dry = 0.0f; q.outputDb = 0.0f;   // all wet: the chain's MIX blends it
         return q;

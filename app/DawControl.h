@@ -854,6 +854,12 @@ public:
             r.getDynamicObject()->setProperty ("before_modes", true);
         if (auto* eq = dynamic_cast<EqEffect*> (&fx); eq != nullptr && eq->fromBeforeCharacters())
             r.getDynamicObject()->setProperty ("before_modes", true);   // an EQ from before the characters (Clean)   // saved before the modes: the plain (Digital, hard knee) sound
+        if (auto* rv = dynamic_cast<ReverbEffect*> (&fx))
+        {
+            if (rv->syncNeverSet()) r.getDynamicObject()->setProperty ("before_sync", true);
+            if (const auto beats = rv->tailInBeats(); beats.isNotEmpty())   // what SYNC makes of size and predelay_ms
+                r.getDynamicObject()->setProperty ("tail", beats + " (" + juce::String (rv->timingNow().decay, 2) + " s after a " + juce::String (juce::roundToInt (rv->timingNow().predelayMs)) + " ms pre-delay)");
+        }
         if (auto* cu = dynamic_cast<CleanupEffect*> (&fx))
         {
             const auto [secs, breaths] = cu->totals();
