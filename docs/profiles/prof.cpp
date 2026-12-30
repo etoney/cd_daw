@@ -41,6 +41,7 @@ int main (int argc, char** argv)
     s.setTempo (115.0);
     s.addStems (stems);
     am.soundProfile = fromVar (juce::JSON::parse (juce::File (argv[3])));
+    am.soundStyle = argc > 5 ? juce::String (argv[5]).getIntValue() : 0;
     const double t1 = juce::Time::getMillisecondCounterHiRes();
     am.runNow ("mix");
     const double t2 = juce::Time::getMillisecondCounterHiRes();

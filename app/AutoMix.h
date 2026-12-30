@@ -23,6 +23,7 @@ class AutoMix : private juce::Timer
 {
 public:
     Measure soundProfile;   // when ok, MIX, REFINE and MASTER go by these numbers and no reference song is needed (a trial)
+    int soundStyle = 0;     // the effects that go with it: 0 as ever, 1 tight and bright, 2 deep and heavy, 3 warm and vintage
 
     static constexpr double stagedDb = -18.0;        // where gain staging puts every stem
     static constexpr double mixPeakDb = -6.0;        // the end of a mix: headroom for the master
@@ -434,6 +435,81 @@ private:
             { "Strings", { { "eq", obj ({ { "highpass_hz", 60 } }), 1.0 },
                            { "reverb", obj ({ { "space", 14 }, { "size", reverbSize (2.4) }, { "sync", 1 }, { "predelay_ms", 20 }, { "highcut_hz", 8000 }, { "width", 0.7 } }), 0.15 } } } };
         return m;
+    }
+    /** The starting effects for this kind of track or bus, in the profile's own style. */
+    static std::vector<Base> styled (int style, const juce::String& owner, std::vector<Base> v)
+    {
+        if (style == 0) return v;
+        auto find = [&] (const char* kind) -> Base* { for (auto& b : v) if (juce::String (b.kind) == kind) return &b; return nullptr; };
+        auto put = [&] (const char* kind, std::initializer_list<std::pair<const char*, double>> vals, double mix = -1.0)
+        {
+            if (auto* b = find (kind))
+            {
+                b->settings = b->settings.clone();
+                for (auto& [k, x] : vals) b->settings.getDynamicObject()->setProperty (k, x);
+                if (mix >= 0) b->mix = mix;
+            }
+        };
+        auto drop = [&] (const char* kind) { v.erase (std::remove_if (v.begin(), v.end(), [&] (const Base& b) { return juce::String (b.kind) == kind; }), v.end()); };
+        auto colour = [&] (int mode, double drive, double tone, double mix)
+        {
+            if (find ("dominatrix")) return;   // a bus has its own glue
+            if (find ("saturation")) { put ("saturation", { { "mode", mode }, { "drive_db", drive }, { "tone_hz", tone } }, mix); return; }
+            auto at = std::find_if (v.begin(), v.end(), [] (const Base& b) { return juce::String (b.kind) == "compressor"; });
+            Base b { "saturation", obj ({ { "mode", mode }, { "drive_db", drive }, { "tone_hz", tone }, { "auto_gain", 1 }, { "output_db", 0 } }), mix };
+            v.insert (at == v.end() ? v.end() : at + 1, b);
+        };
+        const bool drum = juce::StringArray { "Kick", "Snare", "Toms", "Drums" }.contains (owner), over = juce::StringArray { "Overheads", "Hi-Hat", "Cymbals", "Percussion" }.contains (owner);
+        if (style == 1)
+        {   // clean and quick: FET and VCA, sharp hits, short bright spaces tucked back
+            if (owner == "Lead Vocal")    { put ("compressor", { { "mode", 2 }, { "ratio", 4 }, { "attack_ms", 3 }, { "release_ms", 80 }, { "colour", 0.3 } }); put ("saturation", { { "mode", 2 }, { "drive_db", 3 } }, 0.15); }
+            if (owner == "Backing Vocal") put ("compressor", { { "mode", 3 }, { "attack_ms", 3 }, { "release_ms", 90 }, { "colour", 0.2 } });
+            if (owner == "Bass")          { put ("compressor", { { "mode", 2 }, { "attack_ms", 8 }, { "release_ms", 90 } }); put ("saturation", { { "mode", 2 }, { "drive_db", 8 }, { "tone_hz", 10000 } }, 0.4); }
+            if (owner == "Kick" || owner == "Snare") { put ("transient", { { "attack_db", 5 }, { "sustain_db", -4 } }); put ("saturation", { { "mode", 2 }, { "drive_db", 4 } }, 0.2); }
+            if (owner == "Room")          put ("compressor", {}, 0.25);
+            if (owner == "Snare")         put ("reverb", { { "size", reverbSize (0.7) } }, 0.06);
+            if (owner == "Lead Vocals")   put ("reverb", { { "size", reverbSize (1.1) }, { "predelay_ms", 50 }, { "highcut_hz", 11000 }, { "width", 0.8 }, { "duck", 0.5 } }, 0.08);
+            if (owner == "Backing Vocals") put ("reverb", { { "space", 8 }, { "size", reverbSize (1.2) }, { "highcut_hz", 10000 }, { "width", 0.9 } }, 0.12);
+        }
+        else if (style == 2)
+        {   // thick: tube and tape on the low end and guitars, a big drum room, darker spaces
+            if (owner == "Lead Vocal")    { put ("compressor", { { "mode", 2 }, { "ratio", 4 }, { "colour", 0.6 } }); put ("saturation", { { "mode", 1 }, { "drive_db", 5 } }, 0.3); }
+            if (owner == "Bass")          put ("saturation", { { "mode", 1 }, { "drive_db", 9 }, { "tone_hz", 6000 } }, 0.55);
+            if (owner == "Rhythm Guitar") colour (1, 4, 9000, 0.3);
+            if (owner == "Kick")          { put ("transient", { { "attack_db", 3 }, { "sustain_db", 2 } }); colour (0, 6, 9000, 0.4); }
+            if (owner == "Snare")         { put ("transient", { { "attack_db", 3 }, { "sustain_db", 3 } }); put ("reverb", { { "space", 12 }, { "size", reverbSize (1.3) } }, 0.13); }
+            if (owner == "Toms")          colour (0, 6, 9000, 0.4);
+            if (owner == "Room")          put ("compressor", { { "colour", 0.9 } }, 0.75);
+            if (owner == "Lead Vocals")   put ("reverb", { { "size", reverbSize (1.7) }, { "highcut_hz", 5500 } }, 0.11);
+            if (owner == "Backing Vocals") put ("reverb", { { "highcut_hz", 5000 } }, 0.18);
+        }
+        else
+        {   // slow and round: opto and vari-mu, tape and tube on everything, no clippers or sharpened hits, more of the room
+            drop ("transient"); drop ("clipper"); drop ("resonance");
+            put ("eq", { { "character", 1 } });
+            if (owner == "Lead Vocal")    { put ("compressor", { { "threshold_db", -24 }, { "attack_ms", 15 }, { "release_ms", 250 }, { "colour", 0.8 } }); put ("saturation", { { "mode", 1 }, { "drive_db", 6 }, { "tone_hz", 9000 } }, 0.5); }
+            else if (owner == "Backing Vocal") { put ("compressor", { { "colour", 0.8 }, { "release_ms", 220 } }); colour (0, 6, 8000, 0.5); }
+            else if (owner == "Bass")     { put ("compressor", { { "release_ms", 250 }, { "colour", 0.8 } }); put ("saturation", { { "mode", 1 }, { "drive_db", 7 }, { "tone_hz", 4500 } }, 0.55); }
+            else if (drum)                { put ("compressor", { { "mode", 4 }, { "ratio", 2.5 }, { "attack_ms", 20 }, { "release_ms", 220 }, { "colour", 0.8 } }); colour (0, 8, 8000, 0.6); }
+            else if (over)                { put ("compressor", { { "mode", 4 }, { "attack_ms", 15 }, { "release_ms", 250 }, { "colour", 0.7 } }); colour (0, 5, 9000, 0.5); }
+            else if (owner == "Room")     put ("compressor", { { "mode", 4 }, { "ratio", 4 }, { "attack_ms", 15 }, { "release_ms", 250 }, { "colour", 0.8 } }, 0.8);
+            else if (owner == "Lead Guitar") { put ("compressor", { { "mode", 1 }, { "colour", 0.7 } }); put ("delay", { { "mode", 2 }, { "tone_hz", 3000 } }, 0.15); colour (1, 4, 8000, 0.4); }
+            else if (owner == "Rhythm Guitar") { put ("compressor", { { "mode", 4 }, { "release_ms", 220 }, { "colour", 0.7 } }); colour (0, 5, 8000, 0.5); }
+            else if (find ("compressor")) { put ("compressor", { { "colour", 0.7 } }); colour (0, 5, 9000, 0.5); }
+            if (owner == "Snare")         put ("reverb", { { "space", 11 }, { "size", reverbSize (0.7) } }, 0.16);   // the Attic
+            if (owner == "Lead Vocals")   { put ("reverb", { { "size", reverbSize (2.2) }, { "predelay_ms", 60 }, { "highcut_hz", 5000 }, { "width", 0.4 }, { "duck", 0.0 } }, 0.17); put ("delay", { { "mode", 2 }, { "tone_hz", 2800 } }); }
+            if (owner == "Backing Vocals") put ("reverb", { { "size", reverbSize (2.4) }, { "highcut_hz", 4500 }, { "width", 0.5 } }, 0.24);
+            put ("dominatrix", { { "saturation", 0.35 } });
+        }
+        return v;
+    }
+    /** How far this kind of track sits from its usual level in the profile's style (dB). */
+    static double styleLevel (int style, const juce::String& role)
+    {
+        if (role == "Room")      return style == 1 ? -4.0 : style == 2 ? 2.5 : style == 3 ? 5.0 : 0.0;
+        if (role == "Overheads") return style == 1 ? 0.5 : style == 3 ? 1.5 : 0.0;
+        if (role == "Kick")      return style == 1 ? 0.5 : style == 3 ? -1.0 : 0.0;
+        return 0.0;
     }
     /** The reverb SIZE that gives a tail this many seconds long (rounded as a session stores it). */
     static double reverbSize (double seconds) { return std::round (ReverbEffect::sizeFor (seconds) * 1000.0) / 1000.0; }
@@ -1400,7 +1476,8 @@ private:
         // the mix glue on the master: a gentle bus compressor the passes set from the mix's loudness
         if (mixGlue() == nullptr && ! removedByUser ("master", "dominatrix") && ! removedByUser ("master", "compressor"))
             steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "dominatrix" }, { "position", 2 },
-                              { "settings", obj ({ { "discipline", 0.3 }, { "saturation", 0.15 }, { "type", 0 }, { "analog", 0.0 }, { "ceiling", 2 } }) },
+                              { "settings", obj ({ { "discipline", 0.3 }, { "saturation", soundStyle == 3 ? 0.4 : soundStyle == 2 ? 0.25 : soundStyle == 1 ? 0.08 : 0.15 },
+                                                   { "type", soundStyle == 2 ? 2 : 0 }, { "analog", 0.0 }, { "ceiling", 2 } }) },
                               { "reason", "Mix glue (Dominatrix) on the whole mix, its compressor following the music (punchy parts keep their "
                                           "attack), with a touch of tape saturation; it holds the mix together and brings its loudest moments in, "
                                           "so mastering has little left to do" } }));
@@ -1411,7 +1488,7 @@ private:
             const auto id = t["id"].toString(), role = t["role"].toString();
             auto it = roleBase().find (role);
             if (it == roleBase().end()) continue;
-            for (auto& b : it->second)
+            for (auto& b : styled (soundStyle, role, it->second))
             {
                 if (auto have = fxOf (t, b.kind); ! have.isVoid())
                 {
@@ -1534,7 +1611,7 @@ private:
                 auto it = busBase().find (f["name"].toString());
                 if (it == busBase().end()) continue;
                 const auto fid = f["id"].toString();
-                for (auto& b : it->second)
+                for (auto& b : styled (soundStyle, f["name"].toString(), it->second))
                 {
                     // a bus reverb from before the studio spaces, still exactly as MIX set it: a new MIX gives it today's
                     if (const auto have = fxOf (f, b.kind); runKind == "mix" && have.isObject() && ! fxLocked ("folder:" + f["name"].toString(), have) && ! fxLocked (fid, have))
@@ -2364,7 +2441,7 @@ private:
             }
             for (auto& b : active)
             {
-                b.T = balanceTarget (balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
+                b.T = balanceTarget (balanceRole (b.t)) + styleLevel (soundStyle, balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
                 if (b.t["role"].toString() == "Lead Vocal" || b.t["role"].toString() == "Backing Vocal")
                     b.T += vocalShift();   // where the vocals sit: the whole vocal group moves together
                 if (b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString())) b.T -= leadDoubleUnder;   // a double sits under its lead
