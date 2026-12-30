@@ -22,9 +22,6 @@ namespace cdd
 class AutoMix : private juce::Timer
 {
 public:
-    Measure soundProfile;   // when ok, MIX, REFINE and MASTER go by these numbers and no reference song is needed (a trial)
-    int soundStyle = 0;     // the effects that go with it: 0 as ever, 1 tight and bright, 2 deep and heavy, 3 warm and vintage
-
     static constexpr double stagedDb = -18.0;        // where gain staging puts every stem
     static constexpr double mixPeakDb = -6.0;        // the end of a mix: headroom for the master
     // what MASTER aims at: the session's main target (Loud rock, -9 LUFS at -1 dBTP, unless another is chosen)
@@ -92,6 +89,13 @@ public:
             if (cmd == "mix") { if (isRunning()) throw CommandError ("Crucible is already working"); setVocalPlacement (i); }   // MIX starts from it
             else changeVocalPlacement (i);   // after a mix: the vocals move now
         }
+        if (args.hasProperty ("sound"))
+        {   // the sound to mix toward (the next MIX uses it)
+            const int i = soundByName (args["sound"].toString());
+            if (i < 0) throw CommandError ("sound: one of Reference, Tight and Bright, Deep and Heavy, Warm and Vintage");
+            if (isRunning()) throw CommandError ("Crucible is already working");
+            session.setSound (i);
+        }
         if (cmd == "mix-status") return status();
         if (cmd == "lineup") return lineup();
         if (cmd == "export")
@@ -132,6 +136,15 @@ public:
         return v;
     }
     static constexpr int vocalDefault = 2;
+    /** 0 the reference song, 1 to 3 a sound profile, -1 no such name. */
+    static int soundByName (const juce::String& n)
+    {
+        const auto want = n.trim().replace ("_", " ");
+        if (want.equalsIgnoreCase ("reference")) return 0;
+        int i = 1;
+        for (auto& p : soundProfiles()) { if (want.equalsIgnoreCase (p.name)) return i; ++i; }
+        return -1;
+    }
     int vocalPlacement() const { return juce::jlimit (0, 4, (int) session.edit().state.getProperty ("cdVocalPlacement", vocalDefault)); }
     /** undoable: in the same undo step as the vocal moves that go with it (just made). */
     void setVocalPlacement (int i, bool undoable = false)
@@ -340,6 +353,7 @@ public:
                       { "error", error.isEmpty() ? juce::var() : juce::var (error) }, { "kept_as_you_left_them", juce::var (lockedNames) },
                       { "master_file", masterFile.getFullPathName() }, { "exported", juce::var (exported) }, { "lazy_mode", lazyMode() },
                       { "vocals", juce::String (vocalPlacements()[(size_t) vocalPlacement()].name) },
+                      { "sound", session.sound() == 0 ? juce::String ("Reference") : session.soundName() },
                       { "review_request", session.edit().state.getProperty ("cdReviewRequest").toString() } });
     }
 
@@ -1262,10 +1276,10 @@ private:
     //==============================================================================
     Measure measureReference()
     {
-        if (soundProfile.ok) return soundProfile;   // mixing toward a sound profile instead of a song
+        if (const int i = session.sound(); i > 0) return soundProfiles()[(size_t) (i - 1)].measure();   // a sound was picked: no song needed
         auto f = session.activeReference();
         if (! f.existsAsFile())
-            throw CommandError ("add a reference song first (the REF lane, +): Crucible mixes toward it");
+            throw CommandError ("pick a sound, or add a reference song (the REF lane, +): Crucible mixes toward it");
         if (f != refCachedFile || f.getLastModificationTime() != refCachedTime || ! refCached.ok)
         {
             say ("Listening to the reference: " + f.getFileNameWithoutExtension());
@@ -1305,12 +1319,18 @@ private:
         drums' alignment, mutes, sections and notes. The old mix is kept as a version. */
     void startOver()
     {
-        say ("New reference: starting over from the stems");
+        say ("New " + juce::String (session.sound() > 0 ? "sound" : "reference") + ": starting over from the stems");
         const auto was = session.edit().state[Session::mixedTowardId].toString();
         const auto base = "Mixed toward " + was.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).upToLastOccurrenceOf (".", false, false);
         auto version = base;
         for (int n = 2; session.versions().contains (version); ++n) version = base + " (" + juce::String (n) + ")";   // never over an earlier one
-        session.saveVersion (version, false);
+        {   // the version is the old mix, so it's kept with the sound (or reference) it was mixed toward
+            const int now = session.sound();
+            const int then = was.startsWith ("Sound/") ? soundByName (was.fromFirstOccurrenceOf ("/", false, false)) : 0;
+            session.edit().state.setProperty (Session::soundId, juce::jmax (0, then), nullptr);
+            session.saveVersion (version, false);
+            session.edit().state.setProperty (Session::soundId, now, nullptr);
+        }
         locks.clear(); saveLocks();
         session.edit().getUndoManager().beginNewTransaction ("Start over for the new reference");
         int gone = 0;
@@ -1332,7 +1352,7 @@ private:
         session.edit().state.setProperty (pushId, 0.0, nullptr);
         session.edit().state.setProperty (clipPushId, 0.0, nullptr);
         for (auto* p : { "cdMasterWidth", "cdMasterClippers", "cdMasterGlue" }) session.edit().state.removeProperty (p, nullptr);
-        summary.add ("The reference changed, so the mix started over from the stems: every effect, level and pan of the last mix came off ("
+        summary.add ((session.sound() > 0 ? "The sound changed" : "The reference changed") + juce::String (", so the mix started over from the stems: every effect, level and pan of the last mix came off (")
                      + juce::String (gone) + " effects), your own changes too. The last mix is kept as the version \"" + version + "\".");
     }
 
@@ -1476,8 +1496,8 @@ private:
         // the mix glue on the master: a gentle bus compressor the passes set from the mix's loudness
         if (mixGlue() == nullptr && ! removedByUser ("master", "dominatrix") && ! removedByUser ("master", "compressor"))
             steps.add (obj ({ { "command", "add-effect" }, { "track", "master" }, { "type", "dominatrix" }, { "position", 2 },
-                              { "settings", obj ({ { "discipline", 0.3 }, { "saturation", soundStyle == 3 ? 0.4 : soundStyle == 2 ? 0.25 : soundStyle == 1 ? 0.08 : 0.15 },
-                                                   { "type", soundStyle == 2 ? 2 : 0 }, { "analog", 0.0 }, { "ceiling", 2 } }) },
+                              { "settings", obj ({ { "discipline", 0.3 }, { "saturation", session.sound() == 3 ? 0.4 : session.sound() == 2 ? 0.25 : session.sound() == 1 ? 0.08 : 0.15 },
+                                                   { "type", session.sound() == 2 ? 2 : 0 }, { "analog", 0.0 }, { "ceiling", 2 } }) },
                               { "reason", "Mix glue (Dominatrix) on the whole mix, its compressor following the music (punchy parts keep their "
                                           "attack), with a touch of tape saturation; it holds the mix together and brings its loudest moments in, "
                                           "so mastering has little left to do" } }));
@@ -1488,7 +1508,7 @@ private:
             const auto id = t["id"].toString(), role = t["role"].toString();
             auto it = roleBase().find (role);
             if (it == roleBase().end()) continue;
-            for (auto& b : styled (soundStyle, role, it->second))
+            for (auto& b : styled (session.sound(), role, it->second))
             {
                 if (auto have = fxOf (t, b.kind); ! have.isVoid())
                 {
@@ -1611,7 +1631,7 @@ private:
                 auto it = busBase().find (f["name"].toString());
                 if (it == busBase().end()) continue;
                 const auto fid = f["id"].toString();
-                for (auto& b : styled (soundStyle, f["name"].toString(), it->second))
+                for (auto& b : styled (session.sound(), f["name"].toString(), it->second))
                 {
                     // a bus reverb from before the studio spaces, still exactly as MIX set it: a new MIX gives it today's
                     if (const auto have = fxOf (f, b.kind); runKind == "mix" && have.isObject() && ! fxLocked ("folder:" + f["name"].toString(), have) && ! fxLocked (fid, have))
@@ -2441,7 +2461,7 @@ private:
             }
             for (auto& b : active)
             {
-                b.T = balanceTarget (balanceRole (b.t)) + styleLevel (soundStyle, balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
+                b.T = balanceTarget (balanceRole (b.t)) + styleLevel (session.sound(), balanceRole (b.t)) - 10.0 * std::log10 (juce::jmax (1.0, together[b.t["id"].toString()]));
                 if (b.t["role"].toString() == "Lead Vocal" || b.t["role"].toString() == "Backing Vocal")
                     b.T += vocalShift();   // where the vocals sit: the whole vocal group moves together
                 if (b.t["role"].toString() == "Lead Vocal" && isDouble (b.t["name"].toString())) b.T -= leadDoubleUnder;   // a double sits under its lead
@@ -2677,7 +2697,7 @@ private:
                     const bool misfit = std::abs (d) >= RefFit::bandGapDb;
                     found.add (words + " left " + juce::String (std::abs (d), 1) + " dB " + (d > 0 ? "over" : "under")
                                + " the reference (not getting closer" + (misfit ? ": the reference may not fit)" : ")"));
-                    if (misfit) RefFit::noteStuck (session.edit().state, session.activeReference().getFileNameWithoutExtension(), line);
+                    if (misfit && session.sound() == 0) RefFit::noteStuck (session.edit().state, session.activeReference().getFileNameWithoutExtension(), line);
                     if (session.onChangesChanged) session.onChangesChanged();
                 }
                 continue;

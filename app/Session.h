@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include <map>
+#include "SoundProfiles.h"
 #include "Effects.h"
 #include "Meters.h"
 #include "Projects.h"
@@ -1540,7 +1541,20 @@ public:
     }
     /** The reference the mix was made toward (stored path; empty before a mix). */
     static inline const juce::Identifier mixedTowardId { "cdMixedToward" };
-    juce::String referenceKey() { auto f = activeReference(); return f == juce::File() ? juce::String() : storedPath (f); }
+    /** The sound the mix aims at: 0 the reference song, 1 to 3 a sound profile (picked before MIX). */
+    static inline const juce::Identifier soundId { "cdSound" };
+    int sound() const { return juce::jlimit (0, (int) soundProfiles().size(), (int) editPtr->state.getProperty (soundId, 0)); }
+    juce::String soundName() const { return sound() == 0 ? juce::String() : juce::String (soundProfiles()[(size_t) (sound() - 1)].name); }
+    void setSound (int i)
+    {
+        if (i == sound()) return;
+        noteMixedToward();
+        editPtr->state.setProperty (soundId, juce::jlimit (0, (int) soundProfiles().size(), i), nullptr);
+    }
+    juce::String referenceKey()
+    {
+        if (sound() > 0) return "Sound/" + soundName();
+        auto f = activeReference(); return f == juce::File() ? juce::String() : storedPath (f); }
     /** A session mixed before this was kept: the reference it has now is the one it was mixed toward. */
     void noteMixedToward()
     {

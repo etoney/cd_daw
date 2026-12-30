@@ -40,8 +40,7 @@ int main (int argc, char** argv)
     juce::Array<juce::File> stems = juce::File (argv[2]).findChildFiles (juce::File::findFiles, false, "*.wav"); stems.sort();
     s.setTempo (115.0);
     s.addStems (stems);
-    am.soundProfile = fromVar (juce::JSON::parse (juce::File (argv[3])));
-    am.soundStyle = argc > 5 ? juce::String (argv[5]).getIntValue() : 0;
+    s.setSound (juce::String (argv[5]).getIntValue());
     const double t1 = juce::Time::getMillisecondCounterHiRes();
     am.runNow ("mix");
     const double t2 = juce::Time::getMillisecondCounterHiRes();

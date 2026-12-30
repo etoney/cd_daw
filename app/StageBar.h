@@ -160,8 +160,23 @@ public:
         one line under each choice, the vocal one following the pick. */
     struct BeforeMixPanel : public juce::Component
     {
-        explicit BeforeMixPanel (int vocals)
+        /** sound: 0 the reference song, 1 to 3 a sound; the reference's file name, empty when there's none. */
+        explicit BeforeMixPanel (int vocals, int sound = 0, const juce::String& reference = {}) : refName (reference)
         {
+            for (int i = 0; i < (int) sounds.size(); ++i)
+            {
+                auto& b = sounds[(size_t) i];
+                b.setButtonText (i < (int) soundProfiles().size() ? juce::String (soundProfiles()[(size_t) i].name).toUpperCase() : juce::String ("MY REFERENCE"));
+                b.getProperties().set ("redOn", true);
+                b.getProperties().set ("ring", true);
+                b.onStateChange = [this] { repaint(); };
+                b.setClickingTogglesState (true);
+                b.setRadioGroupId (7102);
+                addAndMakeVisible (b);
+            }
+            sounds[3].setEnabled (refName.isNotEmpty());
+            if (sound == 0 && refName.isEmpty()) sound = 1;
+            sounds[(size_t) (sound == 0 ? 3 : sound - 1)].setToggleState (true, juce::dontSendNotification);
             // ON lights up (red, with an orange outline); OFF, when it's the pick, is only outlined in grey
             pitchOn.getProperties().set ("redOn", true);
             pitchOn.getProperties().set ("ring", true);
@@ -180,18 +195,29 @@ public:
             vocalsBox.setSelectedItemIndex (vocals, juce::dontSendNotification);
             vocalsBox.onChange = [this] { repaint(); };
             addAndMakeVisible (vocalsBox);
-            setSize (440, 176);
+            setSize (440, 176 + soundH);
         }
         juce::TextButton pitchOff { "OFF" }, pitchOn { "ON" };
         juce::ComboBox vocalsBox;
+        std::array<juce::TextButton, 4> sounds;
+        juce::String refName;
+        int sound() const { for (int i = 0; i < 3; ++i) if (sounds[(size_t) i].getToggleState()) return i + 1; return 0; }
         bool pitch() const { return pitchOn.getToggleState(); }
         int vocals() const { return juce::jmax (0, vocalsBox.getSelectedItemIndex()); }
 
-        static constexpr int pad = 4, titleH = 18, rowH = 28, hintH = 18, gap = 26;
+        static constexpr int pad = 4, titleH = 18, rowH = 28, hintH = 18, gap = 26, soundH = 18 + 28 * 2 + 6 + 18 + 26;
         void resized() override
         {
             auto r = getLocalBounds().reduced (pad, 0);
             r.removeFromTop (titleH);
+            for (int i = 0; i < 4; i += 2)
+            {
+                auto two = r.removeFromTop (rowH);
+                sounds[(size_t) i].setBounds (two.removeFromLeft ((two.getWidth() - 6) / 2)); two.removeFromLeft (6);
+                sounds[(size_t) i + 1].setBounds (two);
+                if (i == 0) r.removeFromTop (6);
+            }
+            r.removeFromTop (hintH + gap + titleH);
             auto row = r.removeFromTop (rowH);
             pitchOn.setBounds (row.removeFromLeft (80));
             row.removeFromLeft (6);
@@ -206,10 +232,15 @@ public:
             { g.setFont (neo::caps (10.5f)); g.setColour (neo::amber); g.drawText (t, r.removeFromTop (titleH), juce::Justification::topLeft); };
             auto hint = [&] (const juce::String& t)
             { g.setFont (neo::font (11.5f)); g.setColour (neo::textDim); g.drawText (t, r.removeFromTop (hintH).withTrimmedTop (4), juce::Justification::topLeft, true); };
+            title ("THE SOUND TO MIX TOWARD");
+            r.removeFromTop (rowH * 2 + 6);
+            hint (sound() > 0 ? juce::String (soundProfiles()[(size_t) (sound() - 1)].words) + "." : "Toward " + refName + ".");
+            r.removeFromTop (gap);
+            g.setColour (neo::edge); g.drawHorizontalLine (r.getY() - gap / 2 + 2, (float) r.getX(), (float) r.getRight());
             title (pitch() ? "PITCH CORRECTION: ON" : "PITCH CORRECTION: OFF");
             r.removeFromTop (rowH);
             hint ("Fixes notes that are clearly off. Listen for a warbly or robotic voice.");
-            r.removeFromTop (gap - 4);
+            r.removeFromTop (gap);
             g.setColour (neo::edge); g.drawHorizontalLine (r.getY() - gap / 2 + 2, (float) r.getX(), (float) r.getRight());
             title ("WHERE THE VOCALS SIT");
             r.removeFromTop (rowH);
@@ -224,7 +255,7 @@ public:
     void askPitchThenMix()
     {
         auto* w = new juce::AlertWindow ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);
-        auto panel = std::make_shared<BeforeMixPanel> (autoMix.vocalPlacement());
+        auto panel = std::make_shared<BeforeMixPanel> (autoMix.vocalPlacement(), session.sound(), session.activeReference().getFileNameWithoutExtension());
         w->addCustomComponent (panel.get());
         w->addButton ("START MIX", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -233,6 +264,7 @@ public:
         {
             if (safe == nullptr || r == 0) return;   // CANCEL: nothing starts
             safe->autoMix.setVocalPlacement (panel->vocals());
+            safe->session.setSound (panel->sound());   // another one than the last mix's: this MIX starts over, the old mix kept as a version
             safe->autoMix.withPitch = panel->pitch();
             safe->go ("mix");
         }), true);
@@ -261,9 +293,9 @@ public:
         if (running) { s = autoMix.doing(); c = neo::text; }
         else if (autoMix.lastError().isNotEmpty()) { s = "Stopped: " + autoMix.lastError(); c = neo::bad; }
         else if (! autoMix.report().isEmpty()) s = autoMix.report()[autoMix.report().size() - 1];
-        else if (session.tracks().isEmpty()) s = "Add stems and a reference song, then START MIX.";
-        else if (session.activeReference() == juce::File()) s = "Add a reference song (REF lane, +), then START MIX.";
-        else s = autoMix.stage() == "stems" ? "START MIX: Crucible mixes the stems toward the reference." : "Your turn: change anything you like, then START REFINE (or go to MASTER).";
+        else if (session.tracks().isEmpty()) s = "Add stems, then START MIX.";
+        else if (autoMix.stage() == "stems" && session.sound() == 0 && session.activeReference() == juce::File()) s = "START MIX and pick a sound, or add a reference song first (REF lane, +).";
+        else s = autoMix.stage() == "stems" ? "START MIX: Crucible mixes the stems toward " + (session.sound() > 0 ? session.soundName() : juce::String ("the reference")) + "." : "Your turn: change anything you like, then START REFINE (or go to MASTER).";
         auto text = statusArea.reduced (12, 0);
         if (running)
         {

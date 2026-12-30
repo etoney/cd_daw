@@ -338,14 +338,20 @@ def build_server():
         "sludge), In the band (0 dB: wall of guitars, a lot of metal), Balanced (+1 dB, the default), Forward (+3 dB: the "
         "singer leads, classic and hard rock, most radio rock), Up front (+4.5 dB: ballads, singer-led songs). The lead "
         "vocal's doubles and the backing vocals move with it. Set it with any action (status included); it takes effect "
-        "on the next MIX or REFINE. status shows the current one. Ask the user before changing it."))
+        "on the next MIX or REFINE. status shows the current one. Ask the user before changing it. "
+        "sound: what the next MIX aims at, picked by the user before MIX: Reference (their reference song), Tight and Bright, Deep and "
+        "Heavy or Warm and Vintage (each has its own target numbers and effects, no song needed). Changing it after a mix makes the "
+        "next MIX start over; the old mix is kept as a version. Ask the user before changing it."))
     @_blocking
     def daw_stage(action: Literal["mix", "refine", "master", "status"] = "status", wait: bool = False,
                   lazy: bool | None = None, pitch: bool = True,
-                  vocals: Literal["Buried", "In the band", "Balanced", "Forward", "Up front"] | None = None) -> dict:
+                  vocals: Literal["Buried", "In the band", "Balanced", "Forward", "Up front"] | None = None,
+                  sound: Literal["Reference", "Tight and Bright", "Deep and Heavy", "Warm and Vintage"] | None = None) -> dict:
         extra = {} if lazy is None else {"lazy": lazy}
         if vocals is not None:
             extra["vocals"] = vocals
+        if sound is not None:
+            extra["sound"] = sound
         if action == "mix":
             extra["pitch"] = pitch
         if action == "status":

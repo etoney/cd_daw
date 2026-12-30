@@ -182,7 +182,7 @@ public:
         if (job != nullptr) job->stopThread (4000);
         analysedFile = f;
         busy = true;
-        job = std::make_unique<Job> (*this, f, session.activeReference());
+        job = std::make_unique<Job> (*this, f, session.activeReference(), session.sound());
         job->startThread();
         repaint();
     }
@@ -345,12 +345,13 @@ private:
 
     struct Job : public juce::Thread
     {
-        Job (MasteringPage& p, juce::File f, juce::File r) : juce::Thread ("Crucible analysis"), page (p), file (f), ref (r) {}
+        Job (MasteringPage& p, juce::File f, juce::File r, int snd) : juce::Thread ("Crucible analysis"), page (p), file (f), ref (r), sound (snd) {}
         void run() override
         {
             auto s = analysis::songLoudness (file);
             Measure rm; bool hr = false;
-            if (ref.existsAsFile() && ! threadShouldExit()) { rm = analysis::measureFile (ref); hr = rm.ok; }
+            if (sound > 0) { rm = soundProfiles()[(size_t) (sound - 1)].measure(); hr = true; }
+            else if (ref.existsAsFile() && ! threadShouldExit()) { rm = analysis::measureFile (ref); hr = rm.ok; }
             if (threadShouldExit()) return;
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MasteringPage> (&page), s, rm, hr]
             {
@@ -360,6 +361,7 @@ private:
         }
         MasteringPage& page;
         juce::File file, ref;
+        int sound = 0;
     };
     std::unique_ptr<Job> job;
 

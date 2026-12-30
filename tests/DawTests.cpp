@@ -3925,7 +3925,12 @@ int main (int argc, char** argv)
     if (part ("beforemix"))
     {   // the Before MIX screen: pitch correction and where the vocals sit
         neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
-        cdd::StageBar::BeforeMixPanel panel (3);
+        cdd::StageBar::BeforeMixPanel panel (3, 0, "My Song");
+        {
+            cdd::StageBar::BeforeMixPanel none (2), kept (2, 3, "My Song");
+            check (panel.sound() == 0 && none.sound() == 1 && ! none.sounds[3].isEnabled() && kept.sound() == 3,
+                   "Before MIX: the reference when there is one, a sound when there isn't, and the last pick is kept");
+        }
         juce::AlertWindow w ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);
         w.addCustomComponent (&panel);
         w.addButton ("START MIX", 1);
@@ -3937,6 +3942,30 @@ int main (int argc, char** argv)
         panel.pitchOff.setToggleState (true, juce::sendNotification);   // as a click does (radio group: ON goes off)
         snapshot (w, shots.getChildFile ("before_mix_off.png"));
         check (! panel.pitch(), "Before MIX: OFF turns pitch correction off");
+        panel.sounds[2].setToggleState (true, juce::sendNotification);
+        snapshot (w, shots.getChildFile ("before_mix_sound.png"));
+        check (panel.sound() == 3, "Before MIX: a click picks another sound");
+        {   // the numbers behind each sound are whole, and the pick is kept with the session
+            bool whole = true;
+            for (auto& p : cdd::soundProfiles())
+            {
+                const auto m = p.measure();
+                double sum = 0; for (double x : m.share) sum += std::pow (10.0, x / 10.0);
+                whole = whole && m.ok && std::abs (sum - 1.0) < 0.12;
+            }
+            check (whole, "each sound's bands add up to a whole mix");
+            auto e = cdd::makeEngine ("Sounds"); cdd::Session s (*e); cdd::DawControl ai (s); cdd::AutoMix am (s, ai);
+            check (s.sound() == 0 && s.referenceKey().isEmpty(), "a session starts with its reference song, no sound picked");
+            am.command ("mix-status", cdd::obj ({ { "sound", "Warm and Vintage" } }));
+            check (s.sound() == 3 && am.status()["sound"].toString() == "Warm and Vintage" && ! am.startsOver(), "Claude can pick a sound by name");
+            s.edit().state.setProperty ("cdStage", "mixed", nullptr);
+            s.edit().state.setProperty (cdd::Session::mixedTowardId, s.referenceKey(), nullptr);
+            check (! am.startsOver(), "the same sound again: MIX doesn't start over");
+            s.setSound (1);
+            check (am.startsOver(), "another sound: the next MIX starts over");
+            bool said = false; try { am.command ("mix-status", cdd::obj ({ { "sound", "Loud" } })); } catch (const std::exception&) { said = true; }
+            check (said && s.sound() == 1, "a sound that doesn't exist is refused");
+        }
         w.removeChildComponent (&panel);
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
@@ -5219,6 +5248,26 @@ int main (int argc, char** argv)
         for (auto& l : am.report()) kept = kept || l.contains ("Drums folder: dominatrix settings");
         check (kept, "REFINE keeps a change made on a folder's chain");
         juce::ignoreUnused (st, saidClean);
+        {   // sounds: no reference song at all, then another sound over the same stems
+            for (auto& f : s.references()) s.removeReference (f);
+            s.setSound (3);
+            check (am.startsOver(), "a sound picked after a reference mix: the next MIX starts over");
+            am.runNow ("mix");
+            auto* kick = &byName ("Kick");
+            auto* vox = &byName ("Lead Vox");
+            auto* comp = vox != nullptr ? cdd::Session::firstOfKind (*vox, "compressor") : nullptr;
+            check (kick != nullptr && cdd::Session::firstOfKind (*kick, "transient") == nullptr && cdd::Session::firstOfKind (*kick, "saturation") != nullptr
+                   && comp != nullptr && juce::roundToInt (comp->stored (comp->indexOf ("mode"))) == 1,
+                   "Warm and Vintage mixes without a reference: tape on the kick, nothing sharpening it, Opto on the voice");
+            s.setSound (1);
+            am.runNow ("mix");
+            kick = &byName ("Kick"); vox = &byName ("Lead Vox");
+            comp = vox != nullptr ? cdd::Session::firstOfKind (*vox, "compressor") : nullptr;
+            check (s.versions().contains ("Mixed toward Warm and Vintage") && kick != nullptr && cdd::Session::firstOfKind (*kick, "transient") != nullptr
+                   && comp != nullptr && juce::roundToInt (comp->stored (comp->indexOf ("mode"))) == 2,
+                   "Tight and Bright next: the warm mix is kept as a version, and the effects are the new sound's (FET on the voice)");
+            check (s.loadVersion ("Mixed toward Warm and Vintage") && s.sound() == 3 && ! am.startsOver(), "going back to the warm mix brings its sound back too");
+        }
     }
 
     if (part ("tempokey"))

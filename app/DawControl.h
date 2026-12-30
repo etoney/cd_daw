@@ -2019,7 +2019,13 @@ private:
         }
         const auto ref = session.activeReference();
         Measure refM;
-        if (ref.existsAsFile())
+        if (const int i = session.sound(); i > 0)
+        {   // a sound was picked: the numbers it stands for
+            refM = soundProfiles()[(size_t) (i - 1)].measure();
+            out->setProperty ("reference", obj ({ { "file", "no song: the user picked the sound '" + session.soundName() + "' (" + soundProfiles()[(size_t) (i - 1)].words
+                                                            + "). These are its target numbers; it also chose the starting effects" }, { "measure", measureVar (refM) } }));
+        }
+        else if (ref.existsAsFile())
         {
             refM = analysis::measureFile (ref);
             if (refM.ok) out->setProperty ("reference", obj ({ { "file", ref.getFileName() }, { "measure", measureVar (refM) } }));
