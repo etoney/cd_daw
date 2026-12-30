@@ -3765,7 +3765,36 @@ int main (int argc, char** argv)
         ai.onStage = [&am] (const juce::String& c, const juce::var& a) { return am.command (c, a); };
         s.addStems (stems);
         ai.run ("add-effect", cdd::obj ({ { "track", trackOf (ai, "Kick")["id"] }, { "type", "chorus" } }));
+        {   // the SOUND lane: every choice in view before anything is picked, and a sound that suits the stems picked by itself
+            neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
+            {
+                auto e0 = cdd::makeEngine ("DawTestsSoundLane");
+                cdd::Session none (*e0); cdd::DawView empty (*e0, none);
+                empty.setSize (1400, 820);
+                check (empty.soundLane().everythingShows() && empty.soundLane().lit() == -1, "sound lane: the sounds, + ADD SONG and SUGGEST all show in an empty session");
+            }
+            cdd::DawView v (*e1, s);
+            v.setSize (1400, 820);
+            for (int i = 0; i < 40 && s.bestFit() == 0; ++i) pump (100);
+            check (s.bestFit() > 0 && s.sound() == s.bestFit() && v.soundLane().lit() == s.bestFit() - 1 && s.references().isEmpty(),
+                   "sound lane: the best fit for the stems is worked out and picked, no song needed (sound " + juce::String (s.bestFit()) + ": " + s.bestFitWhy() + ")");
+            check (v.soundLane().words().contains ("no reference song needed") && v.soundLane().words().contains ("Best fit"), "sound lane: it says so in words");
+            s.edit().state.setProperty ("cdSoundsShown", true, nullptr);
+            v.soundShown(); pump (200);
+            snapshot (v, shots.getChildFile ("sound_lane.png"));
+            v.setSize (1000, 700); snapshot (v, shots.getChildFile ("sound_lane_narrow.png"));
+            const int mine = s.bestFit() == 3 ? 2 : 3;
+            v.pickSound (mine);
+            s.setBestFit (s.bestFit(), s.bestFitWhy());
+            check (s.sound() == mine && v.soundLane().lit() == mine - 1, "sound lane: the user's pick stays when the best fit is worked out again");
+            bool own = true;
+            for (int i = 0; i < 3; ++i) own = own && (int) cdd::RefFit::pickSound (cdd::soundProfiles()[(size_t) i].measure(), 1, 0, 120)["sound"] == i + 1;
+            check (own, "best fit: stems that already sound like a profile get that one");
+            check ((int) cdd::RefFit::pickSound (cdd::soundProfiles()[1].measure(), 0, 0, 120)["sound"] == 2, "best fit: heavy stems get the heavy sound");
+        }
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         pick (ai, dark);
+        check (s.sound() == 0, "sound lane: adding a song picks MY REFERENCE");
         check (! am.startsOver(), "startover: nothing to start over before the first mix");
         am.runNow ("mix");
         const auto darkRef = s.activeReference();
@@ -3787,6 +3816,10 @@ int main (int argc, char** argv)
             s.removeReference (now);
             v.answerReferenceChange (false, now);
             check (s.activeReference() == now && s.references().contains (now), "startover: CANCEL after taking a reference off the list puts it back on");
+            s.setSound (2);
+            check (am.startsOver(), "startover: a sound picked after a reference mix starts over too");
+            v.answerSoundChange (false);
+            check (s.sound() == 0 && s.activeReference() == now && ! am.startsOver(), "startover: CANCEL goes back to the song the mix was made toward");
             pick (ai, bright);
             v.answerReferenceChange (true, darkRef);
             check (s.activeReference() != darkRef && v.pageShown() == "mix", "startover: START OVER keeps the new one and goes to the MIX page");

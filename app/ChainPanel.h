@@ -1085,6 +1085,8 @@ public:
     /** Claude's recommended vocal placement on the suggestions card: what USE does, and the current one. */
     std::function<void (const juce::String&)> onUseVocals;
     std::function<juce::String()> currentVocals;
+    /** USE on a built-in sound (SUGGEST's list). */
+    std::function<void (int)> onUseSound;
     /** Claude's review over the reference check and the suggestions (the mastering page). */
     bool reviewFirst = false;
     /** SEND TO CASTLE DANGER on Claude's review (the view shows what goes, and asks). */
@@ -1104,7 +1106,14 @@ public:
         rows.clear();
         review.reset();
         songs.reset();
+        sounds.reset();
         refCheck.reset();
+        if ((bool) session.edit().state["cdSoundsShown"] && session.edit().state["cdStage"].toString().isEmpty())
+        {   // SUGGEST: what's built in comes before what has to be bought
+            sounds = std::make_unique<SoundsCard> (session);
+            sounds->onUse = [this] (int i) { if (onUseSound) onUseSound (i); };
+            list.addAndMakeVisible (*sounds);
+        }
         auto rc = session.edit().state.getChildWithName ("CDREFCHECK");
         if (rc.isValid() && rc.getNumChildren() > 0)
         {
@@ -1139,7 +1148,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (rows.isEmpty() && review == nullptr && songs == nullptr && refCheck == nullptr)
+        if (rows.isEmpty() && review == nullptr && songs == nullptr && sounds == nullptr && refCheck == nullptr)
         {
             g.setFont (neo::font (12.5f)); g.setColour (neo::textDim);
             g.drawFittedText ("Nothing yet. When Claude changes the mix, each change shows here with its reason. "
@@ -1209,6 +1218,65 @@ private:
         }
     };
     std::unique_ptr<ReviewCard> review;
+
+    /** The built-in sounds in SUGGEST's list: the best fit first, each with USE. */
+    struct SoundsCard : public juce::Component
+    {
+        explicit SoundsCard (Session& s) : now (s.sound()), best (s.bestFit()), why (s.bestFitWhy())
+        {
+            if (best > 0) order.add (best);
+            for (int i = 1; i <= (int) soundProfiles().size(); ++i) order.addIfNotAlreadyThere (i);
+            for (int i : order)
+            {
+                auto* b = buttons.add (new juce::TextButton (i == now ? "IN USE" : "USE"));
+                b->setEnabled (i != now);
+                b->onClick = [this, i] { auto f = onUse; juce::MessageManager::callAsync ([f, i] { if (f) f (i); }); };   // (the card is rebuilt by it)
+                addAndMakeVisible (b);
+            }
+        }
+        std::function<void (int)> onUse;
+        int now, best;
+        juce::String why;
+        juce::Array<int> order;
+        juce::OwnedArray<juce::TextButton> buttons;
+        static constexpr int buttonW = 58;
+        juce::AttributedString text (int i) const
+        {
+            juce::AttributedString a;
+            a.append (soundProfiles()[(size_t) (i - 1)].name, neo::font (12.5f, true), neo::text);
+            if (i == best) a.append ("   Best fit", neo::font (11.5f, true), neo::amber);
+            a.append ("\n" + juce::String (soundProfiles()[(size_t) (i - 1)].words) + ".", neo::font (12.0f), neo::textDim);
+            if (i == best && why.isNotEmpty()) a.append ("\nWhy: " + why + ".", neo::font (11.5f), neo::textDim);
+            return a;
+        }
+        int rowHeight (int i, int w) const
+        {
+            juce::TextLayout t; t.createLayout (text (i), (float) (w - 28 - buttonW - 8));
+            return juce::jmax (24, (int) std::ceil (t.getHeight())) + 12;
+        }
+        int heightFor (int w) const { int h = 40; for (int i : order) h += rowHeight (i, w); return h; }
+        void resized() override
+        {
+            int y = 32;
+            for (int k = 0; k < order.size(); ++k) { buttons[k]->setBounds (getWidth() - 14 - buttonW, y, buttonW, 22); y += rowHeight (order[k], getWidth()); }
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (2.0f);
+            neo::drawPanel (g, r, 6.0f);
+            g.setColour (neo::red); g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.2f);
+            g.setFont (neo::caps (10.5f)); g.setColour (neo::text);
+            g.drawText ("SOUNDS  /  BUILT IN, NOTHING TO BUY", getLocalBounds().reduced (14, 8).removeFromTop (18), juce::Justification::centredLeft, true);
+            int y = 32;
+            for (int i : order)
+            {
+                juce::TextLayout t; t.createLayout (text (i), (float) (getWidth() - 28 - buttonW - 8));
+                t.draw (g, juce::Rectangle<float> (14.0f, (float) y, (float) (getWidth() - 28 - buttonW - 8), t.getHeight()));
+                y += rowHeight (i, getWidth());
+            }
+        }
+    };
+    std::unique_ptr<SoundsCard> sounds;
 
     /** Claude's reference suggestions: songs in the stems' own genre, each with why it fits, and PLAY for the
         30-second preview each was checked on. */
@@ -1293,7 +1361,7 @@ private:
         static juce::AttributedString footText()
         {
             juce::AttributedString a;
-            a.append ("Drop your copy of one on the REFERENCE lane to use it.", neo::font (11.5f), neo::textFaint);
+            a.append ("You'll need your own copy: drop it on the SOUND lane to use it. PLAY lets you hear one before you buy it.", neo::font (11.5f), neo::textFaint);
             return a;
         }
         static int layoutHeight (const juce::AttributedString& a, int w) { juce::TextLayout t; t.createLayout (a, (float) w); return (int) std::ceil (t.getHeight()); }
@@ -1323,7 +1391,7 @@ private:
             auto area = getLocalBounds().reduced (14, 8);
             const auto genre = songs["genre"].toString();
             g.setFont (neo::caps (10.5f)); g.setColour (neo::amber);
-            g.drawText ("REFERENCE SUGGESTIONS" + (genre.isEmpty() ? juce::String() : "  /  " + genre.toUpperCase()), area.removeFromTop (18), juce::Justification::centredLeft, true);
+            g.drawText ("REFERENCE SONGS" + (genre.isEmpty() ? juce::String() : "  /  " + genre.toUpperCase()), area.removeFromTop (18), juce::Justification::centredLeft, true);
             area.removeFromTop (6);
             const int tw = area.getWidth() - buttonW - 8;
             if (const int vh = vocalsHeight (getWidth()); vh > 0)
@@ -1442,6 +1510,7 @@ private:
         auto placeReview = [&] { const int h = review->heightFor (w); review->setBounds (0, y, w, h); y += h + 8; };
         if (review != nullptr && reviewFirst) placeReview();
         if (refCheck != nullptr) { const int h = refCheck->heightFor (w); refCheck->setBounds (0, y, w, h); y += h + 8; }
+        if (sounds != nullptr) { const int h = sounds->heightFor (w); sounds->setBounds (0, y, w, h); y += h + 8; }
         if (songs != nullptr) { const int h = songs->heightFor (w); songs->setBounds (0, y, w, h); y += h + 8; }
         if (review != nullptr && ! reviewFirst) placeReview();
         for (auto* r : rows) { const int h = r->heightFor (w); r->setBounds (0, y, w, h); y += h + 4; }

@@ -1279,7 +1279,7 @@ private:
         if (const int i = session.sound(); i > 0) return soundProfiles()[(size_t) (i - 1)].measure();   // a sound was picked: no song needed
         auto f = session.activeReference();
         if (! f.existsAsFile())
-            throw CommandError ("pick a sound, or add a reference song (the REF lane, +): Crucible mixes toward it");
+            throw CommandError ("pick a sound in the SOUND lane, or add a reference song there: Crucible mixes toward it");
         if (f != refCachedFile || f.getLastModificationTime() != refCachedTime || ! refCached.ok)
         {
             say ("Listening to the reference: " + f.getFileNameWithoutExtension());

@@ -107,9 +107,9 @@ public:
     const juce::String& getPage() const { return page; }
     /** The page a session opens on: MIX before it's mixed, YOUR TURN after. */
     void pageForStage() { setPage (autoMix.stage() == "stems" ? "mix" : "turn"); }
-    static juce::String startOverWords()
+    static juce::String startOverWords (bool sound = false)
     {
-        return "With a new reference, the next MIX starts over from the stems: every effect, level and pan comes off, "
+        return juce::String (sound ? "With a new sound" : "With a new reference") + ", the next MIX starts over from the stems: every effect, level and pan comes off, "
                "your own changes too.\n\nYour current mix is saved first. You can go back to it in Mix > Mix Versions.";
     }
     static juce::String nothingToRefineWords()
@@ -264,7 +264,7 @@ public:
         {
             if (safe == nullptr || r == 0) return;   // CANCEL: nothing starts
             safe->autoMix.setVocalPlacement (panel->vocals());
-            safe->session.setSound (panel->sound());   // another one than the last mix's: this MIX starts over, the old mix kept as a version
+            if (panel->sound() != safe->session.sound()) safe->session.setSound (panel->sound());   // another one than the last mix's: this MIX starts over, the old mix kept as a version
             safe->autoMix.withPitch = panel->pitch();
             safe->go ("mix");
         }), true);
@@ -294,7 +294,7 @@ public:
         else if (autoMix.lastError().isNotEmpty()) { s = "Stopped: " + autoMix.lastError(); c = neo::bad; }
         else if (! autoMix.report().isEmpty()) s = autoMix.report()[autoMix.report().size() - 1];
         else if (session.tracks().isEmpty()) s = "Add stems, then START MIX.";
-        else if (autoMix.stage() == "stems" && session.sound() == 0 && session.activeReference() == juce::File()) s = "START MIX and pick a sound, or add a reference song first (REF lane, +).";
+        else if (autoMix.stage() == "stems" && session.sound() == 0 && session.activeReference() == juce::File()) s = "Pick a sound in the SOUND lane (or add a reference song), then START MIX.";
         else s = autoMix.stage() == "stems" ? "START MIX: Crucible mixes the stems toward " + (session.sound() > 0 ? session.soundName() : juce::String ("the reference")) + "." : "Your turn: change anything you like, then START REFINE (or go to MASTER).";
         auto text = statusArea.reduced (12, 0);
         if (running)

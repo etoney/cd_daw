@@ -2030,7 +2030,7 @@ private:
             refM = analysis::measureFile (ref);
             if (refM.ok) out->setProperty ("reference", obj ({ { "file", ref.getFileName() }, { "measure", measureVar (refM) } }));
         }
-        else out->setProperty ("reference", "none yet: ask the user for a song to aim at (the REF lane)");
+        else out->setProperty ("reference", "none yet: the user can pick a built-in sound (the SOUND lane; daw_stage sound) or add a song to aim at");
         if (stage != "before_mix" && ! session.tracks().isEmpty())
         {
             auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-review-mix.wav");
@@ -2177,7 +2177,7 @@ private:
             "Post them: suggest {action: post, genre, vocals, vocals_why, suggestions: [{artist, title, album, year, why}]} where why is one line on what "
             "matches and vocals_why one line on where the vocal sits in them. No links. Crucible measures each on its 30-second preview against the song and leaves out any that don't fit "
             "(left_out in the answer, with why); if fewer than 3 are left, suggest others and post again (all of them). Then tell the "
-            "user, briefly; they add the file they own by dropping it on the REFERENCE lane." }));
+            "user, briefly; they add the file they own by dropping it on the SOUND lane, and that they don't need one: Crucible has built-in sounds there too." }));
         out->setProperty ("song", describeSong());
         if (onStage) { try { out->setProperty ("lineup", onStage ("lineup", {})); } catch (...) {} }
         out->setProperty ("length_seconds", round3 (session.length().inSeconds()));

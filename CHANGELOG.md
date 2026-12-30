@@ -7,6 +7,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - No build, CI or code chores, and nothing that isn't public yet.
 
 ## Next release
+- The SOUND lane under the tracks shows what the mix aims at, with the sound that best fits your stems picked for you. SUGGEST lists the built-in sounds first, then songs you could use as a reference.
 - Mix without a reference song: before MIX, pick a sound. Tight and Bright, Deep and Heavy, or Warm and Vintage, each with its own target and its own compressors, saturation, reverbs and drum room. Your own reference is still there as the fourth choice.
 - Picking another sound and pressing MIX starts over from the stems. The mix you had is kept in Mix > Mix Versions, so you can compare them.
 

@@ -1545,11 +1545,30 @@ public:
     static inline const juce::Identifier soundId { "cdSound" };
     int sound() const { return juce::jlimit (0, (int) soundProfiles().size(), (int) editPtr->state.getProperty (soundId, 0)); }
     juce::String soundName() const { return sound() == 0 ? juce::String() : juce::String (soundProfiles()[(size_t) (sound() - 1)].name); }
-    void setSound (int i)
+    /** byItself: Crucible's own pick (the best fit), which gives way to a later best fit; the user's never does. */
+    void setSound (int i, bool byItself = false)
     {
-        if (i == sound()) return;
+        editPtr->state.setProperty (soundAutoId, byItself, nullptr);
+        if (i == sound() && editPtr->state.hasProperty (soundId)) return;
         noteMixedToward();
         editPtr->state.setProperty (soundId, juce::jlimit (0, (int) soundProfiles().size(), i), nullptr);
+    }
+    static inline const juce::Identifier soundAutoId { "cdSoundAuto" }, bestFitId { "cdBestFit" }, bestWhyId { "cdBestFitWhy" };
+    /** Nobody has said what to mix toward yet: no reference song and no sound the user picked. */
+    bool soundOpen()
+    {
+        if (editPtr->state["cdStage"].toString().isNotEmpty()) return false;
+        if ((bool) editPtr->state[soundAutoId]) return true;
+        return sound() == 0 && references().isEmpty();
+    }
+    /** The sound that suits these stems best (0: not worked out yet), and why. */
+    int bestFit() const { return juce::jlimit (0, (int) soundProfiles().size(), (int) editPtr->state.getProperty (bestFitId, 0)); }
+    juce::String bestFitWhy() const { return editPtr->state[bestWhyId].toString(); }
+    void setBestFit (int i, const juce::String& why)
+    {
+        editPtr->state.setProperty (bestFitId, i, nullptr);
+        editPtr->state.setProperty (bestWhyId, why, nullptr);
+        if (i > 0 && soundOpen()) setSound (i, true);
     }
     juce::String referenceKey()
     {
@@ -1564,6 +1583,8 @@ public:
     void setActiveReference (const juce::File& f)
     {
         noteMixedToward();
+        if (sound() > 0) editPtr->state.setProperty (soundId, 0, nullptr);   // a song picked or added: the mix aims at it
+        editPtr->state.setProperty (soundAutoId, false, nullptr);
         for (auto r : editPtr->state.getChildWithName (refsId)) r.setProperty (activeId, resolve (r[fileId].toString()) == f, nullptr);
     }
 
