@@ -1470,25 +1470,42 @@ private:
 };
 
 //==============================================================================
-/** The reference lane: the session's reference songs, under the tracks. Never in the mix. */
+/** The SOUND lane, under the tracks: what the mix aims at. Three built-in sounds, or a reference song of the user's own
+    (never part of the mix). All of it shows from the start: a song is a choice, not something that's missing. */
 class ReferenceLane : public juce::Component, private juce::Timer
 {
 public:
-    static constexpr int height = 64;
+    static constexpr int height = 92;
     ReferenceLane (Session& s, View& v, ReferencePlayer& p) : session (s), view (v), player (p)
     {
         addAndMakeVisible (choose); addAndMakeVisible (add); addAndMakeVisible (remove); addAndMakeVisible (suggest);
-        suggest.setTooltip ("Ask Claude for reference songs that suit these stems: same genre, a similar tempo, line-up and sound");
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& b = sounds[(size_t) i];
+            b.getProperties().set ("redOn", true);
+            b.getProperties().set ("ring", true);
+            b.setTooltip (i < 3 ? juce::String (soundProfiles()[(size_t) i].words) + ". Built in: no reference song needed"
+                                : juce::String ("Mix toward a song of your own: add it with + ADD SONG, or drop it on this lane"));
+            b.onClick = [this, i]
+            {
+                if (i < 3) { if (onSound) onSound (i + 1); }
+                else if (session.references().isEmpty()) { if (onAdd) onAdd(); }
+                else if (onSound) onSound (0);
+                refresh();
+            };
+            addAndMakeVisible (b);
+        }
+        suggest.setTooltip ("Not sure? See which built-in sound suits these stems, and ask Claude for reference songs like yours");
         suggest.onClick = [this] { if (onSuggest) onSuggest(); };
-        choose.setTextWhenNothingSelected ("No reference yet");
+        choose.setTextWhenNothingSelected ("No reference song (optional)");
         choose.onChange = [this]
         {
             auto refs = session.references();
             const int i = choose.getSelectedItemIndex();
             const auto was = session.activeReference();
-            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); updateThumb(); if (onChanged) onChanged (was); }
+            if (juce::isPositiveAndBelow (i, refs.size())) { session.setActiveReference (refs[i]); refresh(); if (onChanged) onChanged (was); }
         };
-        add.setTooltip ("Add reference songs (they're never part of the mix)");
+        add.setTooltip ("Add a reference song (it's never part of the mix)");
         remove.setTooltip ("Remove this reference from the session");
         add.onClick = [this] { if (onAdd) onAdd(); };
         remove.onClick = [this]
@@ -1502,11 +1519,30 @@ public:
         startTimerHz (4);
     }
     std::function<void()> onAdd, onSuggest;
+    std::function<void (int)> onSound;            // 0 the reference song, 1 to 3 a sound
     std::function<void (juce::File)> onChanged;   // with the reference it was before
     bool listening = false;
+    /** For the tests: which choice is lit (0 to 3: the last is MY REFERENCE; -1 none), and the lane's words. */
+    int lit() const { for (int i = 0; i < 4; ++i) if (sounds[(size_t) i].getToggleState()) return i; return -1; }
+    bool everythingShows() const { return add.isVisible() && suggest.isVisible() && sounds[0].isVisible() && sounds[3].isVisible(); }
+    juce::String words() const
+    {
+        const int s = session.sound();
+        if (s == 0) return "Add a song you'd like your mix to sound like (drop it here), or pick a built-in sound above: then no song is needed.";
+        return juce::String (soundProfiles()[(size_t) (s - 1)].words) + ". Built in: no reference song needed."
+               + (session.bestFit() == s && session.bestFitWhy().isNotEmpty() ? " Best fit: " + session.bestFitWhy() + "." : juce::String());
+    }
 
     void refresh()
     {
+        const int s = session.sound(), best = session.bestFit();
+        const bool hasRef = ! session.references().isEmpty();
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& b = sounds[(size_t) i];
+            b.setToggleState (i == 3 ? s == 0 && hasRef : s == i + 1, juce::dontSendNotification);
+        }
+        if (best != shownBest) { shownBest = best; resized(); }
         auto refs = session.references();
         if (refs == shownRefs && session.activeReference() == shownActive) { updateThumb(); repaint(); return; }
         shownRefs = refs; shownActive = session.activeReference();
@@ -1525,15 +1561,21 @@ public:
         g.setColour (neo::well.withAlpha (0.9f)); g.fillRect (r);
         g.setColour (neo::edge); g.drawHorizontalLine (0, 0, (float) getWidth());
         auto left = r.removeFromLeft (TracksArea::headerW);
-        g.setFont (neo::caps (9.5f)); g.setColour (listening ? neo::magenta : neo::textFaint);
-        g.drawText (listening ? "HEARING THE REFERENCE" : "REFERENCE", left.reduced (16, 4).removeFromTop (14), juce::Justification::centredLeft);
+        g.setFont (neo::caps (9.5f)); g.setColour (listening ? neo::magenta : neo::amber);
+        g.drawText (listening ? "HEARING THE REFERENCE" : "SOUND TO MIX TOWARD", left.reduced (16, 4).removeFromTop (14), juce::Justification::centredLeft);
         if (listening && std::abs (player.getMatchDb (ReferencePlayer::reference)) > 0.05)
             g.drawText ("MATCHED " + juce::String (player.getMatchDb (ReferencePlayer::reference), 1) + " DB", left.reduced (16, 4).removeFromTop (14), juce::Justification::centredRight);
-        // its waveform along the timeline, from 0:00 like the stems
-        auto lane = r.reduced (0, 6);
+        if (! bestTag.isEmpty())
+        {
+            g.setColour (neo::amber.withAlpha (0.16f)); g.fillRoundedRectangle (bestTag.toFloat(), 3.0f);
+            g.setFont (neo::caps (8.5f)); g.setColour (neo::amber);
+            g.drawText ("BEST FIT", bestTag, juce::Justification::centred);
+        }
+        // the reference's waveform along the timeline, from 0:00 like the stems; or a line about the sound picked
+        auto lane = r.withTrimmedTop (buttonsBottom).reduced (0, 4);
         g.saveState();
         g.reduceClipRegion (lane);
-        if (thumb != nullptr && thumb->getTotalLength() > 0)
+        if ((session.sound() == 0 || listening) && thumb != nullptr && thumb->getTotalLength() > 0)
         {
             const double len = thumb->getTotalLength();
             auto area = juce::Rectangle<int> (lane.getX() + view.x (0.0), lane.getY(), (int) std::round (len * view.pps), lane.getHeight());
@@ -1548,21 +1590,36 @@ public:
         }
         else
         {
-            g.setColour (neo::textFaint); g.setFont (neo::font (12.0f));
-            g.drawText ("Add a song you'd like your mix to sound like (drop it here, or SUGGEST for ideas). Hold REF (or R) to hear it in place of your mix, matched in loudness.",
-                        lane.reduced (12, 0), juce::Justification::centredLeft, true);
+            g.setColour (neo::textDim); g.setFont (neo::font (12.5f));
+            g.drawFittedText (words(), lane.reduced (12, 0), juce::Justification::centredLeft, 2);
         }
         g.restoreState();
     }
     void resized() override
     {
-        auto left = getLocalBounds().removeFromLeft (TracksArea::headerW).reduced (12, 6);
+        auto all = getLocalBounds();
+        auto left = all.removeFromLeft (TracksArea::headerW).reduced (12, 6);
         left.removeFromTop (16);
         auto row = left.removeFromTop (26);
+        suggest.setBounds (row.removeFromLeft ((row.getWidth() - 4) / 2)); row.removeFromLeft (4);
+        add.setBounds (row);
+        left.removeFromTop (4);
+        row = left.removeFromTop (26);
         remove.setBounds (row.removeFromRight (26)); row.removeFromRight (4);
-        add.setBounds (row.removeFromRight (26)); row.removeFromRight (4);
-        suggest.setBounds (row.removeFromRight (74)); row.removeFromRight (4);
         choose.setBounds (row);
+        // the four choices, always in view (they don't scroll with the timeline)
+        auto top = all.removeFromTop (buttonsBottom).reduced (10, 0).withTrimmedTop (8);
+        const bool small = top.getWidth() < 620;   // a small window: one-word names, and the best fit is said in the line below
+        const int tagW = session.bestFit() > 0 && ! small ? 62 : 0;
+        const int w = juce::jlimit (40, 170, (top.getWidth() - tagW - 3 * 6) / 4);
+        for (int i = 0; i < 4; ++i) sounds[(size_t) i].setButtonText (nameOf (i, small));
+        bestTag = {};
+        for (int i = 0; i < 4; ++i)
+        {
+            sounds[(size_t) i].setBounds (top.removeFromLeft (w));
+            if (tagW > 0 && i == session.bestFit() - 1) bestTag = top.removeFromLeft (tagW).reduced (4, 5);
+            top.removeFromLeft (6);
+        }
     }
 
 private:
@@ -1581,7 +1638,17 @@ private:
     View& view;
     ReferencePlayer& player;
     juce::ComboBox choose;
-    juce::TextButton add { "+" }, remove { "X" }, suggest { "SUGGEST" };
+    static constexpr int buttonsBottom = 36;
+    static juce::String nameOf (int i, bool small)
+    {
+        if (i == 3) return small ? "REFERENCE" : "MY REFERENCE";
+        const auto n = juce::String (soundProfiles()[(size_t) i].name).toUpperCase();
+        return small ? n.fromLastOccurrenceOf (" ", false, false) : n;
+    }
+    juce::TextButton add { "+ ADD SONG" }, remove { "X" }, suggest { "SUGGEST" };
+    std::array<juce::TextButton, 4> sounds;
+    juce::Rectangle<int> bestTag;
+    int shownBest = 0;
     std::unique_ptr<te::SmartThumbnail> thumb;
     juce::File thumbFile, shownActive;
     juce::Array<juce::File> shownRefs;
@@ -1799,6 +1866,7 @@ public:
                 menuItemSelected (420 + i, 0);
                 for (auto* q : { &side.getChanges(), &masterPage.getChanges() }) q->previewChanged();
             };
+            p->onUseSound = [this] (int i) { pickSound (i); };
             p->onDecide = [this] (const juce::String& cmd, const juce::String& id)
             {
                 try { control.run (cmd, obj ({ { "change", id } })); } catch (const std::exception&) {}
@@ -1812,6 +1880,7 @@ public:
         refLane.onAdd = [this] { browseReferences(); };
         refLane.onSuggest = [this] { askForSuggestions(); };
         refLane.onChanged = [this] (juce::File was) { referenceChanged (was); };
+        refLane.onSound = [this] (int i) { pickSound (i); };
         for (auto* b : { (juce::Component*) &beforeBtn, (juce::Component*) &refBtn }) addAndMakeVisible (*b);
         beforeBtn.setColour (juce::TextButton::buttonOnColourId, neo::amber.withAlpha (0.55f));
         beforeBtn.setColour (juce::TextButton::buttonDown, neo::amber.withAlpha (0.55f));
@@ -2096,7 +2165,7 @@ public:
         if (! lossy.isEmpty())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Lossless stems only",
                 juce::String (losslessNote) + "\n\nLeft out: " + lossy.joinIntoString (", ")
-                + "\n\n(A reference song can be an MP3: add it in the REFERENCE lane.)");
+                + "\n\n(A reference song can be an MP3: add it in the SOUND lane.)");
         auto* t = laneTrackAt ({ x, y });
         dropLane = nullptr;
         if (files.isEmpty()) { repaint(); return; }
@@ -2294,6 +2363,7 @@ public:
         }
         side.setVisible (! all.isEmpty());
         refLane.refresh();
+        findBestSound();
         side.refreshChanges();
         viewport.setVisible (! session.tracks().isEmpty());   // empty: the drop hint shows instead
         layoutArea();
@@ -2441,14 +2511,14 @@ private:
         juce::Path d; const float dash[] { 9.0f, 7.0f };
         juce::PathStrokeType (1.5f).createDashedStroke (d, p, dash, 2);
         g.setColour (neo::edgeHi); g.fillPath (d);
-        auto c = r.withSizeKeepingCentre (560, 120);
+        auto c = r.withSizeKeepingCentre (juce::jmin (640.0f, r.getWidth() - 20.0f), 142);
         g.setColour (neo::text); g.setFont (neo::caps (20.0f));
         g.drawText ("DROP YOUR STEMS HERE", c.removeFromTop (40).toNearestInt(), juce::Justification::centred);
         g.setColour (neo::textDim); g.setFont (neo::font (13.5f));
-        g.drawText ("Lossless stems (WAV, AIFF, FLAC or CAF), or a whole folder. Each stem gets its own track at 0:00.",
-                    c.removeFromTop (26).toNearestInt(), juce::Justification::centred);
-        g.drawText ("To line a stem up, hold Cmd (Ctrl on Windows) and drag its clip. The reference song goes in the REFERENCE lane below.",
-                    c.removeFromTop (22).toNearestInt(), juce::Justification::centred);
+        for (auto* line : { "Lossless stems (WAV, AIFF, FLAC or CAF), or a whole folder. Each stem gets its own track at 0:00.",
+                            "To line a stem up, hold Cmd (Ctrl on Windows) and drag its clip.",
+                            "Below, pick a built-in sound to mix toward, or add a reference song of your own." })
+            g.drawFittedText (line, c.removeFromTop (24).toNearestInt(), juce::Justification::centred, 1);
     }
 
     //==============================================================================
@@ -2881,6 +2951,11 @@ private:
     void referenceChanged (const juce::File& was)
     {
         refPlayer.setReference (session.activeReference());
+        if (session.activeReference() == juce::File() && session.sound() == 0 && autoMix.stage() == "stems")
+        {   // the only song was taken away: back to the sound that suits the stems
+            session.setSound (juce::jmax (1, session.bestFit()), true);
+            refLane.refresh();
+        }
         if (session.activeReference() == was || ! autoMix.startsOver()) { checkReferenceFit(); return; }
         juce::Component::SafePointer<DawView> safe (this);
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Change the reference?", StageBar::startOverWords(),
@@ -2889,7 +2964,69 @@ private:
                 if (safe != nullptr) safe->answerReferenceChange (r == 1, was);
             }));
     }
+    /** CANCEL after a new song or sound: the mix's own sound again, when it was made toward one. */
+    void soundOfTheMix()
+    {
+        const auto toward = session.edit().state[Session::mixedTowardId].toString();
+        if (toward.startsWith ("Sound/")) session.setSound (juce::jmax (0, AutoMix::soundByName (toward.fromFirstOccurrenceOf ("/", false, false))));
+    }
+    /** Which built-in sound suits the stems, worked out off the message thread whenever the stems change (before a mix).
+        It's what the mix aims at until the user picks something. */
+    void findBestSound()
+    {
+        if (autoMix.stage() != "stems" || session.tracks().isEmpty()) return;
+        juce::var ses;
+        try { ses = control.run ("session", {}); } catch (...) { return; }
+        juce::String sig;
+        if (auto* ts = ses["tracks"].getArray())
+            for (auto& t : *ts)
+            {
+                sig << t["name"].toString() << "|" << t["role"].toString() << "|" << (int) (bool) t["mute"];
+                if (auto* cs = t["clips"].getArray()) for (auto& c : *cs) sig << c["file"].toString() << c["start"].toString();
+            }
+        if (sig == bestFor) return;
+        bestFor = sig;
+        const double bpm = session.tempo();
+        juce::Component::SafePointer<DawView> safe (this);
+        juce::Thread::launch ([safe, ses, sig, bpm]
+        {
+            const auto r = RefFit::bestSound (ses, bpm);
+            juce::MessageManager::callAsync ([safe, r, sig]
+            {
+                if (safe == nullptr || safe->bestFor != sig || safe->autoMix.stage() != "stems") return;
+                safe->session.setBestFit ((int) r["sound"], r["why"].toString());
+                safe->refLane.refresh();
+                safe->side.refreshChanges();
+                safe->stageBar.repaint();
+            });
+        });
+    }
+    juce::String bestFor;
 public:
+    const ReferenceLane& soundLane() const { return refLane; }
+    /** A sound picked on the lane or in SUGGEST's list (0: the reference song). On a mixed song it means the next MIX
+        starts over: said first, and CANCEL goes back. */
+    void pickSound (int i)
+    {
+        if (autoMix.isRunning() || i == session.sound()) { if (! autoMix.isRunning()) session.setSound (i); return; }
+        session.setSound (i);
+        soundShown();
+        if (! autoMix.startsOver()) return;
+        juce::Component::SafePointer<DawView> safe (this);
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Change the sound?", StageBar::startOverWords (true),
+            "START OVER", "CANCEL", nullptr, juce::ModalCallbackFunction::create ([safe] (int r) { if (safe != nullptr) safe->answerSoundChange (r == 1); }));
+    }
+    void answerSoundChange (bool yes)
+    {
+        if (yes) { stageBar.toldFor = session.referenceKey(); stageBar.setPage ("mix"); }
+        else
+        {
+            const auto toward = session.edit().state[Session::mixedTowardId].toString();
+            if (toward.startsWith ("Sound/")) soundOfTheMix(); else session.setSound (0);
+        }
+        soundShown();
+    }
+    void soundShown() { refLane.refresh(); side.refreshChanges(); stageBar.repaint(); repaint(); }
     juce::String pageShown() const { return stageBar.getPage(); }
     void answerReferenceChange (bool yes, const juce::File& was)
     {
@@ -2903,6 +3040,7 @@ public:
             if (was == juce::File()) session.removeReference (session.activeReference());   // there wasn't one: none again
             else if (session.references().contains (was)) session.setActiveReference (was);
             else session.addReference (was);   // it was taken off the list: back on
+            soundOfTheMix();
             refLane.refresh();
             refPlayer.setReference (session.activeReference());
         }
@@ -3315,14 +3453,18 @@ private:
     /** SUGGEST: asks Claude for reference songs in the stems' own genre; they show in CHANGES. */
     void askForSuggestions()
     {
+        session.edit().state.setProperty ("cdSoundsShown", true, nullptr);   // the built-in sounds, first in the list
+        side.show (true);
+        side.refreshChanges();
         control.run ("suggest", obj ({ { "action", "request" } }));
         if (ClaudeApi::on()) { apiSuggest(); return; }
         const juce::String prompt = "In Crucible, suggest reference songs for this song.";
         juce::SystemClipboard::copyTextToClipboard (prompt);
         side.show (true);
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Reference suggestions",
-            "Claude will suggest 3 to 5 released songs in the same genre as your stems, with a similar tempo, line-up and sound, "
-            "each with the reason. They show in CHANGES; add the one you like by dropping your copy on the REFERENCE lane.\n\n"
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Suggestions",
+            "You don't need a reference song: CHANGES now lists Crucible's built-in sounds, with the one that suits your stems first.\n\n"
+            "If you'd rather aim at a song, Claude will suggest 3 to 5 released songs in the same genre as your stems, with a similar tempo, line-up and sound, "
+            "each with the reason. They show in CHANGES; add the one you like by dropping your own copy on the SOUND lane. Listen to its preview before you buy one.\n\n"
             "If Claude isn't working in Crucible right now, paste this to Claude (copied for you): \u201c" + prompt + "\u201d"
             + juce::String (aiShown ? "" : "\n\nThe CLAUDE light is off: Claude isn't connected to Crucible right now."));
         repaint();

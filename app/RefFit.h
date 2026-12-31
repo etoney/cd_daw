@@ -9,6 +9,7 @@
 // against the reference: the low end, the top end and how much the loudness moves. A gap a mix can't close is flagged,
 // in CHANGES, before MIX works toward it. It reads files only, so it runs off the message thread.
 #include "Analysis.h"
+#include "SoundProfiles.h"
 
 #if JUCE_WINDOWS
 /** MediaFoundationDecode.cpp: decodes an audio file (AAC .m4a included) to interleaved floats. */
@@ -115,6 +116,56 @@ struct RefFit
         o->getProperty ("ref").getDynamicObject()->setProperty ("band_share_db", bands (ref));
         o->getProperty ("ref").getDynamicObject()->setProperty ("loudness_range_lu", std::round (ref.lra * 10.0) / 10.0);
         return result;
+    }
+
+    /** Which built-in sound suits the stems best, before anything is mixed: {sound (1 to 3, 0 when it can't tell), why}.
+        A first, rough rule: the sound whose tone is nearest to the stems as they come, leaning on the line-up and the
+        tempo. Reads files only, so it runs off the message thread. */
+    static juce::var bestSound (const juce::var& session, double bpm)
+    {
+        double sr = 0;
+        auto sum = rawSum (session, sr);
+        if (sum.getNumSamples() == 0 || sr <= 0) return soundVar (0, {});
+        const auto song = analysis::measure (sum, sr);
+        if (! song.ok) return soundVar (0, {});
+        int heavy = 0, soft = 0;
+        if (auto* ts = session["tracks"].getArray())
+            for (auto& t : *ts)
+            {
+                if (isDi (t["name"].toString())) continue;
+                const auto role = t["role"].toString();
+                if (role == "Rhythm Guitar") ++heavy;
+                if (role == "Acoustic Guitar" || role == "Piano" || role == "Strings") ++soft;
+            }
+        return pickSound (song, heavy, soft, bpm);
+    }
+    static juce::var soundVar (int sound, const juce::String& why)
+    {
+        auto* o = new juce::DynamicObject(); juce::var v (o);
+        o->setProperty ("sound", sound); o->setProperty ("why", why);
+        return v;
+    }
+    static juce::var pickSound (const Measure& song, int heavyGuitars, int softParts, double bpm)
+    {
+        std::array<double, 3> off {};
+        for (size_t i = 0; i < off.size(); ++i)
+        {
+            for (int k = 0; k < Measure::numBands; ++k) off[i] += juce::jmin (8.0, std::abs (song.share[k] - soundProfiles()[i].share[k]));
+            off[i] /= Measure::numBands;
+        }
+        const bool fast = bpm >= 140.0, slow = bpm > 0 && bpm <= 95.0, soft = softParts > heavyGuitars, wall = heavyGuitars >= 3;
+        if (fast) off[0] -= 0.4;
+        if (slow && ! soft) off[1] -= 0.4;
+        if (wall) off[1] -= 0.4;
+        if (soft) off[2] -= 0.8;
+        const int best = (int) (std::min_element (off.begin(), off.end()) - off.begin());
+        juce::StringArray why;
+        why.add ("its tone is " + juce::String (best == 0 ? "bright" : best == 1 ? "low and heavy" : "round and warm") + ", like your stems");
+        if (best == 0 && fast) why.set (0, "the song is fast, and this keeps quick parts clear");
+        if (best == 1 && wall) why.set (0, "it suits a wall of rhythm guitars");
+        else if (best == 1 && slow) why.set (0, "the song is slow, with room for weight");
+        if (best == 2 && soft) why.set (0, "it suits acoustic guitar, piano and strings");
+        return soundVar (best + 1, why[0]);
     }
 
     /** Puts a check's result where CHANGES shows it (a poor fit only; a good one clears the card). */

@@ -2019,12 +2019,18 @@ private:
         }
         const auto ref = session.activeReference();
         Measure refM;
-        if (ref.existsAsFile())
+        if (const int i = session.sound(); i > 0)
+        {   // a sound was picked: the numbers it stands for
+            refM = soundProfiles()[(size_t) (i - 1)].measure();
+            out->setProperty ("reference", obj ({ { "file", "no song: the user picked the sound '" + session.soundName() + "' (" + soundProfiles()[(size_t) (i - 1)].words
+                                                            + "). These are its target numbers; it also chose the starting effects" }, { "measure", measureVar (refM) } }));
+        }
+        else if (ref.existsAsFile())
         {
             refM = analysis::measureFile (ref);
             if (refM.ok) out->setProperty ("reference", obj ({ { "file", ref.getFileName() }, { "measure", measureVar (refM) } }));
         }
-        else out->setProperty ("reference", "none yet: ask the user for a song to aim at (the REF lane)");
+        else out->setProperty ("reference", "none yet: the user can pick a built-in sound (the SOUND lane; daw_stage sound) or add a song to aim at");
         if (stage != "before_mix" && ! session.tracks().isEmpty())
         {
             auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("crucible-review-mix.wav");
@@ -2061,7 +2067,7 @@ private:
     juce::var measured;
 
     //==============================================================================
-    // Reference suggestions: the user presses SUGGEST in the REFERENCE lane; Claude reads the song's profile (context),
+    // Reference suggestions: the user presses SUGGEST in the SOUND lane; Claude reads the song's profile (context),
     // picks real songs in the stems' own genre and posts them, shown in CHANGES. No links: the user adds the file.
     juce::var suggestCmd (const juce::var& a)
     {
@@ -2171,7 +2177,7 @@ private:
             "Post them: suggest {action: post, genre, vocals, vocals_why, suggestions: [{artist, title, album, year, why}]} where why is one line on what "
             "matches and vocals_why one line on where the vocal sits in them. No links. Crucible measures each on its 30-second preview against the song and leaves out any that don't fit "
             "(left_out in the answer, with why); if fewer than 3 are left, suggest others and post again (all of them). Then tell the "
-            "user, briefly; they add the file they own by dropping it on the REFERENCE lane." }));
+            "user, briefly; they add the file they own by dropping it on the SOUND lane, and that they don't need one: Crucible has built-in sounds there too." }));
         out->setProperty ("song", describeSong());
         if (onStage) { try { out->setProperty ("lineup", onStage ("lineup", {})); } catch (...) {} }
         out->setProperty ("length_seconds", round3 (session.length().inSeconds()));

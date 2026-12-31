@@ -116,7 +116,7 @@
   <a href="#start">Getting started</a>
   <a href="#window">The window</a>
   <a href="#stems">Stems and tracks</a>
-  <a href="#reference">The reference song</a>
+  <a href="#reference">The sound to mix toward</a>
   <a href="#sections">Song sections</a>
   <a href="#flow">MIX, your turn, REFINE, MASTER</a>
   <a href="#chain">The chain</a>
@@ -132,7 +132,7 @@
 
 <main>
 <section class="cover" aria-label="Cover">
-  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.0.10</span></div>
+  <div class="cover-top"><span>CASTLE DANGER MUSIC COMPANY</span><span id="version">VERSION 1.1.0</span></div>
   <div class="cover-mid">
     <img class="cover-c" src="img/c.png" alt="The Crucible C">
     <h1 class="cover-title">CRUCIBLE</h1>
@@ -144,9 +144,9 @@
   <div class="cover-bottom"><span>MIX &nbsp;·&nbsp; REFINE &nbsp;·&nbsp; MASTER &nbsp;·&nbsp; WITH CLAUDE</span><span>CASTLEDANGERMUSIC.COM</span></div>
 </section>
 <header class="hero">
-  <p style="margin-top:0">Crucible takes your stems or multi-tracks and a reference song and turns them into a finished mix and master. It mixes toward the reference, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
+  <p style="margin-top:0">Crucible takes your stems or multi-tracks and turns them into a finished mix and master. It mixes toward a built-in sound or a reference song of your own, stops for your changes, fits the rest around what you changed, then masters in stages to the loudness you pick. Claude can work alongside it: reviewing the mix, suggesting references, and making changes you agree to.</p>
   <p><b>Stems or multi-tracks?</b> Either, or both in one session. Multi-tracks are the separate recorded tracks: each drum mic, each guitar take, each vocal. Stems are groups already mixed together: the whole kit, all the guitars, all the backing vocals. Crucible reads what's on each file and treats it as that. From here on this guide says "stems" for both, as Crucible's own buttons do.</p>
-  <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v1.0. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
+  <p style="font-size:13px;color:var(--faint);margin-bottom:0">Written for v1.1. On Windows, read <kbd>Cmd</kbd> as <kbd>Ctrl</kbd> and <kbd>Option</kbd> as <kbd>Alt</kbd>.</p>
 </header>
 
 <section id="keys">
@@ -192,8 +192,8 @@
   <ol class="steps">
     <li><b>NEW PROJECT.</b> Name it, choose whether to copy the stems into the project folder (recommended), then choose where the folder goes.</li>
     <li><b>Add your stems or multi-tracks.</b> Drop them (or a whole folder) on the window, or use <span class="pill">ADD STEMS</span>.</li>
-    <li><b>Add a reference song</b>: a released song you want your mix to sound like. Drop it on the REFERENCE lane, or press <span class="pill">SUGGEST</span> for ideas.</li>
-    <li><b>Press START MIX.</b> It asks two things first: pitch correction (on unless you turn it off), and where the vocals sit. Then Crucible mixes toward the reference, and it's your turn.</li>
+    <li><b>Check the sound to mix toward.</b> Crucible picks the built-in sound that best fits your stems, so you can go straight to MIX. Pick another in the SOUND lane under the tracks, or drop in a released song you want your mix to sound like.</li>
+    <li><b>Press START MIX.</b> It asks three things first: the sound to mix toward, pitch correction (on unless you turn it off), and where the vocals sit. Then Crucible mixes, and it's your turn.</li>
   </ol>
   <h3>A project that moved</h3>
   <p>If you move or rename a project's folder, the list shows it as <i>Not found</i>. Click it (or right-click › <b>Locate…</b>) and point at the project's new folder or its <i>.crucible</i> file. The list follows it to the new place and the project opens, its stems included. Right-click › <b>Remove from this list</b> only takes it off the list; the files stay where they are.</p>
@@ -211,7 +211,7 @@
     <li><span>6</span><b>Tracks and buses.</b> Each stem with its level, pan, mute, solo and type. BUS groups them by instrument; MASTER BUS shows the master's chain; ADD STEMS.</li>
     <li><span>7</span><b>The ruler.</b> Time, the loop strip along the top, and the song sections along the bottom.</li>
     <li><span>8</span><b>The side panel.</b> CHAIN (the picked track's, bus's or master's effects) and CHANGES (every change MIX, REFINE and MASTER made, each with its reason; the ones Claude made, from a review or working in Crucible, are marked <i>BY CLAUDE</i> in amber), with the spectrum pinned underneath.</li>
-    <li><span>9</span><b>The REFERENCE lane.</b> The reference songs, SUGGEST, add and remove.</li>
+    <li><span>9</span><b>The SOUND lane.</b> What the mix aims at: the three built-in sounds, or your own reference song. SUGGEST, add and remove.</li>
     <li><span>10</span><b>The bottom strip.</b> Loudness (3 s and so far), true peak (the mix ends at −6 dBFS), stereo correlation, the build number, the output level and the zoom.</li>
   </ul>
   <div class="tip"><b>IN THE MENUS.</b> Review, the report, versions, export, snap to beats and the audio settings live in the menu bar (Mix, File and Transport). With Snap to Beats on (the default), a clip you move, the loop's edges and a marker you drag land on the nearest beat.</div>
@@ -221,7 +221,7 @@
   <h2>Stems and tracks</h2>
   <figure><img src="img/empty.jpg" alt="An empty session saying Drop your stems here"><figcaption>An empty session: drop your stems or multi-tracks anywhere on the window.</figcaption></figure>
   <ul>
-    <li><b>Lossless only.</b> Stems and multi-tracks must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A files are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3, but a lossless copy is strongly recommended: see <a href="#reference">The reference song</a>.)</li>
+    <li><b>Lossless only.</b> Stems and multi-tracks must be WAV, AIFF, FLAC or CAF. MP3, OGG and M4A files are refused with a note, because they've thrown away detail before the mix starts. (The reference song can be an MP3, but a lossless copy is strongly recommended: see <a href="#reference">The sound to mix toward</a>.)</li>
     <li><b>Each file gets its own track</b> at 0:00. Drop one file onto an existing track to put it there, where you dropped it.</li>
     <li><b>Track types come from the names</b> (Kick, Snare, Lead Vox, Gtr L…). Check them: click the type under a track's name, or use the WHAT'S ON IT box in the chain panel. The type tells Crucible and Claude what the track should sound like, and sets its colour.</li>
     <li><b>DI tracks are muted</b> (a bass or guitar DI next to its amp track): they're for re-amping, not the mix.</li>
@@ -237,12 +237,27 @@
 </section>
 
 <section id="reference">
-  <h2>The reference song</h2>
-  <p>MIX aims at the reference: its tone, its balance, how dense and how wide it is. Pick a released song in the same genre, with a similar band and energy first (if your band plays through most of the song, so should the reference's), then a similar sound and tempo, that you think sounds great.</p>
+  <h2>The sound to mix toward</h2>
+  <p>MIX needs something to aim at: a tone, a balance, how dense and how wide the mix should be. That can be one of Crucible's built-in sounds or a reference song of your own. You don't need a song. Both are in the SOUND lane, under the tracks.</p>
+  <figure><img src="img/soundlane.jpg" alt="The SOUND lane with the three built-in sounds, the best fit marked, and MY REFERENCE"><figcaption>The SOUND lane: the sound in use is lit, with BEST FIT beside the one that suits your stems.</figcaption></figure>
+  <h3>The built-in sounds</h3>
+  <table>
+    <tr><td><b>Tight and Bright</b></td><td>Bite and clarity: quick compressors, sharp drum hits, a short bright reverb.</td></tr>
+    <tr><td><b>Deep and Heavy</b></td><td>Weight: the most low end, tube and tape, a big drum room.</td></tr>
+    <tr><td><b>Warm and Vintage</b></td><td>Round and smooth: slow compressors, tape, a longer dark reverb.</td></tr>
+  </table>
   <ul>
-    <li><b>Add it</b> by dropping the file on the REFERENCE lane (it lights up and says <i>Drop to add as a reference</i>), or with <span class="pill">+</span>. Use a lossless copy if you can (see below); an MP3 or AAC is accepted. You can keep several and switch between them in the lane's list; <span class="pill">X</span> removes one.</li>
+    <li><b>Best fit.</b> When you add stems, Crucible measures them, picks the sound that suits them and says why. It's only a starting point: click any other one.</li>
+    <li><b>Each sound has its own effects,</b> not just its own tone: the kinds of compressor and saturation, the reverbs and the drum balance change with it.</li>
+    <li><b>Try more than one.</b> Pick another sound after a mix and the next MIX starts over from the stems. The mix you had is kept in Mix › Mix Versions, so you can compare them.</li>
+    <li><b>SUGGEST</b> lists the built-in sounds first, the best fit on top, each with <b>USE</b>. Reference songs to consider come under them.</li>
+  </ul>
+  <h3>Your own reference song</h3>
+  <p>Mixing toward a song works as it always has. Add one and <b>MY REFERENCE</b> lights up; click a built-in sound to go back to it. Pick a released song in the same genre, with a similar band and energy first (if your band plays through most of the song, so should the reference's), then a similar sound and tempo, that you think sounds great.</p>
+  <ul>
+    <li><b>Add it</b> by dropping the file on the SOUND lane (it lights up and says <i>Drop to add as a reference</i>), or with <span class="pill">+ ADD SONG</span>. Use a lossless copy if you can (see below); an MP3 or AAC is accepted. You can keep several and switch between them in the lane's list; <span class="pill">X</span> removes one.</li>
     <li><b>Hold REF</b> (or <kbd>R</kbd>) to hear it in place of your mix, from the same spot and matched in loudness, so you compare the sound, not the volume.</li>
-    <li><b>SUGGEST</b> asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with the same kind of band and energy, then a similar sound and tempo, each with why it fits. Before they're listed, Crucible measures each one on its free 30-second preview from Apple against your song and leaves out any that don't fit, so you don't buy a song only to find it's a poor reference. Each says <i>Checked on a 30-second preview</i>, or that no preview could be found. They appear in CHANGES, each with <b>PLAY</b> to hear the preview it was checked on (your song stops while it plays; press again, or play your song, to stop it). Crucible can't download whole songs: drop your own copy of the one you like on the lane.</li>
+    <li><b>SUGGEST</b> also asks Claude for 3 to 5 released songs in your stems' own genre (any genre) with the same kind of band and energy, then a similar sound and tempo, each with why it fits. Before they're listed, Crucible measures each one on its free 30-second preview from Apple against your song and leaves out any that don't fit, so you don't buy a song only to find it's a poor reference. Each says <i>Checked on a 30-second preview</i>, or that no preview could be found. They appear in CHANGES, each with <b>PLAY</b> to hear the preview it was checked on (your song stops while it plays; press again, or play your song, to stop it). Crucible can't download whole songs: drop your own copy of the one you like on the lane.</li>
     <li><b>The reference check.</b> When you add or pick a reference, Crucible measures it against your stems: the low end, the top end and how much the loudness moves. If it's far off (a piano ballad for a full-band song, say), an amber <i>REFERENCE CHECK</i> card at the top of CHANGES says what's off, before MIX starts. MIX also stops moving a band that isn't getting closer pass after pass, rather than cutting or boosting more and more tracks to chase it, and adds it to that card when the gap is a big one.</li>
   </ul>
   <div class="tip"><b>USE A LOSSLESS REFERENCE.</b> We strongly recommend a WAV, AIFF, FLAC or ALAC copy of the reference (a CD rip, a download from Bandcamp or Qobuz, or a lossless purchase), not an MP3, AAC or a recording from a streaming service. Crucible measures the reference closely and mixes and masters toward those numbers, so whatever the file has lost is copied into your song:
@@ -253,7 +268,7 @@
       <li><b>Detail is smeared.</b> Quiet details, transients and reverb tails are what lossy coding throws away first, so the reference's tone and density read differently from the real master.</li>
     </ul>
     The same reasoning is why stems must be lossless. If an MP3 is all you have, pick one at 320 kbps; Crucible will still work, but treat its tone and width matches as a rough guide.</div>
-  <figure><img src="img/suggestions.jpg" style="max-width:420px" alt="Reference suggestions in CHANGES"><figcaption>Reference suggestions, each with what matches.</figcaption></figure>
+  <figure><img src="img/suggestions.jpg" style="max-width:420px" alt="The built-in sounds and reference suggestions in CHANGES"><figcaption>SUGGEST: the built-in sounds first, then songs you could use, each with why it fits.</figcaption></figure>
 </section>
 
 <section id="sections">
@@ -275,11 +290,13 @@
   <h2>MIX, your turn, REFINE, MASTER</h2>
   <figure><img src="img/stagebar.jpg" alt="The steps bar with MIX, YOUR TURN, REFINE, MASTER, START and LAZY"><figcaption>The steps: click one to go there, then START. Nothing runs until you press START.</figcaption></figure>
   <div class="grid2">
-    <div class="card"><h3 style="margin-top:0">1 · MIX</h3><p>Mutes DI tracks, adds the lead-in and tail, moves any stem that came out a little late or early back in time with the drums, cleans up the bleed between parts, lines up the drum mics, sets every stem's level (gain staging), builds each track's chain for its type and each bus's chain, then works in passes (balance, tone, dynamics, pans) toward the reference until it stops getting closer. It ends with the mix's true peak at −6 dBFS, room for mastering. No approvals: it just runs.</p></div>
+    <div class="card"><h3 style="margin-top:0">1 · MIX</h3><p>Mutes DI tracks, adds the lead-in and tail, moves any stem that came out a little late or early back in time with the drums, cleans up the bleed between parts, lines up the drum mics, sets every stem's level (gain staging), builds each track's chain for its type and each bus's chain, then works in passes (balance, tone, dynamics, pans) toward the sound you picked (or your reference) until it stops getting closer. It ends with the mix's true peak at −6 dBFS, room for mastering. No approvals: it just runs.</p></div>
     <div class="card"><h3 style="margin-top:0">2 · Your turn</h3><p>Change anything: levels, pans, effects, sections, notes. Listen against REF and BEFORE. In API Mode, Claude has already checked the mix and fixed what it found.</p></div>
     <div class="card"><h3 style="margin-top:0">3 · REFINE</h3><p>Keeps every change you made exactly as you left it and fits the rest of the mix around them. An effect you (or Claude, with your OK) took out stays out; one that went missing any other way is put back, and the report says so. When it's done, a copy of the refined mix (no mastering, true peak −6 dBFS) goes in the exports folder and the folder opens.</p></div>
     <div class="card"><h3 style="margin-top:0">4 · MASTER</h3><p>Opens the mastering page and climbs to your main target in 2 to 4 gentle stages. When it's done the master is exported, its folder opens, and Claude is asked to review it.</p></div>
   </div>
+  <h3>Before MIX</h3>
+  <figure><img src="img/beforemix.jpg" style="max-width:420px" alt="The screen before MIX with the sound, pitch correction and vocal placement"><figcaption>START MIX asks for the sound, pitch correction and where the vocals sit.</figcaption></figure>
   <h3>How MIX balances the song</h3>
   <ul>
     <li><b>Each kind of track where it sits in a mix</b>, judged by how loud it is while it plays (not the silence around it).</li>
@@ -289,7 +306,7 @@
     <li><b>Lead lines and harmonies by ear, not by name:</b> a verse vocal and a chorus vocal each sit where a lead does. A vocal typed "Lead" that mostly sings under another lead line is heard as a harmony and tucked under like a backing vocal, its doubles with it.</li>
     <li><b>Doubles panned apart</b> (two takes of the same part), the low end centred, drums as the audience sees the kit (hi-hat and high toms on the right; Mix › Drum Perspective switches to the drummer's seat). Stereo drum stems (overheads, rooms, all the toms in one) keep their own spread; if they were mixed from the other side, MIX trades their left and right (a Stereo Width with Swap L/R).</li>
     <li><b>Effects that work together:</b> when the mix is short of a range (bite, presence), MIX first eases the effects taking it out, on every instrument that carries it, and only then boosts. The peak clipper on overheads, percussion, effects and synths sits after the EQ.</li>
-    <li><b>As wide as the reference:</b> when the mix is narrower than the reference where the guitars and voices are, MIX moves the guitars, keys and backing vocals further to their sides: doubled guitars up to hard left and right, a backing vocal pair up to 80%, single parts up to 70%. The lead vocal, bass, kick and snare stay in the middle, and a track you panned stays where you put it. Backing vocals that came as the left and right files of one recording go to opposite sides.</li>
+    <li><b>As wide as what it aims at:</b> when the mix is narrower than the sound or reference where the guitars and voices are, MIX moves the guitars, keys and backing vocals further to their sides: doubled guitars up to hard left and right, a backing vocal pair up to 80%, single parts up to 70%. The lead vocal, bass, kick and snare stay in the middle, and a track you panned stays where you put it. Backing vocals that came as the left and right files of one recording go to opposite sides.</li>
     <li><b>Synths and keys spread:</b> two takes of the same part go to opposite sides (about 65%); separate parts alternate left and right, about 30% and a little wider each pair. The one that plays most and loudest stays in the middle (it may be the lead line), and so does a synth that's mostly low end. A part that's already stereo-wide (a pad) is narrowed first with a Stereo Width effect, about half its width with the low end mono, so several wide parts sit side by side instead of piling up as one wash. Anything you've panned yourself is left alone.</li>
   </ul>
   <h3>Clean-up and sync</h3>
@@ -318,9 +335,9 @@
   </table>
   <p>After a mix, a new setting moves every vocal right away, so you can hear it before REFINE or MASTER (one Undo takes it back). When Claude suggests reference songs it also recommends a setting from those songs; press <b>USE</b> on the suggestions card to take it.</p>
   <p>Turn on <span class="pill">LAZY</span> next to START (or Mix › Lazy Mode) and START reads <b>START MIX + MASTER</b>: one press mixes and masters with no stop for your changes, and saves a copy of the mix (before mastering) as well as the master. After your turn, START REFINE reads <b>START REFINE + MASTER</b>: it refines around your changes, keeps them, and goes straight on to MASTER without going back to MIX. If you changed nothing since the mix, it skips REFINE, leaves the mix exactly as it is and masters it. The session remembers it.</p>
-  <p><b>Changing the reference after a mix:</b> a message tells you the next MIX will start over. <b>START OVER</b> keeps the new reference and takes you to the MIX page; <b>CANCEL</b> puts the old one back. When you press START MIX, every effect, level and pan comes off, your own changes too, and the song is mixed from the stems toward the new reference. The mix you had is kept under Versions. Nothing reruns by itself.</p>
+  <p><b>Changing the sound or the reference after a mix:</b> a message tells you the next MIX will start over. <b>START OVER</b> keeps the new one and takes you to the MIX page; <b>CANCEL</b> puts the old one back. When you press START MIX, every effect, level and pan comes off, your own changes too, and the song is mixed from the stems toward the new one. The mix you had is kept under Versions. Nothing reruns by itself.</p>
   <h3>The report</h3>
-  <p>Mix › <b>Report</b> shows what Crucible did and why, step by step: what it found, what it changed, how close it got to the reference.</p>
+  <p>Mix › <b>Report</b> shows what Crucible did and why, step by step: what it found, what it changed, how close it got to the sound or the reference.</p>
 </section>
 
 <section id="chain">
@@ -407,13 +424,13 @@
   <figure><img src="img/mastering.jpg" alt="The mastering page with meters, loudness over the song, tone against the reference, the master chain, targets and export"><figcaption>The mastering page (<kbd>Cmd</kbd> <kbd>E</kbd>).</figcaption></figure>
   <ul>
     <li><b>Meters</b>: integrated, short-term and momentary loudness (LUFS), true peak, loudness range, peak-to-loudness, how much the limiter and clipper take, correlation and width.</li>
-    <li><b>Loudness over the song</b> against the target, and the <b>tone against the reference</b> band by band.</li>
+    <li><b>Loudness over the song</b> against the target, and the <b>tone against the sound or reference</b> band by band.</li>
     <li><b>The master chain</b>, editable, with each stage marked STAGE 1, 2…</li>
     <li><b>CHANGES</b>: Claude's review, its suggestions and every change, above the targets. In a narrower window it's a tab beside CHAIN.</li>
     <li><b>Targets</b>: Loud rock (−9 LUFS, −1 dBTP), Spotify, YouTube, Apple Music, Amazon Music, Tidal, Deezer, CD, and your own (+ CUSTOM). Tick the ones to export; one is MAIN, the one MASTER aims at.</li>
   </ul>
   <h3>Mastering in stages</h3>
-  <p>MASTER climbs from the mix's loudness to the target in 2 to 4 stages, each a small chain: a dynamic EQ holding what jumped out at the stage before (in stage 1, a Mid/Side EQ too when the mix is wider or narrower than the reference: the sides up by at most 3 dB where the guitars and voices are and 2 dB above 2 kHz, the low end kept mono), Cutthroat and a limiter. One EQ before the stages sets the tone toward the reference and is adjusted again after the last limiter. Dominatrix glues once: in stage 1, and only when the mix has no glue of its own. No limiter takes more than 3 dB (the last one 4), no clipper more than 2, so nothing works hard. If the mix can't get to the target cleanly, MASTER stops short and the report says which tracks need more control first.</p>
+  <p>MASTER climbs from the mix's loudness to the target in 2 to 4 stages, each a small chain: a dynamic EQ holding what jumped out at the stage before (in stage 1, a Mid/Side EQ too when the mix is wider or narrower than the sound or reference: the sides up by at most 3 dB where the guitars and voices are and 2 dB above 2 kHz, the low end kept mono), Cutthroat and a limiter. One EQ before the stages sets the tone toward the reference and is adjusted again after the last limiter. Dominatrix glues once: in stage 1, and only when the mix has no glue of its own. No limiter takes more than 3 dB (the last one 4), no clipper more than 2, so nothing works hard. If the mix can't get to the target cleanly, MASTER stops short and the report says which tracks need more control first.</p>
   <div class="tip"><b>BIG SESSIONS.</b> MASTER renders the mix once, then works on that, so a 40-track song masters as quickly as a small one. The master you get is still a full render of every stem.</div>
 </section>
 
@@ -462,7 +479,7 @@
     <tr><td>Stems or multi-tracks won't drop in (a "no" sign), or the Add Stems window says "No items match your search"</td><td>The files are still inside a .zip. Right-click it, choose Extract All…, then drop the extracted folder.</td></tr>
     <tr><td>Stems or multi-tracks won't add</td><td>Only lossless files (WAV, AIFF, FLAC, CAF) are taken. Convert MP3s, or use the original lossless files.</td></tr>
     <tr><td>A project says <i>Not found</i></td><td>Its folder moved: click it, choose Locate…, and point at its new folder.</td></tr>
-    <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the reference. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
+    <tr><td>MASTER stopped short of the target</td><td>The report says why: the mix is more dynamic than the sound or reference it aims at. Push the compressors and clippers on the named tracks, REFINE, then MASTER again.</td></tr>
     <tr><td>The CLAUDE light is off</td><td>Open the Claude desktop app with Crucible's Overlord connected, or turn on API Mode.</td></tr>
     <tr><td>Claude says a command wasn't signed</td><td>Crucible was updated while Claude was open. Quit Claude completely and open it again. Only Claude, run from your own user account, can send Crucible commands.</td></tr>
     <tr><td>No sound</td><td>File › <b>Audio Settings</b> picks the output device; check the output level slider at the bottom right.</td></tr>

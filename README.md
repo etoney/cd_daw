@@ -1,7 +1,7 @@
 # CDMC Crucible
 
 Castle Danger Music Company's self-contained stem and multi-track processing tool, built so AI can see and run everything in a
-session. Drop in stems or multi-tracks, line them up, build each track's chain, and let Claude mix toward a reference song. It may
+session. Drop in stems or multi-tracks, line them up, build each track's chain, and let Crucible mix toward a built-in sound or a reference song. It may
 grow into a full DAW. (The Mix System is the other half: plugins for mixing inside Studio One or another DAW.)
 
 Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine), used under the GPLv3, and
@@ -52,7 +52,8 @@ programs and keep their own terms.
   never stopped. The switch is instant. BEFORE is matched to the mix's loudness over the last few seconds, the
   reference to the mix's loudness so far. BEFORE is remade in the background only when clips or mutes change.
   If nothing is playing, holding plays and letting go stops.
-- **The mix flow** (the bar under the header): add stems and a reference song, then
+- **The mix flow** (the bar under the header): add stems, keep the built-in sound that fits them best (or pick another, or add a
+  reference song), then
   - **MIX**: one press. Crucible mutes DI tracks, lines up the close drum mics with the overheads, gain stages
     every stem, builds a starting chain for what's on each track, then works in passes (it plays the mix and each
     track through, compares them with the reference, and moves faders, EQs, compressors and pans) until the mix

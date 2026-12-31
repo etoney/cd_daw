@@ -76,6 +76,35 @@ static int shoot (const juce::File& work, const juce::File& out)
         cdd::DawView v (*e, s); show (v, 1400, 820);
         shot (v, out.getChildFile ("empty.png"));
     }
+    {   // before MIX: the SOUND lane with the best fit for the stems, SUGGEST's list, and the choices before MIX
+        cdd::Session s (*e);
+        juce::Array<juce::File> stems;
+        for (auto& f : work.getChildFile ("Night Drive/Audio").findChildFiles (juce::File::findFiles, false, "*.wav")) stems.add (f);
+        stems.sort();
+        s.newProject (work.getChildFile ("Before"), "Night Drive"); s.addStems (stems);
+        cdd::DawView v (*e, s); show (v, 1600, 1000);
+        for (int i = 0; i < 2400 && s.bestFit() == 0; ++i) pump (50);
+        thumbs();
+        std::printf ("best fit: %d (%s)\n", s.bestFit(), s.bestFitWhy().toRawUTF8());
+        shot (v, out.getChildFile ("before.png"));
+        shot (v, out.getChildFile ("soundlane.png"), v.getLocalArea (&v.soundLane(), v.soundLane().getLocalBounds()));
+        s.edit().state.setProperty ("cdSoundsShown", true, nullptr);
+        juce::Array<juce::var> songs;
+        songs.add (cdd::obj ({ { "artist", "Alter Bridge" }, { "title", "Open Your Eyes" }, { "album", "One Day Remains" }, { "year", "2004" }, { "why", "Full band all the way, layered guitars under a soaring lead vocal, close in tempo." } }));
+        songs.add (cdd::obj ({ { "artist", "Shinedown" }, { "title", "Second Chance" }, { "album", "The Sound of Madness" }, { "year", "2008" }, { "why", "The vocal on top of a full band, a clean low end and wide guitars." } }));
+        try { v.getControl().run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "Hard rock" }, { "vocals", "Forward" }, { "vocals_why", "The singer leads clearly in both." }, { "suggestions", songs } })); } catch (const std::exception& x) { std::printf ("suggest: %s\n", x.what()); }
+        v.getSide().refreshChanges(); v.getSide().show (true); pump (300);
+        shot (v, out.getChildFile ("suggestions.png"), v.getSide().getBounds());
+        neo::LookAndFeel lf; juce::LookAndFeel::setDefaultLookAndFeel (&lf);
+        {
+            cdd::StageBar::BeforeMixPanel panel (2, s.sound(), {});
+            juce::AlertWindow w ("Before MIX", {}, juce::MessageBoxIconType::NoIcon);
+            w.addCustomComponent (&panel); w.addButton ("START MIX", 1); w.addButton ("CANCEL", 0); w.setVisible (true); pump (200);
+            shot (w, out.getChildFile ("beforemix.png"));
+        }
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        s.save();
+    }
     {   // the mix: the overview, the header, the steps, sections, the chain, suggestions, a review
         cdd::Session s (*e);
         work.getChildFile ("Night Drive/mixed.crucible").copyFileTo (work.getChildFile ("Night Drive/Night Drive.crucible"));
@@ -115,14 +144,7 @@ static int shoot (const juce::File& work, const juce::File& out)
         }
         v.selectTrack (gtr); v.getSide().getChain().refresh(); pump (400); feed (v, mix, 33.0, 3.0);
         shot (v, out.getChildFile ("chain_guitar.png"), v.getSide().getBounds());
-        // suggestions and a review, each at the top of CHANGES
-        juce::Array<juce::var> songs;
-        songs.add (cdd::obj ({ { "artist", "Alter Bridge" }, { "title", "Open Your Eyes" }, { "album", "One Day Remains" }, { "year", "2004" }, { "why", "Full band all the way, layered guitars under a soaring lead vocal, close in tempo." } }));
-        songs.add (cdd::obj ({ { "artist", "Shinedown" }, { "title", "Second Chance" }, { "album", "The Sound of Madness" }, { "year", "2008" }, { "why", "The vocal on top of a full band, a clean low end and wide guitars." } }));
-        try { ai.run ("suggest", cdd::obj ({ { "action", "post" }, { "genre", "Hard rock" }, { "vocals", "Forward" }, { "vocals_why", "The singer leads clearly in both." }, { "suggestions", songs } })); } catch (const std::exception& x) { std::printf ("suggest: %s\n", x.what()); }
-        v.getSide().refreshChanges(); v.getSide().show (true); pump (300);
-        shot (v, out.getChildFile ("suggestions.png"), v.getSide().getBounds());
-        ai.run ("suggest", cdd::obj ({ { "action", "clear" } }));
+        // a review at the top of CHANGES
         ai.run ("review", cdd::obj ({ { "action", "post" }, { "stage", "after_mix" }, { "summary", "The mix sits close to the reference and the vocal is on top. Two things to fix before the master." },
             { "findings", juce::Array<juce::var> { cdd::obj ({ { "kind", "issue" }, { "track", "Lead Vox" }, { "text", "The boost at 3 kHz is a little hard on the loud notes: eased by 1.5 dB." } }),
                                                    cdd::obj ({ { "kind", "suggestion" }, { "track", "Backing Vox 1" }, { "text", "Panned wider, so the chorus opens up." } }),
