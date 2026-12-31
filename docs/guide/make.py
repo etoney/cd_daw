@@ -20,7 +20,7 @@ def pictures(src):
     over = load("overview")                                  # 1600 x 1000 at 2x
     W, H = over.size
     # the numbers of "The window"
-    spots = [(40, 24), (352, 18), (1108, 18), (1436, 18), (352, 66), (14, 180), (1080, 134), (1246, 160), (14, 884), (560, 980)]
+    spots = [(40, 24), (352, 18), (1108, 18), (1436, 18), (352, 66), (14, 180), (1080, 134), (1246, 160), (14, 858), (560, 980)]
     numbered = over.convert("RGBA")
     glow = Image.new("RGBA", numbered.size); d = ImageDraw.Draw(glow)
     for x, y in spots: d.ellipse([2*x-34, 2*y-34, 2*x+34, 2*y+34], fill=(255, 60, 66, 170))
@@ -39,11 +39,13 @@ def pictures(src):
     save(load("mastering"), "mastering", 2200)
     save(load("empty"), "empty", 1800)
     save(load("projects"), "projects", 1800)
+    save(load("soundlane"), "soundlane", 2200)
+    save(load("beforemix"), "beforemix", 900)
     w = load("working")
     save(w.crop((1130, 540, 2070, 1460)), "working", 940)
     for n in ("chain_vocal", "chain_guitar"):
         c = load(n); save(c.crop((0, 0, c.width, 1156)), n, 760)
-    s = load("suggestions"); save(s.crop((0, 0, s.width, 660)), "suggestions", 760)
+    s = load("suggestions"); save(s.crop((0, 0, s.width, 1090)), "suggestions", 760)
     r = load("review"); save(r.crop((0, 0, r.width, 730)), "review", 760)
 
 def pdf():

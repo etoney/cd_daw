@@ -2511,14 +2511,14 @@ private:
         juce::Path d; const float dash[] { 9.0f, 7.0f };
         juce::PathStrokeType (1.5f).createDashedStroke (d, p, dash, 2);
         g.setColour (neo::edgeHi); g.fillPath (d);
-        auto c = r.withSizeKeepingCentre (560, 120);
+        auto c = r.withSizeKeepingCentre (juce::jmin (640.0f, r.getWidth() - 20.0f), 142);
         g.setColour (neo::text); g.setFont (neo::caps (20.0f));
         g.drawText ("DROP YOUR STEMS HERE", c.removeFromTop (40).toNearestInt(), juce::Justification::centred);
         g.setColour (neo::textDim); g.setFont (neo::font (13.5f));
-        g.drawText ("Lossless stems (WAV, AIFF, FLAC or CAF), or a whole folder. Each stem gets its own track at 0:00.",
-                    c.removeFromTop (26).toNearestInt(), juce::Justification::centred);
-        g.drawText ("To line a stem up, hold Cmd (Ctrl on Windows) and drag its clip. Pick a sound to mix toward in the SOUND lane below, or add a reference song there.",
-                    c.removeFromTop (22).toNearestInt(), juce::Justification::centred);
+        for (auto* line : { "Lossless stems (WAV, AIFF, FLAC or CAF), or a whole folder. Each stem gets its own track at 0:00.",
+                            "To line a stem up, hold Cmd (Ctrl on Windows) and drag its clip.",
+                            "Below, pick a built-in sound to mix toward, or add a reference song of your own." })
+            g.drawFittedText (line, c.removeFromTop (24).toNearestInt(), juce::Justification::centred, 1);
     }
 
     //==============================================================================

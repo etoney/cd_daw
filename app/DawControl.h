@@ -2067,7 +2067,7 @@ private:
     juce::var measured;
 
     //==============================================================================
-    // Reference suggestions: the user presses SUGGEST in the REFERENCE lane; Claude reads the song's profile (context),
+    // Reference suggestions: the user presses SUGGEST in the SOUND lane; Claude reads the song's profile (context),
     // picks real songs in the stems' own genre and posts them, shown in CHANGES. No links: the user adds the file.
     juce::var suggestCmd (const juce::var& a)
     {

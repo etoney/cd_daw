@@ -10,6 +10,7 @@ What changed in each release of CDMC Crucible. castledangermusic.com reads this 
 - The SOUND lane under the tracks shows what the mix aims at, with the sound that best fits your stems picked for you. SUGGEST lists the built-in sounds first, then songs you could use as a reference.
 - Mix without a reference song: before MIX, pick a sound. Tight and Bright, Deep and Heavy, or Warm and Vintage, each with its own target and its own compressors, saturation, reverbs and drum room. Your own reference is still there as the fourth choice.
 - Picking another sound and pressing MIX starts over from the stems. The mix you had is kept in Mix > Mix Versions, so you can compare them.
+- The user guide covers the built-in sounds, with new pictures. The help text on an empty session no longer gets cut off.
 
 ## 1.0.11 build 123 - 2026-12-28
 - The reverb can follow the song: SYNC TO TEMPO makes its tail fade out on a beat or a bar line, and its pre-delay a note value. SIZE and PRE-DELAY then move in musical steps, and both follow when you change the tempo.
